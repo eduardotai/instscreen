@@ -13,6 +13,7 @@ use crate::rtc::Hub;
 pub use crate::relay::{Relay, RelayConfig};
 
 pub const VIEWER_HTML: &str = include_str!("../web/index.html");
+pub const RELAY_JS: &str = include_str!("../web/relay.js");
 
 pub struct HttpServer {
     server: Arc<tiny_http::Server>,
@@ -84,6 +85,9 @@ impl HttpServer {
                         let (status, body, ctype) = match (req.method(), path.as_str()) {
                             (tiny_http::Method::Get, "/" | "/index.html") => {
                                 (200, VIEWER_HTML.to_string(), "text/html; charset=utf-8")
+                            }
+                            (tiny_http::Method::Get, "/relay.js") => {
+                                (200, RELAY_JS.to_string(), "text/javascript; charset=utf-8")
                             }
                             (tiny_http::Method::Post, "/offer") => {
                                 let mut body = String::new();

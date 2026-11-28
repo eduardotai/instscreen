@@ -30,7 +30,7 @@ pub struct Room {
     pub token: String,
 }
 
-fn random_id(n: usize) -> String {
+pub fn random_id(n: usize) -> String {
     const A: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     (0..n)
         .map(|_| A[rand::random_range(0..A.len())] as char)
@@ -94,7 +94,10 @@ impl Session {
             crate::signal::HttpServer::start(cfg.http_port, hub.clone(), room.token.clone())?;
         let lan_links = http.lan_links(&room.token);
         let (relay, internet_link) = match &cfg.relay {
-            Some(rc) => match crate::signal::Relay::start(rc.clone(), &room, hub.clone()) {
+            Some(rc) => match crate::signal::Relay::start(rc.clone(), &room, {
+                let (hub, token) = (hub.clone(), room.token.clone());
+                Arc::new(move |body: &str| crate::signal::handle_offer(&hub, &token, body))
+            }) {
                 Ok(r) => (Some(r), Some(rc.link(&room))),
                 Err(e) => {
                     eprintln!("[relay] indisponível: {e:#}");

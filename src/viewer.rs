@@ -211,7 +211,11 @@ fn end_phase(e: End, link: &Link) -> Phase {
 }
 
 /// Sends the offer body, returns the host's `res` JSON ({answer} or {error}).
-fn signal(link: &Link, body: serde_json::Value, brokers: &[String]) -> Result<serde_json::Value> {
+pub(crate) fn signal(
+    link: &Link,
+    body: serde_json::Value,
+    brokers: &[String],
+) -> Result<serde_json::Value> {
     match link {
         Link::Lan { addr, .. } => http_post(addr, "/offer", &body.to_string()),
         Link::Internet { room, token } => {
@@ -336,7 +340,7 @@ fn run(
             .spawn(move || decode_loop(vrx, frame, stats, repaint, need_kf))
             .map_err(|e| (End::Signal(e.to_string()), false))?
     };
-    let audio = Playback::start(ctx.volume.clone())
+    let audio = Playback::start(ctx.volume.clone(), crate::playback::STREAM)
         .map_err(|e| eprintln!("[watch] sem áudio: {e:#}"))
         .ok();
     let mut opus = rusty_opus::OpusDecoder::new(48_000, 2).ok();

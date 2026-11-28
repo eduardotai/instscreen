@@ -3,8 +3,10 @@
 mod app;
 mod audio;
 mod capture;
+mod community;
 mod config;
 mod decoder;
+mod discord;
 mod encoder;
 mod gpu;
 mod loadgen;
@@ -20,6 +22,9 @@ mod stats;
 mod stun;
 mod video;
 mod viewer;
+mod voice;
+mod voice_host;
+mod web_bridge;
 
 use anyhow::{Context, Result, bail};
 use std::io::Write;
@@ -280,6 +285,95 @@ fn watch_test(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Headless server: `voz-host` hosts the saved server (and joins it), `voz <code>` joins one.
+/// Joins the first voice channel; `--say TEXT` posts in the first text channel.
+/// Prints who is online, who is speaking, the ping and the message count every second.
+fn voice_cli(a: &Args, host: bool) -> Result<()> {
+    let cfg = config::AppConfig::load();
+    let mic = if a.flag("--tone") {
+        voice::Mic::Tone
+    } else {
+        voice::Mic::Device
+    };
+    let name = a
+        .get("--name")
+        .unwrap_or(if host { "host-cli" } else { "voz-cli" });
+    let hosted = if host {
+        let h = voice_host::VoiceHost::start(
+            a.num("--port", voice_host::DEFAULT_PORT as u32)? as u16,
+            cfg.brokers.clone(),
+            Arc::new(std::sync::Mutex::new(community::Community::load())),
+        )?;
+        println!(
+            "servidor aberto na porta UDP {}. Código:\n{}",
+            h.port,
+            h.code()
+        );
+        Some(h)
+    } else {
+        None
+    };
+    let code = match &hosted {
+        Some(h) => h.code(),
+        None => {
+            a.0.get(1)
+                .context("uso: voz <código> [--name N] [--tone] [--say TEXTO] [--seconds N]")?
+                .clone()
+        }
+    };
+    let v = voice::Voice::join(
+        &code,
+        name,
+        &session::random_id(32), // a fresh identity per CLI run
+        cfg.brokers,
+        hosted.as_ref().map(|h| h.local_addr()),
+        mic,
+        1.0,
+        Arc::new(|| {}),
+        None,
+    )?;
+    let mut say = a.get("--say").map(String::from);
+    let mut in_voice = false;
+    let secs = a.num("--seconds", 0)?;
+    let t0 = Instant::now();
+    while secs == 0 || t0.elapsed().as_secs() < secs as u64 {
+        std::thread::sleep(Duration::from_secs(1));
+        let s = v.state();
+        if let voice::Phase::Ended(e) = &s.phase {
+            bail!("{e}");
+        }
+        if let Some(info) = &s.server {
+            if !in_voice {
+                in_voice = true;
+                v.set_voice(info.channels.iter().find(|c| c.voice).map(|c| c.id));
+            }
+            if let (Some(text), Some(ch)) = (&say, info.channels.iter().find(|c| !c.voice)) {
+                v.post(ch.id, text);
+                say = None;
+            }
+        }
+        println!(
+            "{:4.0}s {:?} {} ping {:?} ms | eu {} | {} | {} msgs{}",
+            t0.elapsed().as_secs_f32(),
+            s.phase,
+            s.route,
+            s.ping_ms,
+            if s.me_speaking { "falando" } else { "quieto" },
+            s.members
+                .iter()
+                .map(|m| format!("{}{}", m.name, if m.speaking() { " (falando)" } else { "" }))
+                .collect::<Vec<_>>()
+                .join(", "),
+            s.msgs.len(),
+            s.msgs
+                .last()
+                .map(|m| format!(" | última: {}: {}", m.name, m.text))
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 fn list() {
     println!("Monitores:");
     for (i, (_, s)) in capture::monitors().iter().enumerate() {
@@ -359,6 +453,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("watch-test") => watch_test(&args),
+        Some("voz-host") => voice_cli(&args, true),
+        Some("voz") => voice_cli(&args, false),
         Some("list") => {
             list();
             Ok(())

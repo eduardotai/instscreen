@@ -17,8 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-use crate::rtc::Hub;
 use crate::session::Room;
+
+/// Answers one signaling request body (JSON) with (status, JSON). Runs on its own thread.
+pub type Handler = Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>;
 
 pub const DEFAULT_BROKERS: [&str; 3] = [
     "wss://broker.emqx.io:8084/mqtt",
@@ -257,7 +259,7 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub fn start(cfg: RelayConfig, room: &Room, hub: Arc<Hub>) -> Result<Self> {
+    pub fn start(cfg: RelayConfig, room: &Room, handler: Handler) -> Result<Self> {
         if cfg.brokers.is_empty() {
             bail!("nenhum broker configurado");
         }
@@ -268,30 +270,24 @@ impl Relay {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut threads = Vec::new();
         for (i, url) in cfg.brokers.iter().enumerate() {
-            let (url, stop, hub, connected, seen) = (
+            let (url, stop, handler, connected, seen) = (
                 url.clone(),
                 stop.clone(),
-                hub.clone(),
+                handler.clone(),
                 connected.clone(),
                 seen.clone(),
             );
-            let (room_id, token) = (room.id.clone(), room.token.clone());
+            let room_id = room.id.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name("instscreen-relay".into())
                     .spawn(move || {
                         let mut backoff = Duration::from_secs(1);
                         while !stop.load(Relaxed) {
-                            let r = host_loop(
-                                &url,
-                                &room_id,
-                                &token,
-                                &key,
-                                &hub,
-                                &stop,
-                                &seen,
-                                &|ok| connected.lock().unwrap()[i] = ok,
-                            );
+                            let r =
+                                host_loop(&url, &room_id, &key, &handler, &stop, &seen, &|ok| {
+                                    connected.lock().unwrap()[i] = ok
+                                });
                             connected.lock().unwrap()[i] = false;
                             if let Err(e) = r {
                                 eprintln!("[relay] {url}: {e:#}");
@@ -326,9 +322,8 @@ impl Drop for Relay {
 fn host_loop(
     url: &str,
     room: &str,
-    token: &str,
     key: &[u8; 32],
-    hub: &Arc<Hub>,
+    handler: &Handler,
     stop: &AtomicBool,
     seen: &Mutex<Vec<String>>,
     set_connected: &dyn Fn(bool),
@@ -377,10 +372,10 @@ fn host_loop(
                 s.remove(0);
             }
         }
-        let (hub, token, key, tx) = (hub.clone(), token.to_string(), *key, reply_tx.clone());
+        let (handler, key, tx) = (handler.clone(), *key, reply_tx.clone());
         let reply_topic = topic_viewer(room, &env.v);
         std::thread::spawn(move || {
-            let (status, json) = crate::signal::handle_offer(&hub, &token, &env.body.to_string());
+            let (status, json) = handler(&env.body.to_string());
             let resp = serde_json::json!({ "ts": now_secs(), "status": status, "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default() });
             let _ = tx.send((reply_topic, seal(&key, resp.to_string().as_bytes())));
         });

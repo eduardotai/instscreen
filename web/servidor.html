@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>instScreen · Servidor</title>
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<style>
+/* tokens: keep in sync with src/app.rs */
+:root{--bg:#0B0D12;--side:#0F1218;--s1:#14171F;--s2:#1A1E28;--s3:#232835;--sel:#1D243D;--line:#252A37;--tx:#EDEFF4;--mut:#98A0B3;--dim:#676F82;--acc:#7C8CFF;--acc-hi:#B8C1FF;--live:#FF5A5F;--ok:#3DDC97;--warn:#FFB547}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+.muted{color:var(--mut)}
+.btn{height:42px;padding:0 16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--s2);border:1px solid var(--line);border-radius:11px;cursor:pointer;font-weight:600;font-size:14px}
+.btn:hover{background:var(--s3)}
+.btn.primary{background:var(--acc);color:var(--bg);border:0;height:48px;padding:0 24px;font-size:15px}
+.btn.on{background:#2A1316;color:var(--live);border-color:#6B262B}
+input.field{width:100%;height:46px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--s2)}
+.center{min-height:100%;display:grid;place-items:center;padding:20px}
+.card{width:min(440px,100%);background:var(--s1);border:1px solid var(--line);border-radius:18px;padding:24px;display:flex;flex-direction:column;gap:12px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:600;font-size:18px}
+.mark{width:32px;height:32px;border-radius:10px;background:var(--acc);display:grid;place-items:center;flex:none}
+h1{margin:4px 0 0;font-size:24px;letter-spacing:-.01em}
+.spinner{width:30px;height:30px;border-radius:50%;border:3px solid var(--s3);border-top-color:var(--acc);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+/* server */
+.app{height:100%;display:grid;grid-template-columns:240px 1fr 220px}
+.col{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.col.right{border-right:0;border-left:1px solid var(--line);padding:16px 12px;overflow:auto}
+.head{padding:14px 14px 8px;font-weight:600;font-size:16px}
+.list{flex:1;overflow:auto;padding:4px 10px}
+.label{font-size:11px;letter-spacing:.06em;color:var(--mut);margin:12px 4px 4px}
+.ch{width:100%;display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--mut);cursor:pointer;font-weight:600;font-size:14px;text-align:left}
+.ch:hover{background:var(--s2)}
+.ch.sel{background:var(--sel);color:var(--tx)}
+.ch .g{color:var(--dim);width:14px;text-align:center}
+.vm{display:flex;align-items:center;gap:8px;height:28px;padding-left:34px;font-size:13px;color:var(--mut)}
+.av{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+.av.big{width:36px;height:36px;font-size:16px}
+.av.talk{box-shadow:0 0 0 2px var(--ok)}
+.live{background:var(--live);color:#fff;font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;border:0;cursor:pointer}
+.me{margin:10px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--s1);display:flex;flex-direction:column;gap:8px}
+.me .row{display:flex;gap:6px}
+.me .btn{height:34px;padding:0 10px;font-size:13px}
+.invoice{color:var(--ok);font-size:13px;font-weight:600}
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line)}
+.top b{font-size:17px}
+.top .st{margin-left:auto;font-size:12px;color:var(--mut);display:flex;align-items:center;gap:7px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.dot.warn{background:var(--warn)}
+.msgs{flex:1;overflow:auto;padding:12px 20px}
+.msg{display:flex;gap:10px;margin-top:10px}
+.msg .who{font-weight:600;font-size:14px}
+.msg .when{color:var(--mut);font-size:11.5px;margin-left:6px}
+.msg .dc{color:var(--acc-hi);font-size:10.5px;margin-left:6px}
+.txt{white-space:pre-wrap;word-break:break-word;font-size:14px}
+.cont{padding-left:46px}
+.compose{padding:10px 20px 16px}
+.mem{display:flex;align-items:center;gap:8px;margin:6px 0}
+.mem small{display:block;color:var(--mut);font-size:11.5px;line-height:1.2}
+@media (max-width:820px){.app{grid-template-columns:200px 1fr}.col.right{display:none}}
+@media (max-width:520px){.app{grid-template-columns:1fr;grid-template-rows:auto 1fr}.col{max-height:42vh;border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<div id="join" class="center">
+  <form class="card" id="joinForm">
+    <div class="brand"><span class="mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#0B0D12" stroke-width="2"><rect x="1.5" y="2.5" width="13" height="9" rx="2"/><path d="M5 14h6"/></svg></span>instScreen</div>
+    <h1>Entrar no servidor</h1>
+    <p class="muted" style="margin:0">Texto e voz direto com o PC de quem hospeda, criptografado. Com o app instScreen, cole este mesmo link na aba Servidor.</p>
+    <label for="name" style="font-weight:600;font-size:13.5px">Seu nome</label>
+    <input id="name" class="field" maxlength="24" placeholder="Amigo" autocomplete="nickname">
+    <button class="btn primary" type="submit">Entrar</button>
+    <p id="joinErr" class="muted" style="margin:0;color:var(--warn)" hidden></p>
+  </form>
+</div>
+<div id="connecting" class="center" hidden>
+  <div style="display:grid;justify-items:center;gap:10px;text-align:center">
+    <div class="spinner"></div><b id="connMsg">Conectando…</b>
+    <span class="muted">A conexão vai direto para o PC de quem hospeda.</span>
+  </div>
+</div>
+<div id="app" class="app" hidden>
+  <nav class="col" aria-label="Canais">
+    <div class="head" id="srvName">Servidor</div>
+    <div class="list" id="channels"></div>
+    <div class="me">
+      <div id="vcInfo" class="invoice" hidden></div>
+      <div class="row">
+        <button class="btn" id="muteBtn" title="Mutar">Mutar</button>
+        <button class="btn" id="leaveVc" hidden>Sair da voz</button>
+      </div>
+    </div>
+  </nav>
+  <main>
+    <div class="top"><span style="color:var(--dim);font-size:20px">#</span><b id="chName"></b>
+      <span class="st"><i class="dot" id="stDot"></i><span id="stTxt">Conectado</span></span></div>
+    <div class="msgs" id="msgs" aria-live="polite"></div>
+    <form class="compose" id="compose"><input id="draft" class="field" maxlength="450" autocomplete="off" aria-label="Mensagem"></form>
+  </main>
+  <aside class="col right" aria-label="Membros"><div class="label" id="onlineLbl">ONLINE</div><div id="members"></div></aside>
+</div>
+<audio id="remote" autoplay></audio>
+<script src="relay.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const P = new URLSearchParams(location.hash.slice(1));
+const TOKEN = P.get("t"), ROOM = P.get("s");
+const ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
+const COLORS = ["#7C8CFF", "#3DDC97", "#FFB547", "#F472B6", "#38BDF8", "#C084FC"];
+let pc, dc, sender, micTrack = null, st = null, sel = 0, lines = [], me = "";
+
+function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } }
+function auth() {
+  let a = store("isv-auth");
+  if (!a) { a = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => "abcdefghijkmnpqrstuvwxyz23456789"[b % 32]).join(""); store("isv-auth", a); }
+  return a;
+}
+function show(id) { for (const s of ["join", "connecting", "app"]) $(s).hidden = s !== id; }
+function color(name) { let h = 7; for (const c of new TextEncoder().encode(name)) h = (h * 31 + c) >>> 0; return COLORS[h % COLORS.length]; }
+function avatar(name, cls) {
+  const d = document.createElement("span"); d.className = "av " + (cls || "");
+  const c = color(name); d.style.background = c + "38"; d.style.color = c;
+  d.textContent = (name[0] || "?").toUpperCase(); return d;
+}
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function send(o) { if (dc && dc.readyState === "open") dc.send(JSON.stringify(o)); }
+function fmt(ts) { return new Date(ts * 1000).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); }
+
+if (!TOKEN || !ROOM) { $("joinErr").hidden = false; $("joinErr").textContent = "Link incompleto: peça o link de convite de novo para quem hospeda."; }
+$("name").value = store("isv-name") || "";
+$("joinForm").onsubmit = e => {
+  e.preventDefault();
+  if (!TOKEN || !ROOM) return;
+  me = $("name").value.trim() || "Amigo"; store("isv-name", me);
+  connect();
+};
+
+async function connect() {
+  show("connecting");
+  pc = new RTCPeerConnection({ iceServers: ICE });
+  dc = pc.createDataChannel("srv");
+  sender = pc.addTransceiver("audio", { direction: "sendrecv" }).sender;
+  pc.ontrack = e => { $("remote").srcObject = new MediaStream([e.track]); };
+  dc.onopen = () => { send({ op: "hello", name: me, auth: auth() }); };
+  dc.onmessage = e => { try { render(JSON.parse(e.data)); } catch {} };
+  dc.onclose = () => fail("A conexão com o servidor caiu.");
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(res => {
+      if (pc.iceGatheringState === "complete") return res();
+      const t = setTimeout(res, 2500);
+      pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") { clearTimeout(t); res(); } });
+    });
+    $("connMsg").textContent = "Falando com quem hospeda…";
+    const res = await window.relaySignal(ROOM, TOKEN, { sdp: { type: "offer", sdp: pc.localDescription.sdp }, t: TOKEN });
+    if (!res || res.error) return fail((res && res.error) || "Quem hospeda não respondeu.");
+    await pc.setRemoteDescription(res.answer);
+    $("connMsg").textContent = "Abrindo conexão direta…";
+  } catch (err) {
+    return fail("Não deu para falar com quem hospeda. O servidor está aberto?");
+  }
+  setTimeout(() => { if (!st) fail("O PC de quem hospeda não respondeu. Tentem ativar o IPv6 no roteador."); }, 25000);
+}
+function fail(text) {
+  if (pc) try { pc.close(); } catch {}
+  st = null; show("join"); $("joinErr").hidden = false; $("joinErr").textContent = text;
+}
+
+async function joinVoice(id) {
+  send({ op: "voice", ch: id }); // join to listen right away; the mic follows if allowed
+  if (!micTrack) {
+    try {
+      const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      micTrack = m.getAudioTracks()[0];
+      await sender.replaceTrack(micTrack);
+    } catch { alert("Sem acesso ao microfone. Você está na voz só ouvindo."); }
+  }
+}
+$("leaveVc").onclick = () => {
+  send({ op: "voice", ch: null });
+  if (micTrack) { micTrack.stop(); sender.replaceTrack(null); micTrack = null; }
+};
+$("muteBtn").onclick = () => {
+  const on = !(st && st.me.muted);
+  send({ op: "mute", on });
+  if (micTrack) micTrack.enabled = !on;
+};
+$("compose").onsubmit = e => {
+  e.preventDefault();
+  const t = $("draft").value.trim();
+  if (t && sel) send({ op: "post", ch: sel, text: t });
+  $("draft").value = "";
+};
+
+function render(s) {
+  if (s.op !== "state" || !s.server) return;
+  const first = !st; st = s;
+  for (const l of s.lines) if (!lines.length || l.seq > lines[lines.length - 1].seq) lines.push(l);
+  if (first) show("app");
+  const chans = s.server.channels;
+  if (!chans.some(c => c.id === sel && !c.voice)) sel = (chans.find(c => !c.voice) || {}).id || 0;
+  document.title = s.server.name + " · instScreen";
+  $("srvName").textContent = s.server.name;
+  $("stDot").className = "dot" + (s.live ? "" : " warn");
+  $("stTxt").textContent = s.live ? (s.ping != null ? `Conectado · ping ${s.ping} ms` : "Conectado") : s.phase;
+  // channels
+  const list = $("channels"); list.replaceChildren();
+  list.append(el("div", "label", "CANAIS DE TEXTO"));
+  for (const c of chans.filter(c => !c.voice)) {
+    const b = el("button", "ch" + (c.id === sel ? " sel" : "")); b.append(el("span", "g", "#"), el("span", "", c.name));
+    b.onclick = () => { sel = c.id; drawMsgs(true); render(st); }; list.append(b);
+  }
+  list.append(el("div", "label", "CANAIS DE VOZ"));
+  for (const c of chans.filter(c => c.voice)) {
+    const here = s.me.voice_ch === c.id;
+    const b = el("button", "ch" + (here ? " sel" : "")); b.append(el("span", "g", "🔊"), el("span", "", c.name));
+    b.title = here ? "Você está aqui" : "Entrar na voz";
+    b.onclick = () => { if (!here) joinVoice(c.id); }; list.append(b);
+    const people = s.members.filter(m => m.vc === c.id);
+    if (here) people.unshift({ name: me + " (você)", speaking: s.me.speaking, muted: s.me.muted });
+    for (const m of people) {
+      const r = el("div", "vm"); r.append(avatar(m.name, m.speaking ? "talk" : ""), el("span", "", m.name + (m.muted ? " · mudo" : "")));
+      if (m.stream) { const l = el("button", "live", "AO VIVO"); l.onclick = () => window.open(m.stream, "_blank", "noopener"); r.append(l); }
+      list.append(r);
+    }
+  }
+  const vc = chans.find(c => c.id === s.me.voice_ch);
+  $("vcInfo").hidden = !vc; $("vcInfo").textContent = vc ? "Na voz · " + vc.name : "";
+  $("leaveVc").hidden = !vc;
+  $("muteBtn").textContent = s.me.muted ? "Ligar microfone" : "Mutar";
+  $("muteBtn").classList.toggle("on", s.me.muted);
+  // members
+  $("onlineLbl").textContent = `ONLINE — ${s.members.length + 1}`;
+  const mem = $("members"); mem.replaceChildren();
+  for (const m of [{ name: me + " (você)", vc: s.me.voice_ch }, ...s.members]) {
+    const r = el("div", "mem"), info = el("div");
+    info.append(el("b", "", m.name), el("small", "", m.vc != null ? "na voz" : "online"));
+    r.append(avatar(m.name, "big"), info); mem.append(r);
+  }
+  drawMsgs(s.lines.length > 0);
+}
+
+let drawn = "";
+function drawMsgs(changed) {
+  const ch = st.server.channels.find(c => c.id === sel);
+  $("chName").textContent = ch ? ch.name : "";
+  $("draft").placeholder = ch ? `Conversar em #${ch.name}` : "";
+  const key = sel + ":" + lines.length;
+  if (!changed && key === drawn) return;
+  drawn = key;
+  const box = $("msgs"), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  box.replaceChildren();
+  const mine = lines.filter(l => l.ch === sel);
+  if (!mine.length && ch) { box.append(el("h2", "", "Bem-vindo a #" + ch.name), el("p", "muted", "Este é o começo do canal.")); }
+  let prev = null;
+  for (const l of mine) {
+    if (prev && prev.uid === l.uid && l.ts - prev.ts < 300) { box.append(el("div", "txt cont", l.text)); prev = l; continue; }
+    const row = el("div", "msg"), body = el("div"), head = el("div");
+    head.append(el("span", "who", l.name));
+    if (l.uid.startsWith("discord:")) head.append(el("span", "dc", "Discord"));
+    head.append(el("span", "when", fmt(l.ts)));
+    body.append(head, el("div", "txt", l.text));
+    row.append(avatar(l.name, "big"), body); box.append(row); prev = l;
+  }
+  if (atEnd || changed) box.scrollTop = box.scrollHeight;
+}
+</script>
+</body>
+</html>

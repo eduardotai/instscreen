@@ -1,5 +1,5 @@
-//! Desktop UI (egui) + tray icon + global hotkey. Two areas in a sidebar: "Transmitir" (ready /
-//! live) and "Assistir" (the native viewer). Closing the window hides it to the tray (D10, D11).
+//! Desktop UI (egui) + tray icon + global hotkey. Three areas in a sidebar: "Transmitir" (ready /
+//! live), "Assistir" (the native viewer) and "Voz" (voice rooms). Closing the window hides it to the tray (D10, D11).
 
 use anyhow::Result;
 use eframe::egui::{
@@ -9,14 +9,15 @@ use eframe::egui::{
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::audio::{self, AudioMode};
 use crate::capture::{self, Source};
+use crate::community::Community;
 use crate::config::{AppConfig, AudioChoice, SourceChoice};
 use crate::gpu::Gpu;
 use crate::pipeline::Preset;
@@ -24,6 +25,8 @@ use crate::relay::RelayConfig;
 use crate::session::{Session, SessionConfig};
 use crate::video::VideoView;
 use crate::viewer::{Phase, Watch};
+use crate::voice::{self, Voice};
+use crate::voice_host::VoiceHost;
 
 // ---------- design tokens (keep in sync with web/index.html :root) ----------
 const BG: Color32 = Color32::from_rgb(0x0B, 0x0D, 0x12);
@@ -59,6 +62,8 @@ const I_LOCK: &str = "\u{E72E}";
 const I_BOLT: &str = "\u{E945}";
 const I_FULL: &str = "\u{E740}";
 const I_WARN: &str = "\u{E7BA}";
+const I_MIC: &str = "\u{E720}";
+const I_MUTED: &str = "\u{E74F}";
 
 pub const TITLE: &str = "instScreen";
 
@@ -72,6 +77,7 @@ enum Cmd {
 enum Tab {
     Share,
     Watch,
+    Voice,
 }
 
 /// One sample per second of the live share, for the sparklines.
@@ -115,6 +121,23 @@ pub struct App {
     fullscreen: bool,
     show_stats: bool,
     last_move: Instant,
+    // voice rooms
+    voice: Option<Voice>,
+    voice_host: Option<VoiceHost>,
+    /// The server we host (None when we only joined one).
+    community: Option<Arc<Mutex<Community>>>,
+    server_code: String,
+    sel_ch: u32,
+    draft: String,
+    show_settings: bool,
+    edit_name: String,
+    new_channel: String,
+    new_channel_voice: bool,
+    confirm_delete: Option<u32>,
+    dc_token: String,
+    dc_guild: String,
+    import_rx: Option<Receiver<Result<String, String>>>,
+    import_status: Arc<Mutex<String>>,
 }
 
 /// Empties the working set (pages go to the standby list; nothing is lost). M5.4.
@@ -296,6 +319,21 @@ impl App {
             fullscreen: false,
             show_stats: false,
             last_move: Instant::now(),
+            voice: None,
+            voice_host: None,
+            community: None,
+            server_code: String::new(),
+            sel_ch: 0,
+            draft: String::new(),
+            show_settings: false,
+            edit_name: String::new(),
+            new_channel: String::new(),
+            new_channel_voice: false,
+            confirm_delete: None,
+            dc_token: String::new(),
+            dc_guild: String::new(),
+            import_rx: None,
+            import_status: Arc::default(),
         };
         let idle = app.idle_hidden.clone();
         std::thread::spawn(move || {
@@ -311,6 +349,12 @@ impl App {
         // Test hook: start live immediately (used for screenshots/soak tests without clicking).
         if std::env::var_os("INSTSCREEN_AUTOSTART").is_some() {
             app.start();
+        }
+        // Test hook: open our server on its page (screenshots).
+        if std::env::var_os("INSTSCREEN_AUTOSERVER").is_some() {
+            app.host_voice(&cc.egui_ctx);
+            app.tab = Tab::Voice;
+            app.show_settings = std::env::var("INSTSCREEN_AUTOSERVER").as_deref() == Ok("settings");
         }
         // Opened with a link (`instscreen watch <link>`) and a saved name: join right away.
         if watch_link.is_some() && !app.cfg.viewer_name.trim().is_empty() {
@@ -399,6 +443,17 @@ impl App {
         let audio = match self.resolve_audio() {
             Ok(a) => a,
             Err(e) => return self.error = Some(e),
+        };
+        // Sharing from a voice call: the system mix minus our own app, or friends would hear
+        // their own voices back on the stream.
+        let audio = match audio {
+            AudioMode::System | AudioMode::SystemExcept { .. } if self.voice.is_some() => {
+                AudioMode::SystemExcept {
+                    pid: std::process::id(),
+                    name: "instScreen".into(),
+                }
+            }
+            a => a,
         };
         let cfg = SessionConfig {
             source,
@@ -496,6 +551,66 @@ impl App {
                 "Iniciar transmissão"
             });
         }
+    }
+
+    fn voice_name(&self) -> String {
+        match self.cfg.viewer_name.trim() {
+            "" => "Amigo".to_string(),
+            n => n.to_string(),
+        }
+    }
+
+    fn host_voice(&mut self, ctx: &egui::Context) {
+        self.leave_voice();
+        let com = Arc::new(Mutex::new(Community::load()));
+        self.edit_name = com.lock().unwrap().name.clone();
+        match VoiceHost::start(
+            crate::voice_host::DEFAULT_PORT,
+            self.cfg.brokers.clone(),
+            com.clone(),
+        ) {
+            Ok(h) => {
+                let (code, local) = (h.code(), h.local_addr());
+                self.voice_host = Some(h);
+                self.community = Some(com);
+                self.join_voice(ctx, &code, Some(local));
+            }
+            Err(e) => self.error = Some(format!("Não deu para abrir o servidor: {e:#}")),
+        }
+    }
+
+    fn join_voice(&mut self, ctx: &egui::Context, code: &str, local: Option<std::net::SocketAddr>) {
+        self.cfg.save();
+        let c = ctx.clone();
+        match Voice::join(
+            code,
+            &self.voice_name(),
+            &self.cfg.auth,
+            self.cfg.brokers.clone(),
+            local,
+            voice::Mic::Device,
+            self.cfg.volume,
+            Arc::new(move || c.request_repaint()),
+            None,
+        ) {
+            Ok(v) => {
+                self.voice = Some(v);
+                self.server_code = code.to_string();
+                self.error = None;
+            }
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                self.voice_host = None;
+                self.community = None;
+            }
+        }
+    }
+
+    fn leave_voice(&mut self) {
+        self.voice = None;
+        self.voice_host = None;
+        self.community = None;
+        self.show_settings = false;
     }
 
     fn copy(&mut self, ui: &egui::Ui, text: &str) {
@@ -862,7 +977,7 @@ fn live_pill(ui: &mut egui::Ui, text: &str) {
     ui.ctx().request_repaint_after(Duration::from_millis(80));
 }
 
-fn avatar(ui: &mut egui::Ui, name: &str, size: f32) {
+fn avatar(ui: &mut egui::Ui, name: &str, size: f32) -> Rect {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let h = name
         .bytes()
@@ -878,6 +993,164 @@ fn avatar(ui: &mut egui::Ui, name: &str, size: f32) {
         FontId::new(size * 0.46, semibold()),
         c,
     );
+    r
+}
+
+/// A channel in the channel list.
+fn channel_row(ui: &mut egui::Ui, selected: bool, glyph: &str, name: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let p = ui.painter();
+    let fill = if selected {
+        SEL
+    } else if resp.hovered() {
+        S2
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(r, 8, fill);
+    let family = if glyph == "#" {
+        FontFamily::Proportional
+    } else {
+        icons()
+    };
+    p.text(
+        r.left_center() + vec2(10.0, 0.0),
+        Align2::LEFT_CENTER,
+        glyph,
+        FontId::new(15.0, family),
+        DIM,
+    );
+    p.text(
+        r.left_center() + vec2(30.0, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::new(14.0, semibold()),
+        if selected { TX } else { MUT },
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Someone inside a voice channel: small avatar (ring while speaking), mic state, "AO VIVO".
+/// Clicking a streaming member opens their screen.
+fn voice_member(
+    ui: &mut egui::Ui,
+    name: &str,
+    speaking: bool,
+    mic_off: bool,
+    live: bool,
+) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() && live {
+        p.rect_filled(r, 6, S2);
+    }
+    let c = r.left_center() + vec2(40.0, 0.0);
+    let h = name
+        .bytes()
+        .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let col = AVATARS[h as usize % AVATARS.len()];
+    p.circle_filled(c, 10.0, col.gamma_multiply(0.22));
+    let initial: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
+    p.text(
+        c,
+        Align2::CENTER_CENTER,
+        initial,
+        FontId::new(10.0, semibold()),
+        col,
+    );
+    if speaking {
+        p.circle_stroke(c, 12.0, Stroke::new(2.0, OK));
+    }
+    p.text(
+        c + vec2(18.0, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::new(13.0, FontFamily::Proportional),
+        if speaking { TX } else { MUT },
+    );
+    let mut x = r.right() - 6.0;
+    if live {
+        let pill = Rect::from_min_max(
+            pos2(x - 46.0, r.center().y - 8.0),
+            pos2(x, r.center().y + 8.0),
+        );
+        p.rect_filled(pill, 4, LIVE);
+        p.text(
+            pill.center(),
+            Align2::CENTER_CENTER,
+            "AO VIVO",
+            FontId::new(9.5, semibold()),
+            Color32::WHITE,
+        );
+        x -= 52.0;
+    }
+    if mic_off {
+        p.text(
+            pos2(x, r.center().y),
+            Align2::RIGHT_CENTER,
+            I_MUTED,
+            FontId::new(12.0, icons()),
+            LIVE,
+        );
+    }
+    let resp = if live {
+        resp.on_hover_text("Assistir a tela")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp
+}
+
+/// A row in the online list. Returns the stream link when "Assistir" is clicked.
+fn member_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    in_voice: bool,
+    stream: Option<&str>,
+) -> Option<String> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        avatar(ui, name, 30.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(sb(name, 13.5));
+            ui.label(muted(if in_voice { "na voz" } else { "online" }, 11.5));
+        });
+        if let Some(link) = stream {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Assistir").clicked() {
+                    out = Some(link.to_string());
+                }
+            });
+        }
+    });
+    out
+}
+
+/// "dd/mm HH:MM" in the PC's time zone.
+fn local_time(unix: u64) -> String {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = (unix + 11_644_473_600) * 10_000_000; // 1601 epoch, 100 ns
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        if FileTimeToSystemTime(&ft, &mut utc).is_err()
+            || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err()
+        {
+            return String::new();
+        }
+    }
+    format!(
+        "{:02}/{:02} {:02}:{:02}",
+        local.wDay, local.wMonth, local.wHour, local.wMinute
+    )
 }
 
 /// 0 = connecting, 1 = bad, 2 = ok, 3 = great.
@@ -1040,6 +1313,7 @@ impl eframe::App for App {
                     self.quitting = true;
                     self.stop();
                     self.watch = None;
+                    self.leave_voice();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -1095,6 +1369,26 @@ impl eframe::App for App {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        if let Some(v) = &self.voice {
+            if let voice::Phase::Ended(e) = v.state().phase {
+                self.error = Some(e);
+                self.leave_voice();
+            } else {
+                // Our card shows "AO VIVO" while we share the screen in a voice channel.
+                v.set_stream(self.session.as_ref().and_then(|s| s.internet_link.clone()));
+                // Speaking rings follow the voice.
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+        }
+        if let Some(rx) = &self.import_rx {
+            if let Ok(r) = rx.try_recv() {
+                *self.import_status.lock().unwrap() = match r {
+                    Ok(s) => s,
+                    Err(e) => format!("Não deu para importar: {e}"),
+                };
+                self.import_rx = None;
+            }
+        }
         self.sync_tray();
         self.idle_hidden.store(
             self.hidden && self.session.is_none(),
@@ -1124,11 +1418,12 @@ impl eframe::App for App {
                 .show(ui, |ui| self.sidebar(ui));
         }
         let in_player = self.tab == Tab::Watch && watching_live;
+        let in_server = self.tab == Tab::Voice && self.voice.is_some();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(if in_player { Color32::BLACK } else { BG })
-                    .inner_margin(if in_player {
+                    .inner_margin(if in_player || in_server {
                         Margin::ZERO
                     } else {
                         Margin::symmetric(32, 26)
@@ -1165,6 +1460,7 @@ impl eframe::App for App {
                     Tab::Share if self.session.is_some() => self.live(ui),
                     Tab::Share => self.ready(ui),
                     Tab::Watch => self.watch_page(ui),
+                    Tab::Voice => self.voice_page(ui),
                 }
             });
     }
@@ -1237,6 +1533,10 @@ impl App {
         let watching = self.watch.is_some().then_some(("", OK));
         if nav(ui, self.tab == Tab::Watch, I_TV, "Assistir", watching).clicked() {
             self.tab = Tab::Watch;
+        }
+        let talking = self.voice.is_some().then_some(("", OK));
+        if nav(ui, self.tab == Tab::Voice, I_MIC, "Servidor", talking).clicked() {
+            self.tab = Tab::Voice;
         }
     }
 
@@ -1762,6 +2062,586 @@ impl App {
                             "Buffer mínimo, decodificação local.",
                         ),
                         (I_FULL, "Tela cheia", "F11 ou duplo clique no vídeo."),
+                    ] {
+                        egui::Frame::new()
+                            .fill(S1)
+                            .stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(14)
+                            .inner_margin(14)
+                            .show(ui, |ui| {
+                                ui.set_width(tw - 30.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(icon)
+                                            .family(icons())
+                                            .size(18.0)
+                                            .color(ACC_HI),
+                                    );
+                                    ui.label(sb(t, 13.5));
+                                    ui.add_space(-6.0);
+                                    ui.label(muted(s, 12.5));
+                                });
+                            });
+                    }
+                });
+            });
+    }
+
+    fn voice_page(&mut self, ui: &mut egui::Ui) {
+        let Some(st) = self.voice.as_ref().map(|v| v.state()) else {
+            return self.voice_lobby(ui);
+        };
+        let Some(info) = st
+            .server
+            .clone()
+            .filter(|_| st.phase == voice::Phase::Live || st.ping_ms.is_some())
+        else {
+            let msg = match &st.phase {
+                voice::Phase::Connecting(m) => m.clone(),
+                _ => "Carregando o servidor…".into(),
+            };
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.3);
+                ui.add(egui::Spinner::new().size(34.0).color(ACC));
+                ui.add_space(8.0);
+                ui.label(sb(msg, 16.0));
+                ui.label(muted(
+                    "A conexão vai direto para o PC de quem hospeda, criptografada.",
+                    13.0,
+                ));
+                ui.add_space(10.0);
+                if ghost(ui, "Cancelar", 38.0).clicked() {
+                    self.leave_voice();
+                }
+            });
+            return;
+        };
+        if !info
+            .channels
+            .iter()
+            .any(|c| c.id == self.sel_ch && !c.voice)
+        {
+            self.sel_ch = info
+                .channels
+                .iter()
+                .find(|c| !c.voice)
+                .map(|c| c.id)
+                .unwrap_or(0);
+        }
+        egui::Panel::left("channels")
+            .resizable(false)
+            .exact_size(240.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(SIDE)
+                    .inner_margin(Margin::symmetric(12, 14))
+                    .stroke(Stroke::new(1.0, LINE)),
+            )
+            .show(ui, |ui| self.channel_list(ui, &st, &info));
+        if self.voice.is_none() {
+            return; // left from the user panel
+        }
+        if ui.available_width() > 640.0 {
+            egui::Panel::right("members")
+                .resizable(false)
+                .exact_size(220.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(SIDE)
+                        .inner_margin(Margin::symmetric(12, 16))
+                        .stroke(Stroke::new(1.0, LINE)),
+                )
+                .show(ui, |ui| self.member_list(ui, &st));
+        }
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(20, 14))
+            .show(ui, |ui| self.chat(ui, &st, &info));
+        self.server_settings(ui.ctx());
+    }
+
+    fn channel_list(&mut self, ui: &mut egui::Ui, st: &voice::State, info: &voice::ServerInfo) {
+        egui::Panel::bottom("me-panel")
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(Margin {
+                top: 10,
+                ..Default::default()
+            }))
+            .show(ui, |ui| self.user_panel(ui, st, info));
+        ui.horizontal(|ui| {
+            ui.label(sb(&info.name, 16.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.community.is_some()
+                    && ui
+                        .add(
+                            egui::Button::new(RichText::new("\u{E713}").family(icons()).color(MUT))
+                                .frame(false),
+                        )
+                        .on_hover_text("Configurações do servidor")
+                        .clicked()
+                {
+                    self.show_settings = !self.show_settings;
+                }
+            });
+        });
+        let code = self.server_code.clone();
+        let label = if self.was_copied(&code) {
+            "\u{E73E}  Código copiado"
+        } else {
+            "\u{E8C8}  Convidar amigos"
+        };
+        if ghost(ui, label, 34.0)
+            .on_hover_text("Copia o código do servidor. O amigo cola em Servidor → Entrar.")
+            .clicked()
+        {
+            self.copy(ui, &code);
+        }
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.label(muted("CANAIS DE TEXTO", 11.0));
+                for c in info.channels.iter().filter(|c| !c.voice) {
+                    if channel_row(ui, self.sel_ch == c.id, "#", &c.name).clicked() {
+                        self.sel_ch = c.id;
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(muted("CANAIS DE VOZ", 11.0));
+                for c in info.channels.iter().filter(|c| c.voice) {
+                    let here = st.voice_ch == Some(c.id);
+                    if channel_row(ui, here, "\u{E767}", &c.name)
+                        .on_hover_text(if here {
+                            "Você está aqui"
+                        } else {
+                            "Entrar na voz"
+                        })
+                        .clicked()
+                        && !here
+                    {
+                        if let Some(v) = &self.voice {
+                            v.set_voice(Some(c.id));
+                        }
+                    }
+                    if here {
+                        let muted_me = self
+                            .voice
+                            .as_ref()
+                            .is_some_and(|v| v.muted.load(std::sync::atomic::Ordering::Relaxed));
+                        let mine = self.session.as_ref().and_then(|s| s.internet_link.clone());
+                        voice_member(
+                            ui,
+                            &self.voice_name(),
+                            st.me_speaking,
+                            muted_me,
+                            mine.is_some(),
+                        );
+                    }
+                    for m in st.members.iter().filter(|m| m.vc == Some(c.id)) {
+                        if voice_member(ui, &m.name, m.speaking(), m.muted, m.stream.is_some())
+                            .clicked()
+                        {
+                            if let Some(link) = &m.stream {
+                                self.watch_stream(ui.ctx(), link.clone());
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    fn user_panel(&mut self, ui: &mut egui::Ui, st: &voice::State, info: &voice::ServerInfo) {
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let Some(v) = self.voice.as_ref() else { return };
+        let (mic_off, echo) = (v.muted.load(relaxed), v.echo.load(relaxed));
+        let vc_name = st
+            .voice_ch
+            .and_then(|id| info.channels.iter().find(|c| c.id == id))
+            .map(|c| c.name.clone());
+        egui::Frame::new()
+            .fill(S1)
+            .stroke(Stroke::new(1.0, LINE))
+            .corner_radius(12)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(e) = &st.mic_error {
+                    ui.label(RichText::new(e).size(12.0).color(WARN));
+                }
+                if let Some(name) = &vc_name {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, OK);
+                        ui.label(sb(format!("Na voz · {name}"), 13.0).color(OK));
+                    });
+                    if let Some(p) = st.ping_ms {
+                        ui.label(muted(
+                            format!("ping {p} ms · ~{} ms boca-ouvido", p + voice::PIPELINE_MS),
+                            11.5,
+                        ))
+                        .on_hover_text(
+                            "Estimativa: ping até quem hospeda + captura, frame de 10 ms, \
+                             buffer de 20 ms e saída de áudio.",
+                        );
+                    }
+                    if echo {
+                        ui.label(RichText::new("Teste: você está se ouvindo").size(11.5).color(WARN));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let v = self.voice.as_ref().unwrap();
+                    let icon_btn = |ui: &mut egui::Ui, glyph: &str, on: bool, tip: &str| {
+                        ui.add(
+                            egui::Button::new(
+                                RichText::new(glyph).family(icons()).size(15.0).color(if on { LIVE } else { TX }),
+                            )
+                            .fill(if on { Color32::from_rgb(0x2A, 0x13, 0x16) } else { S2 })
+                            .min_size(vec2(34.0, 32.0))
+                            .corner_radius(8),
+                        )
+                        .on_hover_text(tip)
+                    };
+                    if icon_btn(ui, if mic_off { I_MUTED } else { I_MIC }, mic_off, if mic_off { "Ligar microfone" } else { "Mutar" }).clicked() {
+                        v.muted.store(!mic_off, relaxed);
+                    }
+                    if vc_name.is_some() {
+                        if icon_btn(ui, "\u{E7F6}", echo, "Testar minha voz: você se ouve pelo PC de quem hospeda, com o atraso real").clicked() {
+                            v.echo.store(!echo, relaxed);
+                        }
+                        let live = self.session.is_some();
+                        if icon_btn(ui, I_BROADCAST, live, if live { "Parar de transmitir a tela" } else { "Transmitir a tela para a chamada" }).clicked() {
+                            if live {
+                                self.stop();
+                            } else {
+                                self.start();
+                                self.tab = Tab::Voice;
+                            }
+                        }
+                        let v = self.voice.as_ref().unwrap();
+                        if icon_btn(ui, "\u{E778}", false, "Sair da voz").clicked() {
+                            v.set_voice(None);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("\u{E767}").family(icons()).color(MUT));
+                    let r = ui.add(egui::Slider::new(&mut self.cfg.volume, 0.0..=1.0).show_value(false));
+                    if r.changed() {
+                        if let Some(v) = &self.voice {
+                            v.set_volume(self.cfg.volume);
+                        }
+                    }
+                    if r.drag_stopped() {
+                        self.cfg.save();
+                    }
+                });
+                let leave = if self.community.is_some() { "Fechar meu servidor" } else { "Sair do servidor" };
+                if ui
+                    .add(egui::Button::new(RichText::new(leave).size(12.5).color(LIVE)).frame(false))
+                    .clicked()
+                {
+                    self.leave_voice();
+                }
+            });
+    }
+
+    fn member_list(&mut self, ui: &mut egui::Ui, st: &voice::State) {
+        ui.label(muted(format!("ONLINE — {}", st.members.len() + 1), 11.0));
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let me = self.voice_name();
+                member_row(ui, &format!("{me} (você)"), st.voice_ch.is_some(), None);
+                for m in &st.members {
+                    if let Some(link) = member_row(ui, &m.name, m.vc.is_some(), m.stream.as_deref())
+                    {
+                        self.watch_stream(ui.ctx(), link);
+                    }
+                }
+            });
+    }
+
+    fn chat(&mut self, ui: &mut egui::Ui, st: &voice::State, info: &voice::ServerInfo) {
+        let Some(ch) = info.channels.iter().find(|c| c.id == self.sel_ch).cloned() else {
+            ui.label(muted("Este servidor não tem canais de texto.", 14.0));
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("#").size(20.0).color(DIM));
+            ui.label(sb(&ch.name, 17.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (txt, c) = match &st.phase {
+                    voice::Phase::Live => (format!("Conectado · {}", st.route), OK),
+                    voice::Phase::Connecting(m) | voice::Phase::Ended(m) => (m.clone(), WARN),
+                };
+                ui.label(muted(txt, 12.0));
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, c);
+            });
+        });
+        ui.separator();
+        egui::Panel::bottom("composer")
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(Margin {
+                top: 10,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.draft)
+                        .hint_text(format!("Conversar em #{}", ch.name))
+                        .char_limit(crate::community::MAX_TEXT)
+                        .desired_width(f32::INFINITY)
+                        .margin(vec2(14.0, 13.0)),
+                );
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if let Some(v) = &self.voice {
+                        v.post(ch.id, &self.draft);
+                    }
+                    self.draft.clear();
+                    r.request_focus();
+                }
+            });
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let msgs: Vec<&voice::Line> = st.msgs.iter().filter(|m| m.ch == ch.id).collect();
+                if msgs.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(sb(format!("Bem-vindo a #{}", ch.name), 20.0));
+                    ui.label(muted("Este é o começo do canal.", 13.0));
+                }
+                let mut prev: Option<&voice::Line> = None;
+                for m in msgs {
+                    let grouped =
+                        prev.is_some_and(|p| p.uid == m.uid && m.ts.saturating_sub(p.ts) < 300);
+                    if grouped {
+                        ui.horizontal(|ui| {
+                            ui.add_space(46.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(&m.text).size(14.0).color(TX))
+                                    .wrap(),
+                            );
+                        });
+                    } else {
+                        ui.add_space(8.0);
+                        ui.horizontal_top(|ui| {
+                            avatar(ui, &m.name, 36.0);
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(sb(&m.name, 14.0));
+                                    if m.uid.starts_with("discord:") {
+                                        ui.label(RichText::new("Discord").size(10.5).color(ACC_HI))
+                                            .on_hover_text("Mensagem importada do Discord");
+                                    }
+                                    ui.label(muted(local_time(m.ts), 11.5));
+                                });
+                                ui.add(
+                                    egui::Label::new(RichText::new(&m.text).size(14.0).color(TX))
+                                        .wrap(),
+                                );
+                            });
+                        });
+                    }
+                    prev = Some(m);
+                }
+                ui.add_space(6.0);
+            });
+    }
+
+    /// Host only: name, channels and the Discord import.
+    fn server_settings(&mut self, ctx: &egui::Context) {
+        let Some(com) = self.community.clone() else {
+            return;
+        };
+        let mut open = self.show_settings;
+        egui::Window::new("Configurações do servidor")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(sb("Nome do servidor", 13.5));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.edit_name).char_limit(24).desired_width(260.0));
+                    if ghost(ui, "Salvar", 30.0).clicked() {
+                        let n = crate::community::clean(&self.edit_name, 24);
+                        if !n.is_empty() {
+                            let mut c = com.lock().unwrap();
+                            c.name = n;
+                            c.save();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(sb("Canais", 13.5));
+                let channels = com.lock().unwrap().channels.clone();
+                for c in &channels {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if c.voice { "\u{E767}" } else { "#" }).family(if c.voice { icons() } else { FontFamily::Proportional }).color(DIM));
+                        ui.label(&c.name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let confirm = self.confirm_delete == Some(c.id);
+                            let label = if confirm { "Apagar canal e mensagens?" } else { "Excluir" };
+                            if ui.add(egui::Button::new(RichText::new(label).size(12.0).color(LIVE)).frame(false)).clicked() {
+                                if confirm {
+                                    let mut cm = com.lock().unwrap();
+                                    cm.remove_channel(c.id);
+                                    cm.save();
+                                    self.confirm_delete = None;
+                                } else {
+                                    self.confirm_delete = Some(c.id);
+                                }
+                            }
+                        });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.new_channel).hint_text("novo-canal").char_limit(24).desired_width(180.0));
+                    ui.checkbox(&mut self.new_channel_voice, "de voz");
+                    if ghost(ui, "Criar", 30.0).clicked() {
+                        let mut c = com.lock().unwrap();
+                        if c.add_channel(&self.new_channel, self.new_channel_voice).is_some() {
+                            c.save();
+                            self.new_channel.clear();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(sb("Trazer do Discord", 13.5));
+                ui.label(muted(
+                    "Copia os canais e as últimas 1000 mensagens de cada canal de texto. \
+                     As pessoas entram de novo pelo código; o histórico aparece com o nome de cada uma.",
+                    12.5,
+                ));
+                ui.label(muted(
+                    "1. Em discord.com/developers/applications crie um app → Bot → Reset Token e copie.\n\
+                     2. Ainda em Bot, ligue \"Message Content Intent\".\n\
+                     3. Em OAuth2 → URL Generator marque bot + View Channels + Read Message History, abra o link e adicione ao seu servidor.\n\
+                     4. No Discord: botão direito no servidor → Copiar ID (ative o Modo Desenvolvedor).",
+                    12.0,
+                ));
+                ui.add(egui::TextEdit::singleline(&mut self.dc_token).password(true).hint_text("Token do bot (não fica salvo)").desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.dc_guild).hint_text("ID do servidor do Discord").desired_width(f32::INFINITY));
+                let busy = self.import_rx.is_some();
+                if ui.add_enabled_ui(!busy, |ui| primary(ui, "Importar do Discord")).inner.clicked() {
+                    let (tx, rx) = channel();
+                    let (token, guild, com, status, c) = (
+                        std::mem::take(&mut self.dc_token),
+                        self.dc_guild.clone(),
+                        com.clone(),
+                        self.import_status.clone(),
+                        ui.ctx().clone(),
+                    );
+                    std::thread::spawn(move || {
+                        let set = |s: String| {
+                            *status.lock().unwrap() = s;
+                            c.request_repaint();
+                        };
+                        let key = crate::voice_host::room_key(&com.lock().unwrap().token);
+                        let r = crate::discord::import(&token, &guild, &com, &key, &set)
+                            .inspect(|_| com.lock().unwrap().save())
+                            .map(|d| {
+                                let mut s = format!("Pronto: {} canais e {} mensagens importados.", d.channels, d.msgs);
+                                if !d.skipped.is_empty() {
+                                    s += &format!(" Ficaram de fora: {}.", d.skipped.join(", "));
+                                }
+                                s
+                            })
+                            .map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(r);
+                        c.request_repaint();
+                    });
+                    self.import_rx = Some(rx);
+                }
+                let status = self.import_status.lock().unwrap().clone();
+                if !status.is_empty() {
+                    ui.label(RichText::new(status).size(12.5).color(if busy { MUT } else { ACC_HI }));
+                }
+            });
+        self.show_settings = open;
+    }
+
+    fn watch_stream(&mut self, ctx: &egui::Context, link: String) {
+        self.watch = None;
+        self.watch_link = link;
+        self.start_watch(ctx);
+        self.tab = Tab::Watch;
+    }
+
+    fn voice_lobby(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                page_title(
+                    ui,
+                    "Servidor",
+                    "Canais de texto e de voz com os amigos. Um de vocês hospeda o servidor no próprio PC.",
+                );
+                let w = ui.available_width().min(756.0);
+                card().show(ui, |ui| {
+                    ui.set_width(w - 38.0);
+                    ui.label(sb("Seu nome", 13.5));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cfg.viewer_name)
+                            .hint_text("Amigo")
+                            .char_limit(24)
+                            .desired_width(320.0)
+                            .margin(vec2(12.0, 12.0)),
+                    );
+                });
+                ui.add_space(8.0);
+                let half = ((w - 12.0) / 2.0).floor();
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    card().show(ui, |ui| {
+                        ui.set_width(half - 38.0);
+                        card_title(
+                            ui,
+                            "Hospedar meu servidor",
+                            "Seu PC guarda os canais e as mensagens. O código de convite não muda.",
+                        );
+                        ui.add_space(4.0);
+                        if primary(ui, "\u{E774}  Abrir meu servidor").clicked() {
+                            self.host_voice(ui.ctx());
+                        }
+                    });
+                    card().show(ui, |ui| {
+                        ui.set_width(half - 38.0);
+                        card_title(ui, "Entrar num servidor", "Cole o código que quem hospeda mandou.");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.cfg.voice_code)
+                                .hint_text("https://…/servidor.html#s=…&t=…")
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(f32::INFINITY)
+                                .margin(vec2(12.0, 12.0)),
+                        );
+                        ui.add_space(4.0);
+                        let code = self.cfg.voice_code.trim().to_string();
+                        if ui
+                            .add_enabled_ui(!code.is_empty(), |ui| primary(ui, "\u{E768}  Entrar"))
+                            .inner
+                            .clicked()
+                        {
+                            self.join_voice(ui.ctx(), &code, None);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                let tw = ((w - 20.0) / 3.0).floor();
+                ui.horizontal(|ui| {
+                    for (icon, t, s) in [
+                        (I_LOCK, "Criptografado", "Texto e voz cifrados entre vocês. Sem empresa no meio."),
+                        (I_BOLT, "Atraso mínimo", "Voz em pacotes de 10 ms, direto entre os PCs."),
+                        (I_MIC, "Voz em alta", "Opus 64 kbps com correção de perda."),
                     ] {
                         egui::Frame::new()
                             .fill(S1)

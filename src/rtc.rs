@@ -429,7 +429,7 @@ pub fn qpc_now_100ns() -> i64 {
     (c as i128 * 10_000_000 / f.max(1) as i128) as i64
 }
 
-fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
+pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
     let w = rtc.writer(mid)?;
     let mut best: Option<(i32, Pt)> = None;
     for p in w.payload_params() {

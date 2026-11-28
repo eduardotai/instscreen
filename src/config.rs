@@ -33,6 +33,11 @@ pub struct AppConfig {
     /// Native viewer: name shown to the host, and playback volume (0..1).
     pub viewer_name: String,
     pub volume: f32,
+    /// Last voice room code joined.
+    pub voice_code: String,
+    /// This person's secret: their public id on servers derives from it. Only the host of a
+    /// server receives it (encrypted); everyone else sees the derived id.
+    pub auth: String,
 }
 
 impl Default for AppConfig {
@@ -51,6 +56,8 @@ impl Default for AppConfig {
             http_port: 8787,
             viewer_name: String::new(),
             volume: 1.0,
+            voice_code: String::new(),
+            auth: crate::session::random_id(32),
         }
     }
 }
