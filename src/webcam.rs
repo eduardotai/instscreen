@@ -233,7 +233,8 @@ impl Cam {
                 let _ = ready_tx.send(Ok(()));
                 let interval = 10_000_000 / fps.max(1) as i64;
                 let due = AtomicI64::new(0);
-                let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
+                // Scratch flip buffer allocated lazily only for bottom-up webcam buffers.
+                let mut px: Vec<u8> = Vec::new();
                 while !stop2.load(Relaxed) {
                     let (mut flags, mut s) = (0u32, None);
                     let ok = unsafe {
@@ -254,7 +255,7 @@ impl Cam {
                         if nw >= 2 && nh >= 2 && (nw != w || nh != h) {
                             if let Ok(nt) = texture(&dev.0, nw, nh) {
                                 (w, h, stride, tex) = (nw, nh, ns, nt);
-                                px.resize((w as usize) * (h as usize) * 4, 0);
+                                px.clear();
                             }
                         } else {
                             stride = ns;
@@ -265,13 +266,9 @@ impl Cam {
                     if !crate::capture::limiter_accept(&due, t, interval) {
                         continue;
                     }
-                    if unsafe { copy(&s, &mut px, w, h, stride) }.is_err() {
+                    if unsafe { upload_sample(&ctx.0, &tex, &s, &mut px, w, h, stride) }.is_err() {
                         continue;
                     }
-                    unsafe {
-                        ctx.0
-                            .UpdateSubresource(&tex, 0, None, px.as_ptr() as _, w * 4, 0)
-                    };
                     on_frame(&tex, t);
                 }
             })?;
@@ -305,10 +302,13 @@ fn texture(dev: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
     tex.context("textura da webcam")
 }
 
-/// Sample -> tightly packed top-down BGRX rows (the 2D buffer may be bottom-up: negative pitch).
-unsafe fn copy(
+/// Uploads an MF RGB32 sample directly to `tex` when top-down (zero intermediate CPU copy),
+/// or flips into `scratch` first when the buffer is bottom-up (negative pitch).
+unsafe fn upload_sample(
+    ctx: &ID3D11DeviceContext,
+    tex: &ID3D11Texture2D,
     s: &IMFSample,
-    out: &mut [u8],
+    scratch: &mut Vec<u8>,
     w: u32,
     h: u32,
     default_stride: isize,
@@ -339,12 +339,29 @@ unsafe fn copy(
                 } else {
                     p
                 };
-                (start, if default_stride < 0 { -(abs_stride as isize) } else { abs_stride as isize }, None)
+                (
+                    start,
+                    if default_stride < 0 {
+                        -(abs_stride as isize)
+                    } else {
+                        abs_stride as isize
+                    },
+                    None,
+                )
             }
         };
-        for y in 0..h as usize {
-            let src = std::slice::from_raw_parts(p.offset(y as isize * pitch), row);
-            out[y * row..(y + 1) * row].copy_from_slice(src);
+        if pitch >= row as isize {
+            ctx.UpdateSubresource(tex, 0, None, p as _, pitch as u32, 0);
+        } else {
+            let need = row * h as usize;
+            if scratch.len() != need {
+                scratch.resize(need, 0);
+            }
+            for y in 0..h as usize {
+                let src = std::slice::from_raw_parts(p.offset(y as isize * pitch), row);
+                scratch[y * row..(y + 1) * row].copy_from_slice(src);
+            }
+            ctx.UpdateSubresource(tex, 0, None, scratch.as_ptr() as _, w * 4, 0);
         }
         match b2 {
             Some(b2) => b2.Unlock2D()?,

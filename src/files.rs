@@ -133,6 +133,7 @@ pub fn open_chunk_with(cipher: &Cipher, fid: &FileId, idx: u32, sealed: &[u8]) -
     (p.len() >= 12 && p[..8] == fid[..] && p[8..12] == idx.to_be_bytes()).then(|| p[12..].to_vec())
 }
 
+#[cfg(test)]
 pub fn open_chunk(key: &[u8; 32], fid: &FileId, idx: u32, sealed: &[u8]) -> Option<Vec<u8>> {
     open_chunk_with(&Cipher::new(key), fid, idx, sealed)
 }
@@ -360,23 +361,35 @@ impl Store {
         }
     }
 
-    /// Up to `count` sealed chunks of a complete file, from `idx` on.
+    /// Up to `count` sealed chunks of a complete file, from `idx` on (single seek + bulk read).
     pub fn get(&self, fid: &FileId, idx: u32, count: u16) -> Vec<(u32, Vec<u8>)> {
         let Some((path, size)) = self.find(fid) else {
             return vec![];
         };
+        let end = chunks(size).min(idx.saturating_add(count.min(MAX_GET) as u32));
+        if idx >= end {
+            return vec![];
+        }
         let Ok(mut f) = File::open(path) else {
             return vec![];
         };
-        let end = chunks(size).min(idx.saturating_add(count.min(MAX_GET) as u32));
-        (idx..end)
-            .filter_map(|i| {
-                let mut b = vec![0; sealed_len(size, i)];
-                f.seek(SeekFrom::Start(i as u64 * SLOT as u64)).ok()?;
-                f.read_exact(&mut b).ok()?;
-                Some((i, b))
-            })
-            .collect()
+        let n = (end - idx) as usize;
+        let last_len = sealed_len(size, end - 1);
+        let total_bytes = (n - 1) * SLOT + last_len;
+        let mut bulk = vec![0u8; total_bytes];
+        if f.seek(SeekFrom::Start(idx as u64 * SLOT as u64)).is_err()
+            || f.read_exact(&mut bulk).is_err()
+        {
+            return vec![];
+        }
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n {
+            let i = idx + k as u32;
+            let start = k * SLOT;
+            let len = if k + 1 == n { last_len } else { SLOT };
+            out.push((i, bulk[start..start + len].to_vec()));
+        }
+        out
     }
 
     pub fn exists(&self, fid: &FileId) -> bool {
@@ -572,23 +585,41 @@ impl Transfers {
         true
     }
 
-    /// One FDATA payload: kept only if it opens as the chunk it claims to be.
-    pub fn on_data(&self, key: &[u8; 32], p: &[u8]) {
+    /// One FDATA payload using a pre-expanded `Cipher` (decrypts outside the `downs` mutex).
+    pub fn on_data_with(&self, cipher: &Cipher, p: &[u8]) {
         let Some((fid, idx)) = parse_id(p) else {
             return;
         };
-        let mut downs = self.downs.lock().unwrap();
-        let Some(d) = downs.get_mut(&fid) else { return };
-        let Some(slot) = d.parts.get_mut(idx as usize) else {
+        let expected_len = {
+            let downs = self.downs.lock().unwrap();
+            let Some(d) = downs.get(&fid) else { return };
+            let Some(slot) = d.parts.get(idx as usize) else {
+                return;
+            };
+            if slot.is_some() {
+                return;
+            }
+            chunk_len(d.size, idx)
+        };
+        let Some(data) = open_chunk_with(cipher, &fid, idx, &p[12..]) else {
             return;
         };
-        if slot.is_none() {
-            if let Some(data) = open_chunk(key, &fid, idx, &p[12..]) {
-                if data.len() == chunk_len(d.size, idx) {
-                    *slot = Some(data);
-                }
-            }
+        if data.len() != expected_len {
+            return;
         }
+        let mut downs = self.downs.lock().unwrap();
+        if let Some(d) = downs.get_mut(&fid)
+            && let Some(slot) = d.parts.get_mut(idx as usize)
+            && slot.is_none()
+        {
+            *slot = Some(data);
+        }
+    }
+
+    /// One FDATA payload: kept only if it opens as the chunk it claims to be.
+    #[cfg(test)]
+    pub fn on_data(&self, key: &[u8; 32], p: &[u8]) {
+        self.on_data_with(&Cipher::new(key), p);
     }
 
     fn set(&self, id: &str, f: impl FnOnce(&mut Progress)) {

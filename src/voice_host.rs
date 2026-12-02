@@ -95,6 +95,10 @@ struct Member {
     /// Known voice channel from HELLO: `None` = unknown (legacy/pre-hello), `Some(None)` = text only,
     /// `Some(Some(ch))` = in voice channel `ch`.
     vc: Option<Option<u32>>,
+    /// Cached authenticated uid and moderation flags (keeps VOICE hot-path free of extra locks/allocs).
+    uid: Option<String>,
+    banned: bool,
+    smuted: bool,
 }
 
 /// What `route_into` asks the socket loop to send without cloning the incoming packet.
@@ -139,9 +143,31 @@ impl Forwarder {
 
     /// Updates a joined member's voice channel so `VOICE` packets are only fanned out to peers
     /// in the same voice channel (saving massive host upload for text-only & multi-channel servers).
+    #[cfg(test)]
     pub fn set_vc(&mut self, addr: SocketAddr, vc: Option<u32>) {
         if let Some(m) = self.members.iter_mut().find(|m| m.addr == addr) {
             m.vc = Some(vc);
+        }
+    }
+
+    fn member_mut(&mut self, addr: SocketAddr) -> Option<&mut Member> {
+        self.members.iter_mut().find(|m| m.addr == addr)
+    }
+
+    fn set_uid(&mut self, addr: SocketAddr, uid: String, banned: bool, smuted: bool) {
+        if let Some(m) = self.member_mut(addr) {
+            m.uid = Some(uid);
+            m.banned = banned;
+            m.smuted = smuted;
+        }
+    }
+
+    fn sync_moderation(&mut self, banned: &[String], smute: &[String]) {
+        for m in &mut self.members {
+            if let Some(u) = &m.uid {
+                m.banned = banned.contains(u);
+                m.smuted = smute.contains(u);
+            }
         }
     }
 
@@ -183,6 +209,9 @@ impl Forwarder {
                     addr: src,
                     seen: now,
                     vc: None,
+                    uid: None,
+                    banned: false,
+                    smuted: false,
                 }),
                 None => {}
             }
@@ -266,10 +295,6 @@ impl Forwarder {
         }
     }
 
-    pub fn is_member(&self, addr: SocketAddr) -> bool {
-        self.members.iter().any(|m| m.addr == addr)
-    }
-
     pub fn members(&self) -> Vec<SocketAddr> {
         self.members.iter().map(|m| m.addr).collect()
     }
@@ -342,9 +367,15 @@ impl VoiceHost {
         let (v4, port) = (port..=last_port)
             .find_map(|p| UdpSocket::bind(("0.0.0.0", p)).ok().map(|s| (s, p)))
             .with_context(|| format!("nenhuma porta UDP livre entre {port} e {last_port}"))?;
-        let mut sockets = vec![Arc::new(v4)];
-        if let Ok(s) = UdpSocket::bind(("::", port)) {
-            sockets.push(Arc::new(s));
+        crate::rtc::tune_udp_socket(&v4, 512 * 1024);
+        let v4 = Arc::new(v4);
+        let v6 = UdpSocket::bind(("::", port)).ok().map(|s| {
+            crate::rtc::tune_udp_socket(&s, 512 * 1024);
+            Arc::new(s)
+        });
+        let mut sockets = vec![v4.clone()];
+        if let Some(s) = &v6 {
+            sockets.push(s.clone());
         }
         let public = crate::stun::public_addr(&sockets[0], Duration::from_millis(700));
         let initial_cands = candidates(port, public);
@@ -371,7 +402,7 @@ impl VoiceHost {
         // Dedicated file worker so disk I/O (FPUT/FGET/fnew/fhave) never stalls 10 ms voice forwarding.
         let (file_tx, file_rx) = sync_channel::<FileJob>(512);
         {
-            let (all, stop, cipher) = (sockets.clone(), stop.clone(), cipher.clone());
+            let (v4, v6, stop, cipher) = (v4.clone(), v6.clone(), stop.clone(), cipher.clone());
             threads.push(
                 std::thread::Builder::new()
                     .name("instscreen-anexos-host".into())
@@ -379,15 +410,21 @@ impl VoiceHost {
                         crate::prio::below_normal("Network");
                         let mut store = crate::files::Store::open();
                         let mut last_purge = Instant::now();
+                        let mut scratch = Vec::with_capacity(MAX_PACKET);
                         let send = |dst: SocketAddr, bytes: &[u8]| {
-                            if let Some(s) = all.iter().find(|s| family(s) == dst.is_ipv4()) {
+                            let s = if dst.is_ipv4() { Some(&v4) } else { v6.as_ref() };
+                            if let Some(s) = s {
                                 let _ = s.send_to(bytes, dst);
                             }
                         };
-                        let reply = |dst: SocketAddr, v: &serde_json::Value| {
-                            let mut p = header(RES, &rid);
-                            p.extend(cipher.seal(v.to_string().as_bytes()));
-                            send(dst, &p);
+                        let reply = |dst: SocketAddr, v: &serde_json::Value, buf: &mut Vec<u8>| {
+                            buf.clear();
+                            buf.push(VERSION);
+                            buf.push(RES);
+                            buf.extend_from_slice(&rid);
+                            let plain = v.to_string();
+                            cipher.seal_append(plain.as_bytes(), buf);
+                            send(dst, buf);
                         };
                         while !stop.load(Relaxed) {
                             match file_rx.recv_timeout(Duration::from_millis(250)) {
@@ -406,20 +443,27 @@ impl VoiceHost {
                                     let got = st.get(&fid, idx, count);
                                     if got.is_empty() && !st.exists(&fid) {
                                         let id = crate::community::hex(&fid);
-                                        reply(src, &serde_json::json!({ "op": "fgone", "id": id }));
+                                        reply(
+                                            src,
+                                            &serde_json::json!({ "op": "fgone", "id": id }),
+                                            &mut scratch,
+                                        );
                                         continue;
                                     }
                                     for (i, sealed) in got {
-                                        let mut out = header(FDATA, &rid);
-                                        out.extend_from_slice(&fid);
-                                        out.extend(i.to_be_bytes());
-                                        out.extend(sealed);
-                                        send(src, &out);
+                                        scratch.clear();
+                                        scratch.push(VERSION);
+                                        scratch.push(FDATA);
+                                        scratch.extend_from_slice(&rid);
+                                        scratch.extend_from_slice(&fid);
+                                        scratch.extend_from_slice(&i.to_be_bytes());
+                                        scratch.extend_from_slice(&sealed);
+                                        send(src, &scratch);
                                     }
                                 }
                                 Ok(FileJob::Req { src, req }) => {
                                     if let Some(r) = store.as_mut().and_then(|st| st.handle(&req)) {
-                                        reply(src, &r);
+                                        reply(src, &r, &mut scratch);
                                     }
                                 }
                                 Err(RecvTimeoutError::Timeout) => {}
@@ -437,15 +481,16 @@ impl VoiceHost {
         }
 
         for (i, s) in sockets.iter().enumerate() {
-            let (s, all, fwd, stop, com) = (
+            let (s, fwd, stop, com) = (
                 s.clone(),
-                sockets.clone(),
                 fwd.clone(),
                 stop.clone(),
                 community.clone(),
             );
             let host = Host {
-                all,
+                v4: v4.clone(),
+                v6: v6.clone(),
+                room: rid,
                 fwd,
                 com,
                 file_tx: file_tx.clone(),
@@ -606,14 +651,16 @@ fn family(s: &UdpSocket) -> bool {
 }
 
 struct Host {
-    all: Vec<Arc<UdpSocket>>,
+    v4: Arc<UdpSocket>,
+    v6: Option<Arc<UdpSocket>>,
+    room: RoomId,
     fwd: Arc<Mutex<Forwarder>>,
     com: Arc<Mutex<Community>>,
     /// Dedicated disk worker queue for attachments.
     file_tx: SyncSender<FileJob>,
     /// The id each member's address signed in with (from the `auth` in its requests).
     uids: Arc<Mutex<std::collections::HashMap<SocketAddr, String>>>,
-    /// Server-muted & banned ids (copies of community's, so voice never waits on history lock).
+    /// Server-muted & banned ids (copies of community's, synced into `Forwarder::Member`).
     smute: Arc<Mutex<Vec<String>>>,
     banned: Arc<Mutex<Vec<String>>>,
     cipher: Cipher,
@@ -621,16 +668,28 @@ struct Host {
 }
 
 impl Host {
+    #[inline]
     fn send(&self, dst: SocketAddr, bytes: &[u8]) {
-        if let Some(s) = self.all.iter().find(|s| family(s) == dst.is_ipv4()) {
+        let s = if dst.is_ipv4() {
+            Some(&self.v4)
+        } else {
+            self.v6.as_ref()
+        };
+        if let Some(s) = s {
             let _ = s.send_to(bytes, dst);
         }
     }
 
     fn reply(&self, dst: &[SocketAddr], v: &serde_json::Value) {
-        let room = self.fwd.lock().unwrap().room;
-        let mut p = header(RES, &room);
-        p.extend(self.cipher.seal(v.to_string().as_bytes()));
+        if dst.is_empty() {
+            return;
+        }
+        let plain = v.to_string();
+        let mut p = Vec::with_capacity(HEADER + 12 + plain.len() + 16);
+        p.push(VERSION);
+        p.push(RES);
+        p.extend_from_slice(&self.room);
+        self.cipher.seal_append(plain.as_bytes(), &mut p);
         for d in dst {
             self.send(*d, &p);
         }
@@ -641,25 +700,73 @@ impl Host {
         let mut buf = [0u8; 2048];
         let mut out_addrs: Vec<SocketAddr> = Vec::with_capacity(MAX_MEMBERS);
         let mut out_reply: Vec<u8> = Vec::with_capacity(HEADER + 16);
+        let mut hello_plain: Vec<u8> = Vec::with_capacity(512);
         let mut sweep = Instant::now();
         while !stop.load(Relaxed) {
             // Errors include Windows' ICMP "port unreachable" (WSAECONNRESET) after a peer leaves: keep going.
             if let Ok((n, src)) = sock.recv_from(&mut buf) {
                 let pkt = &buf[..n];
-                let mut hello_vc: Option<Option<u32>> = None;
+                // Decrypt & parse HELLO outside `fwd.lock()` so IPv4/IPv6 voice forwarding never waits on JSON.
+                let hello_info: Option<(Option<String>, Option<u32>)> =
+                    if pkt.len() > HEADER && pkt[0] == VERSION && pkt[1] == HELLO && pkt[2..HEADER] == self.room {
+                        if self.cipher.open_into(&pkt[HEADER..], &mut hello_plain) && hello_plain.len() > 4 {
+                            serde_json::from_slice::<serde_json::Value>(&hello_plain[4..])
+                                .ok()
+                                .map(|j| {
+                                    (
+                                        j["uid"].as_str().map(String::from),
+                                        j["vc"].as_u64().map(|c| c as u32),
+                                    )
+                                })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                 let (action, is_mem) = {
                     let mut fwd = self.fwd.lock().unwrap();
-                    let was_mem = fwd.is_member(src);
-                    // Only filter joined members: unregistered addresses still reach Forwarder::route_into
-                    // so expired seats receive CHALLENGE and self-heal.
-                    if was_mem && self.inspect_drop(src, pkt, &mut hello_vc) {
-                        continue;
-                    }
-                    if let Some(vc) = hello_vc {
-                        fwd.set_vc(src, vc);
+                    if pkt.len() >= HEADER
+                        && pkt[0] == VERSION
+                        && pkt[2..HEADER] == self.room
+                        && let Some(m) = fwd.member_mut(src)
+                    {
+                        match pkt[1] {
+                            VOICE => {
+                                // Fast path: zero extra mutex locks, zero allocations per 10 ms voice packet.
+                                if m.uid.is_none() || m.banned || m.smuted {
+                                    continue;
+                                }
+                            }
+                            HELLO => {
+                                if m.banned {
+                                    continue;
+                                }
+                                if let Some((claimed, vc)) = &hello_info {
+                                    if claimed.is_some() && claimed.as_deref() != m.uid.as_deref() {
+                                        continue;
+                                    }
+                                    m.vc = Some(*vc);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     fwd.route_into(Instant::now(), src, pkt, &mut out_addrs, &mut out_reply)
                 };
+                // If an expired seat rejoined via JOIN while `uids` still remembered it, restore cached uid.
+                if is_mem
+                    && pkt.len() == HEADER + 8
+                    && pkt[1] == JOIN
+                    && let Some(u) = self.uids.lock().unwrap().get(&src).cloned()
+                {
+                    let is_banned = self.banned.lock().unwrap().contains(&u);
+                    let is_smuted = self.smute.lock().unwrap().contains(&u);
+                    self.fwd
+                        .lock()
+                        .unwrap()
+                        .set_uid(src, u, is_banned, is_smuted);
+                }
                 match action {
                     RouteAction::None => {}
                     RouteAction::ForwardSelf => {
@@ -707,23 +814,51 @@ impl Host {
         }
         if let Some(a) = req["auth"].as_str().filter(|a| a.len() >= 16) {
             let u = crate::community::uid(a);
-            let mut map = self.uids.lock().unwrap();
-            // Bind uid once per socket address; reject spoofing another uid from the same address.
-            match map.get(&src) {
-                Some(existing) if existing != &u => return,
-                None => {
-                    map.insert(src, u);
+            let bound = {
+                let mut map = self.uids.lock().unwrap();
+                // Bind uid once per socket address; reject spoofing another uid from the same address.
+                match map.get(&src) {
+                    Some(existing) if existing != &u => return,
+                    None => {
+                        map.insert(src, u.clone());
+                        true
+                    }
+                    Some(_) => false,
                 }
-                Some(_) => {}
+            };
+            if bound {
+                let is_banned = self.banned.lock().unwrap().contains(&u);
+                let is_smuted = self.smute.lock().unwrap().contains(&u);
+                self.fwd.lock().unwrap().set_uid(src, u, is_banned, is_smuted);
             }
         }
-        let replies = {
+        let (replies, mod_changed, new_banned, new_smute) = {
             let mut c = self.com.lock().unwrap();
             let r = c.handle(&req);
-            *self.smute.lock().unwrap() = c.smute.clone();
-            *self.banned.lock().unwrap() = c.banned.clone();
-            r
+            let mut changed = false;
+            let mut sm = self.smute.lock().unwrap();
+            if *sm != c.smute {
+                *sm = c.smute.clone();
+                changed = true;
+            }
+            let mut bn = self.banned.lock().unwrap();
+            if *bn != c.banned {
+                *bn = c.banned.clone();
+                changed = true;
+            }
+            let (bn_snap, sm_snap) = if changed {
+                (bn.clone(), sm.clone())
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (r, changed, bn_snap, sm_snap)
         };
+        if mod_changed {
+            self.fwd
+                .lock()
+                .unwrap()
+                .sync_moderation(&new_banned, &new_smute);
+        }
         for (to, v) in replies {
             let evict = matches!(v["op"].as_str(), Some("kicked" | "banned"));
             let dst = match to {
@@ -750,40 +885,6 @@ impl Host {
                 }
             }
         }
-    }
-
-    /// Presence must carry the id its sender signed in with; unauthenticated, server-muted,
-    /// or banned members' voice goes nowhere. Also extracts the member's voice channel from
-    /// authenticated HELLO packets for channel-scoped voice forwarding.
-    fn inspect_drop(&self, src: SocketAddr, pkt: &[u8], hello_vc: &mut Option<Option<u32>>) -> bool {
-        if pkt.len() < HEADER || !matches!(pkt[1], HELLO | VOICE) {
-            return false;
-        }
-        let id = self.uids.lock().unwrap().get(&src).cloned();
-        if let Some(u) = &id
-            && self.banned.lock().unwrap().contains(u)
-        {
-            return true;
-        }
-        if pkt[1] == VOICE {
-            return match id {
-                None => true, // must sign in via `hi` before sending voice
-                Some(u) => self.smute.lock().unwrap().contains(&u),
-            };
-        }
-        if let Some(j) = self
-            .cipher
-            .open(&pkt[HEADER..])
-            .filter(|p| p.len() > 4)
-            .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p[4..]).ok())
-        {
-            let claimed = j["uid"].as_str();
-            if claimed.is_some() && claimed != id.as_deref() {
-                return true;
-            }
-            *hello_vc = Some(j["vc"].as_u64().map(|c| c as u32));
-        }
-        false
     }
 }
 

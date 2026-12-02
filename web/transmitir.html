@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>instScreen · Transmitir</title>
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<style>
+/* tokens: keep in sync with src/app.rs ("Sala de Controle") */
+:root{--bg:#141619;--side:#1B1E22;--s1:#1B1E22;--s2:#24282E;--s3:#30353C;--sel:#382E1B;--line:#2E3238;--tx:#EEEBE4;--mut:#A3A09A;--dim:#6E6C68;--acc:#F5B23D;--acc-hi:#FFD27A;--ink:#1C1406;--live:#FF4B3E;--ok:#4FD69C;--warn:#FFB547}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+body{background:radial-gradient(1200px 600px at 15% -10%,rgba(245,178,61,.08),transparent 60%),var(--bg)}
+a{color:var(--acc-hi)}
+button,input,select{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+.wrap{max-width:860px;margin:0 auto;padding:20px 20px 44px;display:flex;flex-direction:column;gap:18px}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:600;font-size:18px}
+.mark{width:32px;height:32px;border-radius:8px;background:var(--acc);display:grid;place-items:center;flex:none}
+.pill{padding:4px 11px 4px 9px;border-radius:999px;background:rgba(255,75,62,.14);border:1px solid rgba(255,75,62,.4);color:#FF8F86;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:7px}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--live)}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:24px;letter-spacing:-.02em}
+.muted{color:var(--mut)}
+.btn{text-decoration:none;height:40px;padding:0 15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--s2);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:600;font-size:13.5px}
+.btn:hover{background:var(--s3)}
+.btn.primary{background:var(--acc);color:var(--ink);border:0;height:46px;padding:0 22px;font-size:15px}
+.btn.primary:hover{background:var(--acc-hi)}
+.btn.on{background:#3B2426;color:#FF8F86;border-color:#82322F}
+.btn.sel{background:var(--sel);border-color:var(--acc);color:var(--acc-hi)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tab{padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:3px}
+.tab b{font-size:14px}
+.tab small{font-size:12px;color:var(--mut)}
+.tab.on{background:var(--sel);border-color:var(--acc)}
+.tab.on b{color:var(--acc-hi)}
+.seg{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.field-lbl{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--mut)}
+select.field,input.field{width:100%;height:42px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#111316;color:var(--tx)}
+.note{padding:12px 14px;border-radius:10px;background:var(--s2);border:1px solid var(--line);font-size:13px;color:var(--mut);line-height:1.5}
+.note.ok{background:rgba(79,214,156,.08);border-color:rgba(79,214,156,.3);color:var(--tx)}
+.note.warn{background:rgba(255,181,71,.08);border-color:rgba(255,181,71,.3);color:var(--tx)}
+.chk{display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer}
+.preview{width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;border:1px solid var(--line);object-fit:contain}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.tag.hw{background:rgba(79,214,156,.14);color:var(--ok);border:1px solid rgba(79,214,156,.35)}
+.tag.sw{background:rgba(255,181,71,.14);color:var(--warn);border:1px solid rgba(255,181,71,.35)}
+.tag.unk{background:var(--s2);color:var(--mut);border:1px solid var(--line)}
+.linkrow{display:flex;gap:8px;flex-wrap:wrap}
+.linkrow input{flex:1;min-width:220px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+.viewers{display:flex;flex-wrap:wrap;gap:8px}
+.vchip{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:8px;background:var(--s2);border:1px solid var(--line);font-size:13px}
+.vchip button{background:none;border:0;color:#FF8F86;cursor:pointer;font-weight:600}
+@media (max-width:600px){.tabs{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1C1406" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6"/></svg></span>
+      instScreen · Transmitir
+      <span class="pill" id="livePill" hidden><i></i>AO VIVO</span>
+    </div>
+    <span class="muted" style="font-size:13px">P2P direto · criptografado · sem servidor de mídia</span>
+  </header>
+
+  <section class="card" id="setupCard">
+    <h1>Compartilhar tela ou câmera</h1>
+    <p class="muted" style="margin:0">Escolha o encoder nativo (zero-copy na GPU, sem lag em jogos) quando o app instScreen estiver aberto no Windows, ou transmita direto pelo navegador sem instalar nada.</p>
+
+    <div class="tabs">
+      <button class="tab on" id="tabNative" type="button">
+        <b>App nativo (GPU zero-copy)</b>
+        <small id="nativeTabSub">Verificando app local…</small>
+      </button>
+      <button class="tab" id="tabBrowser" type="button">
+        <b>Pelo navegador (sem instalar)</b>
+        <small>Câmera e telas leves · H.264 P2P</small>
+      </button>
+    </div>
+
+    <div id="paneNative" style="display:flex;flex-direction:column;gap:12px">
+      <div id="nativeOffline" class="note">
+        <b>App instScreen não detectado neste PC.</b><br>
+        Para jogar sem perder FPS e sem usar o codec do navegador, abra o <b>instScreen</b> no Windows (pode ficar na bandeja) e clique em <b>Verificar de novo</b>.<br>
+        <small>Já está aberto? O navegador pode estar bloqueando: clique no ícone à esquerda do endereço, permita <b>Acesso à rede local</b> (ou <b>Apps e serviços neste dispositivo</b>) e recarregue.</small>
+        <div class="seg" style="margin-top:10px">
+          <a class="btn" href="https://github.com/eduardotai/instscreen/releases/latest" target="_blank" rel="noopener">Baixar instScreen</a>
+          <button class="btn" id="recheckNative" type="button">Verificar de novo</button>
+        </div>
+      </div>
+      <div id="nativePairBox" class="note ok" hidden>
+        <b id="nativeVerTxt">instScreen detectado!</b><br>
+        Clique abaixo e confirme em <b>Permitir</b> no app para usar a captura WGC + encoder de hardware (NVENC/AMF/QSV) sem sair do navegador.
+        <div class="seg" style="margin-top:10px">
+          <button class="btn primary" id="pairNativeBtn" type="button" style="height:40px;padding:0 18px;font-size:14px">Conectar ao app nativo</button>
+        </div>
+      </div>
+      <div id="nativeReady" style="display:flex;flex-direction:column;gap:12px" hidden>
+        <div class="note ok">Conectado ao encoder nativo (zero cópia GPU→CPU · prioridade abaixo do jogo).</div>
+        <div class="seg" id="nativeKindSeg">
+          <button class="btn sel" data-k="monitor" type="button">Monitor</button>
+          <button class="btn" data-k="window" type="button">Janela</button>
+          <button class="btn" data-k="webcam" type="button">Câmera</button>
+          <button class="btn" id="refreshNativeSrc" type="button" style="margin-left:auto">Atualizar lista</button>
+        </div>
+        <label class="field-lbl">Fonte<select id="nativeSource" class="field"></select></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label class="field-lbl">Qualidade<select id="nativePreset" class="field"></select></label>
+          <label class="field-lbl">Áudio<select id="nativeAudio" class="field">
+            <option value="auto">Automático (sem Discord)</option>
+            <option value="app">Só um app / jogo</option>
+            <option value="system">Todo o sistema</option>
+            <option value="off">Sem áudio</option>
+          </select></label>
+        </div>
+        <label class="field-lbl" id="nativeAppWrap" hidden>App do áudio<select id="nativeAudioApp" class="field"></select></label>
+        <button class="btn primary" id="startNativeBtn" type="button">Iniciar transmissão nativa (GPU)</button>
+      </div>
+    </div>
+
+    <div id="paneBrowser" style="display:flex;flex-direction:column;gap:12px" hidden>
+      <div class="seg" id="browserKindSeg">
+        <button class="btn sel" data-k="camera" type="button">Câmera</button>
+        <button class="btn" data-k="screen" type="button">Tela / Janela</button>
+      </div>
+      <label class="field-lbl" id="browserCamWrap">Câmera<select id="browserCam" class="field"></select></label>
+      <label class="field-lbl">Qualidade<select id="browserPreset" class="field">
+        <option value="0">720p · 30 fps (recomendado)</option>
+        <option value="3">480p · 30 fps (mais leve)</option>
+        <option value="1">720p · 60 fps</option>
+        <option value="2">1080p · 60 fps</option>
+      </select></label>
+      <label class="chk" id="browserAudioWrap" hidden>
+        <input type="checkbox" id="browserAudio" checked> Capturar áudio da aba ou sistema
+      </label>
+      <div class="note warn">
+        Funciona sem instalar em Windows, macOS, Linux e celular. Usa o encoder do navegador (preferindo H.264 em hardware, compatível com o app Windows e navegadores). Para <b>jogos pesados</b>, use a aba <b>App nativo (GPU zero-copy)</b>.
+      </div>
+      <button class="btn primary" id="startBrowserBtn" type="button">Iniciar transmissão pelo navegador</button>
+    </div>
+
+    <p id="errMsg" style="margin:0;color:var(--warn)" hidden></p>
+  </section>
+
+  <section class="card" id="liveCard" hidden>
+    <div class="seg" style="justify-content:space-between">
+      <div class="seg">
+        <b id="liveTitle" style="font-size:18px">Ao vivo</b>
+        <span class="tag unk" id="encBadge">H.264</span>
+      </div>
+      <button class="btn on" id="stopBtn" type="button">Parar transmissão</button>
+    </div>
+    <video id="preview" class="preview" autoplay playsinline muted hidden></video>
+    <div id="nativeLiveHint" class="note ok" hidden>
+      Transmitindo pelo <b>instScreen nativo</b> (zero-copy na GPU). Você pode ver a prévia, estatísticas e Instant Replay direto na janela do app.
+    </div>
+    <div id="swWarn" class="note warn" hidden>
+      <b>Aviso:</b> o navegador caiu para codificação por software na CPU (<span id="swImpl"></span>). Isso pode reduzir o FPS em jogos — para desempenho nativo, abra o app instScreen no Windows.
+    </div>
+    <div class="field-lbl">Link para mandar aos amigos (abre no navegador ou no app)
+      <div class="linkrow">
+        <input id="shareLink" class="field" readonly>
+        <button class="btn primary" id="copyLinkBtn" type="button" style="height:42px;padding:0 18px;font-size:14px">Copiar link</button>
+        <a class="btn" id="openLinkBtn" target="_blank" rel="noopener">Testar</a>
+      </div>
+    </div>
+    <div class="seg" style="justify-content:space-between">
+      <span class="muted" id="liveStats">0 assistindo</span>
+    </div>
+    <div class="viewers" id="viewerList"></div>
+  </section>
+</div>
+
+<script src="relay.js"></script>
+<script src="broadcast.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let tab = "native", nativeKind = "monitor", browserKind = "camera", nativeSources = null;
+let active = null, nativePoll = null;
+
+function setErr(m) { $("errMsg").hidden = !m; $("errMsg").textContent = m || ""; }
+function setTab(t) {
+  tab = t;
+  $("tabNative").classList.toggle("on", t === "native");
+  $("tabBrowser").classList.toggle("on", t === "browser");
+  $("paneNative").hidden = t !== "native";
+  $("paneBrowser").hidden = t !== "browser";
+  setErr("");
+}
+
+function populateNativeSources() {
+  if (!nativeSources) return;
+  const selEl = $("nativeSource");
+  selEl.replaceChildren();
+  const list = nativeKind === "monitor" ? (nativeSources.monitors || [])
+    : nativeKind === "window" ? (nativeSources.windows || [])
+    : (nativeSources.webcams || []);
+  if (!list.length) {
+    const o = document.createElement("option");
+    o.textContent = nativeKind === "webcam" ? "Nenhuma câmera encontrada" : "Nenhuma fonte encontrada";
+    o.value = ""; selEl.append(o);
+  } else {
+    for (const item of list) {
+      const o = document.createElement("option");
+      o.textContent = nativeKind === "monitor" ? item.label : (nativeKind === "window" ? item.title : item.name);
+      o.value = nativeKind === "monitor" ? String(item.index) : (nativeKind === "window" ? String(item.hwnd) : item.link);
+      selEl.append(o);
+    }
+  }
+  const pEl = $("nativePreset");
+  if (!pEl.options.length && nativeSources.presets) {
+    for (const p of nativeSources.presets) {
+      const o = document.createElement("option");
+      o.textContent = `${p.label} (${(p.kbps / 1000).toFixed(1)} Mbps)`;
+      o.value = String(p.index); pEl.append(o);
+    }
+    pEl.value = String(nativeSources.default_preset ?? 2);
+  }
+  const aEl = $("nativeAudioApp");
+  aEl.replaceChildren();
+  for (const a of (nativeSources.apps || [])) {
+    const o = document.createElement("option"); o.textContent = a; o.value = a; aEl.append(o);
+  }
+  $("nativeAudio").value = nativeKind === "webcam" ? "off" : "auto";
+  $("nativeAppWrap").hidden = $("nativeAudio").value !== "app";
+}
+
+async function probeNative(autoSwitch) {
+  $("nativeTabSub").textContent = "Verificando app local…";
+  const p = await window.InstCompanion.ping();
+  if (!p.available) {
+    $("nativeTabSub").textContent = "App não detectado";
+    $("nativeOffline").hidden = false;
+    $("nativePairBox").hidden = true;
+    $("nativeReady").hidden = true;
+    if (autoSwitch) setTab("browser");
+    return;
+  }
+  $("nativeTabSub").textContent = p.paired ? `Conectado · v${p.version}` : `Detectado · v${p.version}`;
+  $("nativeOffline").hidden = true;
+  if (!p.paired) {
+    $("nativeVerTxt").textContent = `instScreen v${p.version} detectado neste PC!`;
+    $("nativePairBox").hidden = false;
+    $("nativeReady").hidden = true;
+    return;
+  }
+  $("nativePairBox").hidden = true;
+  $("nativeReady").hidden = false;
+  try {
+    nativeSources = await window.InstCompanion.sources();
+    populateNativeSources();
+  } catch (e) { setErr(e.message); }
+}
+
+async function refreshCameras() {
+  const selEl = $("browserCam");
+  selEl.replaceChildren();
+  const cams = await window.InstBrowserShare.listCameras();
+  if (!cams.length) {
+    const o = document.createElement("option");
+    o.textContent = "Câmera padrão (permissão ao iniciar)"; o.value = ""; selEl.append(o);
+  } else {
+    for (const c of cams) {
+      const o = document.createElement("option"); o.textContent = c.label; o.value = c.deviceId; selEl.append(o);
+    }
+  }
+}
+
+function renderLive() {
+  if (!active) {
+    $("setupCard").hidden = false;
+    $("liveCard").hidden = true;
+    $("livePill").hidden = true;
+    $("preview").srcObject = null;
+    return;
+  }
+  $("setupCard").hidden = true;
+  $("liveCard").hidden = false;
+  $("livePill").hidden = false;
+  $("liveTitle").textContent = active.label;
+  $("shareLink").value = active.link;
+  $("openLinkBtn").href = active.link;
+
+  if (active.mode === "native") {
+    $("preview").hidden = true;
+    $("nativeLiveHint").hidden = false;
+    $("swWarn").hidden = true;
+    $("encBadge").className = "tag hw";
+    $("encBadge").textContent = `GPU nativa · ${active.encoder || "zero-copy"}`;
+    $("liveStats").textContent = `${active.viewers || 0} assistindo` + (active.fps ? ` · ${active.fps} fps · ${(active.kbps / 1000).toFixed(1)} Mbps` : "");
+    $("viewerList").replaceChildren();
+  } else {
+    $("preview").hidden = false;
+    if ($("preview").srcObject !== active.ctrl.stream) $("preview").srcObject = active.ctrl.stream;
+    $("nativeLiveHint").hidden = true;
+    const st = active.ctrl.getStats();
+    if (st.hwStatus === "hw") {
+      $("encBadge").className = "tag hw";
+      $("encBadge").textContent = `Navegador · ${st.codec} HW`;
+      $("swWarn").hidden = true;
+    } else if (st.hwStatus === "sw") {
+      $("encBadge").className = "tag sw";
+      $("encBadge").textContent = `Navegador · ${st.codec} CPU`;
+      $("swImpl").textContent = st.encoderImpl || "software";
+      $("swWarn").hidden = false;
+    } else {
+      $("encBadge").className = "tag unk";
+      $("encBadge").textContent = `Navegador · ${st.codec}`;
+      $("swWarn").hidden = true;
+    }
+    $("liveStats").textContent = `${st.viewers} assistindo` + (st.fps ? ` · ${st.w}×${st.h} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
+    const list = $("viewerList");
+    list.replaceChildren();
+    for (const v of active.ctrl.viewers()) {
+      const chip = document.createElement("span"); chip.className = "vchip";
+      chip.append(document.createTextNode(v.name));
+      const kick = document.createElement("button"); kick.type = "button"; kick.textContent = "Remover";
+      kick.onclick = () => active.ctrl.kick(v.id);
+      chip.append(kick);
+      list.append(chip);
+    }
+  }
+}
+
+async function stopActive(stopRemote) {
+  if (nativePoll) { clearInterval(nativePoll); nativePoll = null; }
+  const cur = active;
+  active = null;
+  if (cur) {
+    if (cur.mode === "browser" && cur.ctrl) cur.ctrl.stop();
+    else if (cur.mode === "native" && stopRemote) {
+      try { await window.InstCompanion.stop({ link: cur.link }); } catch {}
+    }
+  }
+  renderLive();
+}
+
+$("tabNative").onclick = () => setTab("native");
+$("tabBrowser").onclick = () => setTab("browser");
+$("recheckNative").onclick = () => probeNative(false);
+$("refreshNativeSrc").onclick = async () => {
+  try { nativeSources = await window.InstCompanion.sources(); populateNativeSources(); }
+  catch (e) { setErr(e.message); }
+};
+$("nativeAudio").onchange = () => { $("nativeAppWrap").hidden = $("nativeAudio").value !== "app"; };
+$("nativeKindSeg").querySelectorAll("button[data-k]").forEach(btn => {
+  btn.onclick = () => {
+    nativeKind = btn.dataset.k;
+    $("nativeKindSeg").querySelectorAll("button[data-k]").forEach(b => b.classList.toggle("sel", b === btn));
+    populateNativeSources();
+  };
+});
+$("browserKindSeg").querySelectorAll("button[data-k]").forEach(btn => {
+  btn.onclick = () => {
+    browserKind = btn.dataset.k;
+    $("browserKindSeg").querySelectorAll("button[data-k]").forEach(b => b.classList.toggle("sel", b === btn));
+    $("browserCamWrap").hidden = browserKind !== "camera";
+    $("browserAudioWrap").hidden = browserKind !== "screen";
+    $("browserPreset").value = browserKind === "camera" ? "0" : "1";
+  };
+});
+$("pairNativeBtn").onclick = async () => {
+  setErr("");
+  $("pairNativeBtn").disabled = true;
+  $("pairNativeBtn").textContent = "Aguardando confirmação no instScreen…";
+  try { await window.InstCompanion.pair(); await probeNative(false); }
+  catch (e) { setErr(e.message); }
+  finally { $("pairNativeBtn").disabled = false; $("pairNativeBtn").textContent = "Conectar ao app nativo"; }
+};
+$("startNativeBtn").onclick = async () => {
+  setErr("");
+  const val = $("nativeSource").value;
+  if (!val && nativeKind !== "monitor") return setErr("Nenhuma fonte disponível.");
+  $("startNativeBtn").disabled = true;
+  $("startNativeBtn").textContent = "Iniciando encoder GPU…";
+  try {
+    const body = {
+      kind: nativeKind,
+      preset: Number($("nativePreset").value),
+      audio: $("nativeAudio").value,
+      audio_app: $("nativeAudio").value === "app" ? $("nativeAudioApp").value : undefined,
+      cursor: true,
+    };
+    if (nativeKind === "monitor") body.monitor = Number(val || 0);
+    else if (nativeKind === "window") body.hwnd = Number(val);
+    else if (nativeKind === "webcam") body.webcam = val;
+    const sess = await window.InstCompanion.start(body);
+    if (!sess.internet_link) throw new Error("A transmissão nativa não gerou link de internet.");
+    active = {
+      mode: "native",
+      label: sess.label,
+      link: sess.internet_link,
+      encoder: sess.encoder,
+      viewers: sess.viewers || 0,
+      fps: Math.round(sess.fps || 0),
+      kbps: sess.kbps || 0,
+    };
+    nativePoll = setInterval(async () => {
+      if (!active || active.mode !== "native") return;
+      try {
+        const list = await window.InstCompanion.sessions();
+        const found = list.find(x => x.internet_link === active.link);
+        if (!found) { stopActive(false); return; }
+        active.viewers = found.viewers || 0;
+        active.fps = Math.round(found.fps || 0);
+        active.kbps = found.kbps || 0;
+        renderLive();
+      } catch {}
+    }, 2500);
+    renderLive();
+  } catch (e) { setErr(e.message); }
+  finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = "Iniciar transmissão nativa (GPU)"; }
+};
+$("startBrowserBtn").onclick = async () => {
+  setErr("");
+  $("startBrowserBtn").disabled = true;
+  $("startBrowserBtn").textContent = "Iniciando…";
+  try {
+    const ctrl = await window.InstBrowserShare.start({
+      kind: browserKind,
+      deviceId: browserKind === "camera" ? $("browserCam").value : undefined,
+      preset: Number($("browserPreset").value),
+      audio: browserKind === "screen" && $("browserAudio").checked,
+      onChange: () => renderLive(),
+      onEnd: () => { active = null; renderLive(); },
+    });
+    active = { mode: "browser", label: ctrl.label, link: ctrl.link, ctrl };
+    renderLive();
+  } catch (e) {
+    setErr(e && e.name === "NotAllowedError" ? "Permissão cancelada no navegador." : (e.message || "Não foi possível iniciar."));
+  } finally {
+    $("startBrowserBtn").disabled = false;
+    $("startBrowserBtn").textContent = "Iniciar transmissão pelo navegador";
+  }
+};
+$("stopBtn").onclick = () => stopActive(true);
+$("copyLinkBtn").onclick = async () => {
+  if (!active) return;
+  try { await navigator.clipboard.writeText(active.link); $("copyLinkBtn").textContent = "Copiado"; setTimeout(() => $("copyLinkBtn").textContent = "Copiar link", 1400); } catch {}
+};
+window.addEventListener("beforeunload", () => { if (active && active.mode === "browser" && active.ctrl) active.ctrl.stop(); });
+
+refreshCameras();
+probeNative(true);
+</script>
+</body>
+</html>

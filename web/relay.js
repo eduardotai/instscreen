@@ -102,3 +102,105 @@ window.relaySignal = async (room, token, body, customBrokers) => {
     }
   });
 };
+
+// Host-side signaling (mirrors src/relay.rs): subscribes to all brokers, deduplicates viewer offers,
+// and replies with encrypted SDP answers so both web/index.html and the native Windows app can watch.
+window.relayRandomId = n => {
+  const A = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), b => A[b % A.length]).join("");
+};
+
+window.relayHost = async (room, token, onOffer, customBrokers) => {
+  if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
+  const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
+  const list = extra.length ? extra : BROKERS;
+  const key = await relayKey(token);
+  const tH = `instscreen/v1/${room}/h`;
+  const seen = [];
+  const state = { stopped: false, conns: new Map(), timers: [], errs: new Map() };
+
+  const startBroker = url => {
+    let backoff = 1000;
+    const loop = async () => {
+      while (!state.stopped) {
+        let c = null, ping = null;
+        try {
+          c = await mqttOpen(url, tH);
+          if (state.stopped) { try { c.ws.close(); } catch {} return; }
+          const openedAt = Date.now();
+          state.conns.set(url, c);
+          ping = setInterval(() => {
+            if (c.ws.readyState === 1) try { c.ws.send(new Uint8Array([0xC0, 0x00])); } catch {}
+          }, 20000);
+          c.onpub = async payload => {
+            if (state.stopped) return;
+            const plain = await unseal(key, payload);
+            if (!plain) return;
+            let env;
+            try { env = JSON.parse(td.decode(plain)); } catch { return; }
+            const now = Math.floor(Date.now() / 1000);
+            if (!env || typeof env.v !== "string" || !/^[A-Za-z0-9]{1,32}$/.test(env.v)) return;
+            if (typeof env.ts !== "number" || Math.abs(now - env.ts) > 120) return;
+            const dedupe = `${env.v}:${env.ts}`;
+            if (seen.includes(dedupe)) return;
+            seen.push(dedupe);
+            if (seen.length > 256) seen.shift();
+            let res;
+            try {
+              res = await onOffer(env.body || {});
+            } catch (e) {
+              res = { error: (e && e.message) || "Erro ao aceitar viewer." };
+            }
+            if (state.stopped) return;
+            const reply = { ts: Math.floor(Date.now() / 1000), status: res && res.error ? 409 : 200, res };
+            const sealed = await seal(key, te.encode(JSON.stringify(reply)));
+            const tV = `instscreen/v1/${room}/v/${env.v}`;
+            for (const conn of state.conns.values()) {
+              if (conn.ws.readyState === 1) {
+                try { conn.ws.send(mPub(tV, sealed)); } catch {}
+              }
+            }
+          };
+          await new Promise(resolve => {
+            c.ws.addEventListener("close", resolve, { once: true });
+            c.ws.addEventListener("error", resolve, { once: true });
+          });
+          if (Date.now() - openedAt > 15000) backoff = 1000;
+        } catch (e) { state.errs.set(url, (e && e.message) || "erro"); }
+        if (ping) clearInterval(ping);
+        state.conns.delete(url);
+        if (c) try { c.ws.close(); } catch {}
+        if (state.stopped) return;
+        await new Promise(r => {
+          const t = setTimeout(r, backoff);
+          state.timers.push(t);
+        });
+        backoff = Math.min(backoff * 2, 30000);
+      }
+    };
+    loop();
+  };
+
+  list.forEach(startBroker);
+  // Wait for one broker to subscribe, or for every broker to fail once (mqttOpen times out at 7s).
+  await new Promise(resolve => {
+    const start = Date.now();
+    const poll = setInterval(() => {
+      if (state.stopped || state.conns.size > 0 || state.errs.size >= list.length || Date.now() - start > 9000) {
+        clearInterval(poll);
+        resolve();
+      }
+    }, 100);
+  });
+  return {
+    connectedCount: () => state.conns.size,
+    errors: () => [...state.errs.values()].join("; "),
+    stop: () => {
+      state.stopped = true;
+      state.timers.forEach(clearTimeout);
+      state.timers.length = 0;
+      for (const c of state.conns.values()) try { c.ws.close(); } catch {}
+      state.conns.clear();
+    },
+  };
+};

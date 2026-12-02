@@ -172,17 +172,33 @@ pub fn clean(s: &str, max: usize) -> String {
 }
 
 pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(b.len() * 2);
+    for &x in b {
+        out.push(LUT[(x >> 4) as usize] as char);
+        out.push(LUT[(x & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    let bytes = s.as_bytes();
+    if bytes.len() % 2 != 0 {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        out.push((nib(pair[0])? << 4) | nib(pair[1])?);
+    }
+    Some(out)
 }
 
 /// Seals one message for the room. Long text is cut until the box fits one packet.
@@ -1144,5 +1160,17 @@ mod tests {
         c.handle(&req(owner, json!({"op":"ban","uid":uid(bia),"on":false})));
         let ok = c.handle(&req(bia, json!({"op":"hi","name":"Bia"})));
         assert_eq!(ok[0].1["op"], "me");
+    }
+
+    #[test]
+    fn hex_unhex_roundtrip() {
+        let all: Vec<u8> = (0..=255).collect();
+        let h = hex(&all);
+        assert_eq!(h.len(), 512);
+        assert_eq!(unhex(&h).as_deref(), Some(all.as_slice()));
+        assert_eq!(unhex("0A1bFf").as_deref(), Some(&[0x0a, 0x1b, 0xff][..]));
+        assert!(unhex("abc").is_none());
+        assert!(unhex("zz").is_none());
+        assert_eq!(unhex("").as_deref(), Some(&[][..]));
     }
 }

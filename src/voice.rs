@@ -381,10 +381,18 @@ struct Target {
 }
 
 impl Target {
+    fn send_into(&self, kind: u8, plain: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        out.push(VERSION);
+        out.push(kind);
+        out.extend_from_slice(&self.room);
+        self.cipher.seal_append(plain, out);
+        let _ = self.sock.send_to(out, self.addr);
+    }
+
     fn send(&self, kind: u8, plain: &[u8]) {
-        let mut p = header(kind, &self.room);
-        p.extend(self.cipher.seal(plain));
-        let _ = self.sock.send_to(&p, self.addr);
+        let mut p = Vec::with_capacity(HEADER + 12 + plain.len() + 16);
+        self.send_into(kind, plain, &mut p);
     }
 }
 
@@ -392,6 +400,9 @@ struct Shared {
     state: Arc<Mutex<State>>,
     muted: Arc<AtomicBool>,
     echo: Arc<AtomicBool>,
+    /// Lock-free mirrors of `state.voice_ch.is_some()` and `state.smute.contains(&uid)` for the 100 Hz mic thread.
+    in_vc: AtomicBool,
+    smuted: AtomicBool,
     /// Noise gate RMS threshold (f32 bits; 0.0 = always open). Cuts idle voice bandwidth by ~80%.
     vad_threshold: AtomicU32,
     /// Push-to-talk mode + Win32 virtual key code (e.g. VK_LMENU=0xA4, VK_XBUTTON1=0x05, 'V'=0x56).
@@ -435,9 +446,8 @@ struct Shared {
 impl Shared {
     fn request(&self, v: &serde_json::Value) {
         if let Some(t) = self.target.lock().unwrap().as_ref() {
-            let mut p = header(REQ, &t.room);
-            p.extend(t.cipher.seal(v.to_string().as_bytes()));
-            let _ = t.sock.send_to(&p, t.addr);
+            let plain = v.to_string();
+            t.send(REQ, plain.as_bytes());
         }
     }
 
@@ -477,6 +487,8 @@ impl Voice {
             state: state.clone(),
             muted: Arc::default(),
             echo: Arc::default(),
+            in_vc: AtomicBool::new(false),
+            smuted: AtomicBool::new(false),
             vad_threshold: AtomicU32::new(0.0f32.to_bits()),
             ptt_mode: AtomicBool::new(false),
             ptt_vk: AtomicU32::new(0x56), // 'V'
@@ -573,6 +585,7 @@ impl Voice {
             if diff {
                 s.voice_since = ch.map(|_| Instant::now());
                 s.voice_ch = ch;
+                self.sh.in_vc.store(ch.is_some(), Relaxed);
             }
             diff
         };
@@ -686,8 +699,55 @@ impl Voice {
     }
 
     /// Volume per person by id; 0 silences them for us only.
+    #[allow(dead_code)]
     pub fn set_gains(&self, g: std::collections::HashMap<String, f32>) {
         *self.sh.gains.lock().unwrap() = g;
+    }
+
+    /// Updates per-person gains only when the effective map actually differs (zero allocs per UI frame).
+    pub fn sync_gains(
+        &self,
+        base: &std::collections::HashMap<String, f32>,
+        muted: &[String],
+        blocked: &[String],
+    ) {
+        let mut cur = self.sh.gains.lock().unwrap();
+        let expected_len = {
+            let mut extra = 0usize;
+            for u in muted.iter().chain(blocked) {
+                if !base.contains_key(u) {
+                    extra += 1;
+                }
+            }
+            // Note: duplicates between muted and blocked are possible, so check exact equivalence below.
+            base.len() + extra
+        };
+        let same = cur.len() <= expected_len
+            && base.iter().all(|(k, &v)| {
+                let want = if muted.contains(k) || blocked.contains(k) {
+                    0.0
+                } else {
+                    v
+                };
+                cur.get(k).is_some_and(|&c| c.to_bits() == want.to_bits())
+            })
+            && muted
+                .iter()
+                .chain(blocked)
+                .all(|u| cur.get(u).is_some_and(|&c| c == 0.0))
+            && cur
+                .keys()
+                .all(|k| base.contains_key(k) || muted.contains(k) || blocked.contains(k));
+        if same {
+            return;
+        }
+        cur.clear();
+        for (k, &v) in base {
+            cur.insert(k.clone(), v);
+        }
+        for u in muted.iter().chain(blocked) {
+            cur.insert(u.clone(), 0.0);
+        }
     }
 
     /// Edits one of our messages (text only; its attachment and preview stay).
@@ -823,7 +883,10 @@ impl Voice {
 
     /// Our screen shares (link, people watching), shown on our card while we are in a voice channel.
     pub fn set_stream(&self, links: Vec<(String, u32)>) {
-        *self.sh.stream.lock().unwrap() = links;
+        let mut cur = self.sh.stream.lock().unwrap();
+        if *cur != links {
+            *cur = links;
+        }
     }
 }
 
@@ -970,8 +1033,13 @@ fn net_loop(
         unreachable!()
     };
     let (room, key, ssrc) = (room_id(token), room_key(token), rand::random::<u32>());
-    let v4 = Arc::new(UdpSocket::bind(("0.0.0.0", 0))?);
-    let v6 = UdpSocket::bind(("::", 0)).ok().map(Arc::new);
+    let v4 = UdpSocket::bind(("0.0.0.0", 0))?;
+    crate::rtc::tune_udp_socket(&v4, 256 * 1024);
+    let v4 = Arc::new(v4);
+    let v6 = UdpSocket::bind(("::", 0)).ok().map(|s| {
+        crate::rtc::tune_udp_socket(&s, 256 * 1024);
+        Arc::new(s)
+    });
     let host_addrs: Vec<SocketAddr> = match local {
         Some(a) => vec![a],
         None => {
@@ -1001,7 +1069,7 @@ fn net_loop(
         }
     };
     let socks: Vec<Arc<UdpSocket>> = std::iter::once(v4.clone()).chain(v6.clone()).collect();
-    let (tx, rx) = channel::<(Vec<u8>, SocketAddr)>();
+    let (tx, rx) = channel::<(crate::rtc::PacketBuf, SocketAddr)>();
     crate::rtc::spawn_udp_readers(&socks, move |data, src, _| tx.send((data, src)).is_ok())?;
     let sock_for = |a: &SocketAddr| {
         if a.is_ipv4() {
@@ -1072,6 +1140,7 @@ fn net_loop(
     let mut last_tick = Instant::now() - Duration::from_secs(2);
     let mut last_heard = Instant::now();
     let mut stereo: Vec<f32> = Vec::with_capacity(FRAME * 2);
+    let mut plain_buf: Vec<u8> = Vec::with_capacity(1400);
     let mut tick = 0u32;
     let mut was_echo = false;
     while !sh.stop.load(Relaxed) {
@@ -1211,10 +1280,10 @@ fn net_loop(
                 }
             }
             RES => {
-                let Some(v) = cipher
-                    .open(&p[HEADER..])
-                    .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p).ok())
-                else {
+                if !cipher.open_into(&p[HEADER..], &mut plain_buf) {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_slice::<serde_json::Value>(&plain_buf) else {
                     continue;
                 };
                 if sh.files.on_res(&v) {
@@ -1223,16 +1292,13 @@ fn net_loop(
                 on_reply(sh, &key, v);
                 (sh.repaint)();
             }
-            FDATA => sh.files.on_data(&key, &p[HEADER..]),
+            FDATA => sh.files.on_data_with(&cipher, &p[HEADER..]),
             kind @ (VOICE | ECHO | HELLO | BYE) => {
-                let Some(plain) = cipher.open(&p[HEADER..]) else {
-                    continue;
-                };
-                if plain.len() < 4 {
+                if !cipher.open_into(&p[HEADER..], &mut plain_buf) || plain_buf.len() < 4 {
                     continue;
                 }
-                let from = u32::from_be_bytes(plain[..4].try_into().unwrap());
-                let body = &plain[4..];
+                let from = u32::from_be_bytes(plain_buf[..4].try_into().unwrap());
+                let body = &plain_buf[4..];
                 match kind {
                     HELLO => {
                         let Ok(j) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -1403,6 +1469,7 @@ fn on_reply(sh: &Shared, key: &[u8; 32], v: serde_json::Value) {
                 {
                     s.voice_ch = None;
                     s.voice_since = None;
+                    sh.in_vc.store(false, Relaxed);
                     sh.stop_mic();
                 }
                 s.server = Some(info);
@@ -1453,6 +1520,7 @@ fn on_reply(sh: &Shared, key: &[u8; 32], v: serde_json::Value) {
             s.owner = v["owner"].as_str().unwrap_or("").to_string();
             s.smute = serde_json::from_value(v["smute"].clone()).unwrap_or_default();
             s.banned = serde_json::from_value(v["banned"].clone()).unwrap_or_default();
+            sh.smuted.store(s.smute.contains(&s.uid), Relaxed);
             sh.outbox
                 .lock()
                 .unwrap()
@@ -1466,6 +1534,7 @@ fn on_reply(sh: &Shared, key: &[u8; 32], v: serde_json::Value) {
             s.phase = Phase::Ended(why);
             s.voice_ch = None;
             s.voice_since = None;
+            sh.in_vc.store(false, Relaxed);
             sh.stop_mic();
             sh.stop.store(true, Relaxed);
         }
@@ -1584,18 +1653,18 @@ struct Sender {
     enc: rusty_opus::OpusEncoder,
     packet: Vec<u8>,
     plain: Vec<u8>,
+    wire: Vec<u8>,
     scaled: Vec<f32>,
     /// Remaining 10 ms hangover frames after voice drops below the noise gate threshold.
     hangover: u8,
+    /// Cached speaking state so we only acquire `sh.state` when the indicator actually flips.
+    was_speaking: bool,
 }
 
 impl Sender {
     fn frame(&mut self, sh: &Shared, frame: &[f32]) -> Result<()> {
-        let (in_vc, smuted) = {
-            let s = sh.state.lock().unwrap();
-            (s.voice_ch.is_some(), s.smute.contains(&s.uid))
-        };
-        let muted = sh.muted.load(Relaxed) || smuted;
+        let in_vc = sh.in_vc.load(Relaxed);
+        let muted = sh.muted.load(Relaxed) || sh.smuted.load(Relaxed);
         let gain = f32::from_bits(sh.input_gain.load(Relaxed));
         let pcm: &[f32] = if (gain - 1.0).abs() > 0.01 {
             self.scaled.clear();
@@ -1636,7 +1705,8 @@ impl Sender {
         };
 
         let speaking = in_vc && !muted && gate_open && (ptt_on || level > SPEAKING_RMS);
-        {
+        if speaking != self.was_speaking {
+            self.was_speaking = speaking;
             let mut s = sh.state.lock().unwrap();
             if s.me_speaking != speaking {
                 s.me_speaking = speaking;
@@ -1644,12 +1714,12 @@ impl Sender {
                 (sh.repaint)();
             }
         }
-        let Some(t) = sh.target.lock().unwrap().clone() else {
-            return Ok(());
-        };
         if muted || !in_vc || !gate_open {
             return Ok(());
         }
+        let Some(t) = sh.target.lock().unwrap().clone() else {
+            return Ok(());
+        };
         let len = self
             .enc
             .encode(pcm, FRAME, &mut self.packet)
@@ -1659,7 +1729,11 @@ impl Sender {
         self.plain
             .extend_from_slice(&sh.seq.fetch_add(1, Relaxed).to_be_bytes());
         self.plain.extend_from_slice(&self.packet[..len]);
-        t.send(if sh.echo.load(Relaxed) { ECHO } else { VOICE }, &self.plain);
+        t.send_into(
+            if sh.echo.load(Relaxed) { ECHO } else { VOICE },
+            &self.plain,
+            &mut self.wire,
+        );
         Ok(())
     }
 }
@@ -1671,8 +1745,10 @@ fn mic_loop(sh: &Shared, mic: Mic, mic_stop: &AtomicBool) -> Result<()> {
         enc: encoder()?,
         packet: vec![0u8; 1500],
         plain: Vec::with_capacity(512),
+        wire: Vec::with_capacity(512),
         scaled: Vec::with_capacity(FRAME),
         hangover: 0,
+        was_speaking: false,
     };
     if let Mic::Feed(rx) = &mic {
         let rx = rx.lock().unwrap();

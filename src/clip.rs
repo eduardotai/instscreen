@@ -290,6 +290,9 @@ fn run(
             .and_then(|(ch, rate, _, _)| read_audio(&r, ch, rate));
         // After a seek: sound before here is skipped (the reader lands on the keyframe before).
         let mut skip_to = 0i64;
+        // Reusable audio scratch buffers (zero heap allocations per audio packet).
+        let mut pcm_in: Vec<f32> = Vec::with_capacity(4096);
+        let mut pcm_out: Vec<f32> = Vec::with_capacity(4096);
         while !stop.load(Relaxed) {
             let jump = sh.seek.lock().ok().and_then(|mut s| s.take());
             if let Some(ms) = jump {
@@ -370,18 +373,19 @@ fn run(
                 let (ch, rate, out, rs) = sound.as_mut().unwrap();
                 let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
                 buf.Lock(&mut p, None, Some(&mut len))?;
-                let pcm: Vec<f32> = if !p.is_null() {
+                pcm_in.clear();
+                if !p.is_null() {
                     let bytes = std::slice::from_raw_parts(p, len as usize);
-                    bytes
-                        .chunks_exact(4)
-                        .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-                        .collect()
-                } else {
-                    vec![]
-                };
+                    pcm_in.extend(
+                        bytes
+                            .chunks_exact(4)
+                            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]])),
+                    );
+                }
                 let _ = buf.Unlock();
-                if !pcm.is_empty() {
-                    out.push(&rs.resample_48k_stereo(&pcm, *ch, *rate));
+                if !pcm_in.is_empty() {
+                    rs.resample_48k_stereo_into(&pcm_in, *ch, *rate, &mut pcm_out);
+                    out.push(&pcm_out);
                 }
                 au = read_audio(&r, ch, rate);
             } else {
@@ -404,13 +408,17 @@ fn run(
     }
 }
 
-/// BGRX rows (`pitch` may be negative for bottom-up) -> RGBA.
+/// BGRX rows (`pitch` may be negative for bottom-up) -> RGBA (contiguous slice write for auto-SIMD).
 unsafe fn copy_bgrx(p: *const u8, pitch: isize, w: usize, h: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        let row = unsafe { std::slice::from_raw_parts(p.offset(y as isize * pitch), w * 4) };
-        for px in row.chunks_exact(4) {
-            out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    let row_bytes = w * 4;
+    let mut out = vec![0u8; row_bytes * h];
+    for (y, dst_row) in out.chunks_exact_mut(row_bytes).enumerate() {
+        let src_row = unsafe { std::slice::from_raw_parts(p.offset(y as isize * pitch), row_bytes) };
+        for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
         }
     }
     out
@@ -458,11 +466,12 @@ impl Resampler {
         self.phase_num = 0;
     }
 
-    fn resample_48k_stereo(&mut self, pcm: &[f32], ch: usize, rate: u32) -> Vec<f32> {
+    fn resample_48k_stereo_into(&mut self, pcm: &[f32], ch: usize, rate: u32, out: &mut Vec<f32>) {
+        out.clear();
         let ch = ch.max(1);
         let frames = pcm.len() / ch;
         if frames == 0 {
-            return vec![];
+            return;
         }
         let rate = rate.max(1);
         if self.last_rate != rate {
@@ -473,7 +482,7 @@ impl Resampler {
         let step = rate as u64;
         let limit = frames as u64 * OUT_RATE;
         let est = limit.saturating_sub(self.phase_num).div_ceil(step) as usize * 2;
-        let mut out = Vec::with_capacity(est);
+        out.reserve(est);
         let mut pos = self.phase_num;
         while pos < limit {
             let i0 = (pos / OUT_RATE) as usize;
@@ -486,14 +495,15 @@ impl Resampler {
             pos += step;
         }
         self.phase_num = pos - limit;
-        out
     }
 }
 
 /// Stateless helper for tests and one-shot conversions.
 #[cfg(test)]
 fn to_48k_stereo(pcm: &[f32], ch: usize, rate: u32) -> Vec<f32> {
-    Resampler::default().resample_48k_stereo(pcm, ch, rate)
+    let mut out = Vec::new();
+    Resampler::default().resample_48k_stereo_into(pcm, ch, rate, &mut out);
+    out
 }
 
 #[cfg(test)]

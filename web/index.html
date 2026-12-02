@@ -148,6 +148,7 @@ input[type=range]{accent-color:var(--acc)}
       <ol class="steps" id="errSteps"></ol>
       <div class="row">
         <button class="btn primary" id="retryBtn" type="button">Tentar de novo</button>
+        <a class="btn" id="broadcastBtn" href="transmitir.html">Transmitir tela ou câmera</a>
         <button class="btn" id="copyDiag" type="button">Copiar diagnóstico</button>
       </div>
       <details class="muted"><summary>Detalhes técnicos</summary><pre id="errDetails"></pre></details>
@@ -193,6 +194,7 @@ function cleanup() {
   if (pc) { pc.onconnectionstatechange = null; pc.close(); pc = null; }
 }
 
+if (!window.isSecureContext) $("broadcastBtn").hidden = true;
 if (!TOKEN) {
   fail("Link incompleto", "Este link não tem o código da sala. Peça o link de novo para quem transmite (botão Copiar).", [], "hash sem t=");
 } else {
@@ -259,7 +261,10 @@ async function connect(name) {
   pc.ontrack = e => {
     ms.addTrack(e.track);
     // Smallest jitter buffer the browser allows: screen share favors latency over smoothness.
-    try { if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0; } catch {}
+    try {
+      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
+      if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
+    } catch {}
   };
   try {
     await pc.setLocalDescription(await pc.createOffer());

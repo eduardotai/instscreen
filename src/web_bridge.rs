@@ -34,7 +34,7 @@ impl Drop for BridgeGuard {
 
 enum Ev {
     Packet {
-        data: Vec<u8>,
+        data: crate::rtc::PacketBuf,
         source: SocketAddr,
         dest: SocketAddr,
     },
@@ -200,7 +200,17 @@ impl Bridge {
             (Some("voice"), Some(voice)) => {
                 let ch = v["ch"].as_u64().map(|c| c as u32);
                 self.in_vc.store(ch.is_some(), Relaxed);
+                if ch.is_none() {
+                    voice.set_stream(vec![]);
+                }
                 voice.set_voice(ch);
+            }
+            (Some("stream"), Some(voice)) => {
+                if self.in_vc.load(Relaxed) {
+                    voice.set_stream(parse_streams(&v["links"]));
+                } else {
+                    voice.set_stream(vec![]);
+                }
             }
             (Some("mute"), Some(voice)) => voice
                 .muted
@@ -398,7 +408,7 @@ impl Bridge {
                 .min(Duration::from_millis(50));
             match rx.recv_timeout(wait) {
                 Ok(Ev::Packet { data, source, dest }) => {
-                    if let Ok(contents) = data.as_slice().try_into() {
+                    if let Ok(contents) = (&*data).try_into() {
                         let input = Input::Receive(
                             Instant::now(),
                             Receive {
@@ -447,5 +457,67 @@ impl Bridge {
                 }
             }
         }
+    }
+}
+
+/// Validates stream links sent by a browser member (`op: "stream"`).
+/// Only genuine instScreen viewer links (capped at 4, ≤ 256 chars) are forwarded to the room.
+fn parse_streams(v: &Value) -> Vec<(String, u32)> {
+    let Some(arr) = v.as_array() else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(4) {
+        let (url, n) = match item {
+            Value::String(s) => (s.as_str(), 0u32),
+            Value::Object(m) => (
+                m.get("url").and_then(|u| u.as_str()).unwrap_or(""),
+                m.get("n")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0)
+                    .min(99) as u32,
+            ),
+            _ => continue,
+        };
+        if url.len() <= 256
+            && crate::viewer::parse_link(url).is_ok()
+            && !out.iter().any(|(u, _)| u == url)
+        {
+            out.push((url.to_string(), n));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_streams;
+    use serde_json::json;
+
+    #[test]
+    fn parse_streams_validates_and_caps() {
+        let v = json!([
+            { "url": "https://eduardotai.github.io/instscreen/#s=room1&t=tok123", "n": 2 },
+            "https://eduardotai.github.io/instscreen/#s=room2&t=tok456",
+            "javascript:alert(1)",
+            "https://example.com/no-token",
+            { "url": "https://eduardotai.github.io/instscreen/#s=room1&t=tok123", "n": 5 },
+        ]);
+        let res = parse_streams(&v);
+        assert_eq!(res.len(), 2);
+        assert_eq!(
+            res[0],
+            (
+                "https://eduardotai.github.io/instscreen/#s=room1&t=tok123".to_string(),
+                2
+            )
+        );
+        assert_eq!(
+            res[1],
+            (
+                "https://eduardotai.github.io/instscreen/#s=room2&t=tok456".to_string(),
+                0
+            )
+        );
     }
 }

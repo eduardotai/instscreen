@@ -3,9 +3,11 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::ops::Deref;
+use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
@@ -21,6 +23,90 @@ const MAX_QUEUED_VIDEO: usize = 2;
 /// Max unsent bytes / age in str0m's SendQueue before dropping inter-frames to stay low-latency.
 const MAX_SEND_QUEUE_BYTES: usize = 180_000;
 const MAX_SEND_QUEUE_AGE: Duration = Duration::from_millis(100);
+/// UDP send/receive kernel buffer size for WebRTC sockets (prevents Windows 64 KB drops on IDR bursts).
+const WEBRTC_UDP_BUF_BYTES: i32 = 512 * 1024;
+
+/// Recycled incoming UDP packet buffer (zero heap allocations per datagram in steady state).
+pub struct PacketBuf {
+    buf: Vec<u8>,
+    pool: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Deref for PacketBuf {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl Drop for PacketBuf {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.buf);
+        if buf.capacity() >= 2048
+            && let Ok(mut p) = self.pool.lock()
+            && p.len() < 64
+        {
+            buf.clear();
+            p.push(buf);
+        }
+    }
+}
+
+/// Tunes a Windows UDP socket for low-latency high-throughput media:
+/// 1. Expands `SO_SNDBUF`/`SO_RCVBUF` so IDR keyframes and multi-peer bursts never drop in the kernel.
+/// 2. Disables `SIO_UDP_CONNRESET` so an ICMP Port Unreachable from one peer never aborts `recv_from`.
+pub(crate) fn tune_udp_socket(sock: &UdpSocket, buf_bytes: i32) {
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn WSAIoctl(
+            s: usize,
+            dw_io_control_code: u32,
+            lpv_in_buffer: *const u8,
+            cb_in_buffer: u32,
+            lpv_out_buffer: *mut u8,
+            cb_out_buffer: u32,
+            lpcb_bytes_returned: *mut u32,
+            lp_overlapped: *mut std::ffi::c_void,
+            lp_completion_routine: *const std::ffi::c_void,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+
+    let raw = sock.as_raw_socket() as usize;
+    let disable: u32 = 0; // FALSE
+    let mut returned: u32 = 0;
+    unsafe {
+        let _ = setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_SNDBUF,
+            (&buf_bytes as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        );
+        let _ = setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_RCVBUF,
+            (&buf_bytes as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        );
+        let _ = WSAIoctl(
+            raw,
+            SIO_UDP_CONNRESET,
+            (&disable as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+    }
+}
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct PeerInfo {
@@ -37,7 +123,7 @@ pub struct PeerInfo {
 
 enum Msg {
     Packet {
-        data: Vec<u8>,
+        data: PacketBuf,
         source: SocketAddr,
         dest: SocketAddr,
     },
@@ -58,6 +144,8 @@ pub type KeyframeFn = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Hub {
     peers: Mutex<Vec<Peer>>,
+    /// Lock-free peer count so 60 fps video and 50 Hz audio skip locking/allocating with 0 viewers.
+    peer_count: AtomicUsize,
     /// In-flight `accept_offer` calls (closes admission TOCTOU race during STUN gathering).
     joining: AtomicUsize,
     /// Names kicked this session: refused on (auto-)reconnect.
@@ -98,6 +186,7 @@ impl Hub {
     ) -> Arc<Self> {
         Arc::new(Self {
             peers: Mutex::new(Vec::new()),
+            peer_count: AtomicUsize::new(0),
             joining: AtomicUsize::new(0),
             banned: Mutex::new(Vec::new()),
             private: Default::default(),
@@ -122,7 +211,20 @@ impl Hub {
     }
 
     pub fn len(&self) -> usize {
-        self.peers.lock().unwrap().len()
+        self.peer_count.load(Relaxed)
+    }
+
+    /// Number of connected peers without cloning `PeerInfo` structs.
+    pub fn connected_count(&self) -> usize {
+        if self.peer_count.load(Relaxed) == 0 {
+            return 0;
+        }
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.info.lock().unwrap().connected)
+            .count()
     }
 
     /// Bitrate the encoder should use now (D6, D8).
@@ -154,6 +256,7 @@ impl Hub {
                 }
                 keep
             });
+            self.peer_count.store(peers.len(), Relaxed);
         }
         if !kicked.is_empty() {
             let mut allowed = self.allowed.lock().unwrap();
@@ -221,14 +324,20 @@ impl Hub {
     }
 
     pub fn close_all(&self) {
-        for p in self.peers.lock().unwrap().drain(..) {
+        let mut peers = self.peers.lock().unwrap();
+        for p in peers.drain(..) {
             let _ = p.tx.send(Msg::Close);
         }
+        self.peer_count.store(0, Relaxed);
     }
 
     /// Same encoded access unit to every peer: one encode, zero extra copies (D6).
     pub fn send_video(&self, data: Arc<[u8]>, capture_time_100ns: i64, keyframe: bool) {
-        self.peers.lock().unwrap().retain(|p| {
+        if self.peer_count.load(Relaxed) == 0 {
+            return;
+        }
+        let mut peers = self.peers.lock().unwrap();
+        peers.retain(|p| {
             if !keyframe && p.queued_video.load(Relaxed) >= MAX_QUEUED_VIDEO {
                 p.needs_kf.store(true, Relaxed);
                 return true;
@@ -244,15 +353,22 @@ impl Hub {
                 true
             }
         });
+        self.peer_count.store(peers.len(), Relaxed);
     }
 
     /// Opus packet; `rtp_time` in 48 kHz units.
     pub fn send_audio(&self, data: &[u8], rtp_time: u64) {
+        if self.peer_count.load(Relaxed) == 0 {
+            return;
+        }
+        let mut peers = self.peers.lock().unwrap();
+        if peers.is_empty() {
+            self.peer_count.store(0, Relaxed);
+            return;
+        }
         let data: Arc<[u8]> = Arc::from(data);
-        self.peers
-            .lock()
-            .unwrap()
-            .retain(|p| p.tx.send(Msg::Audio(data.clone(), rtp_time)).is_ok());
+        peers.retain(|p| p.tx.send(Msg::Audio(data.clone(), rtp_time)).is_ok());
+        self.peer_count.store(peers.len(), Relaxed);
     }
 
     /// Takes a browser SDP offer (JSON `{type, sdp}`), returns the answer JSON. Spawns the peer.
@@ -322,6 +438,7 @@ impl Hub {
                 queued_video: queued_video.clone(),
                 needs_kf: needs_kf.clone(),
             });
+            self.peer_count.store(peers.len(), Relaxed);
             guard.1 = false;
             self.joining.fetch_sub(1, Relaxed);
         }
@@ -349,17 +466,15 @@ impl Hub {
                 let i = info2.lock().unwrap().clone();
                 log_connection(i.connected, &i.route, started.elapsed());
                 if let Some(h) = hub.upgrade() {
-                    h.peers
-                        .lock()
-                        .unwrap()
-                        .retain(|p| p.info.lock().unwrap().id != id);
+                    let mut peers = h.peers.lock().unwrap();
+                    peers.retain(|p| p.info.lock().unwrap().id != id);
+                    h.peer_count.store(peers.len(), Relaxed);
                 }
             })
         {
-            self.peers
-                .lock()
-                .unwrap()
-                .retain(|p| p.info.lock().unwrap().id != id);
+            let mut peers = self.peers.lock().unwrap();
+            peers.retain(|p| p.info.lock().unwrap().id != id);
+            self.peer_count.store(peers.len(), Relaxed);
             return Err(e.into());
         }
         Ok(answer_json)
@@ -405,13 +520,16 @@ pub fn gather_candidates(rtc: &mut Rtc) -> Result<Vec<UdpSocket>> {
 
 /// One reader thread per socket; `on_packet(data, source, dest)` returning false stops it.
 /// A reader also stops once it holds the last reference to its socket (peer gone).
+/// Recycles 2 KB buffers across packets so steady-state UDP reads perform zero heap allocations.
 pub fn spawn_udp_readers(
     sockets: &[Arc<UdpSocket>],
-    on_packet: impl Fn(Vec<u8>, SocketAddr, SocketAddr) -> bool + Clone + Send + 'static,
+    on_packet: impl Fn(PacketBuf, SocketAddr, SocketAddr) -> bool + Clone + Send + 'static,
 ) -> Result<()> {
+    let pool: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::with_capacity(64)));
     for s in sockets {
         let s = s.clone();
         let on_packet = on_packet.clone();
+        let pool = pool.clone();
         std::thread::Builder::new()
             .name("instscreen-udp".into())
             .spawn(move || {
@@ -420,11 +538,22 @@ pub fn spawn_udp_readers(
                     Err(_) => return,
                 };
                 let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
-                let mut buf = vec![0u8; 2048];
+                let mut cur = vec![0u8; 2048];
                 loop {
-                    match s.recv_from(&mut buf) {
+                    match s.recv_from(&mut cur) {
                         Ok((n, source)) => {
-                            if !on_packet(buf[..n].to_vec(), source, dest) {
+                            cur.truncate(n);
+                            let mut next = pool
+                                .lock()
+                                .ok()
+                                .and_then(|mut p| p.pop())
+                                .unwrap_or_else(|| Vec::with_capacity(2048));
+                            next.resize(2048, 0);
+                            let pkt = PacketBuf {
+                                buf: std::mem::replace(&mut cur, next),
+                                pool: pool.clone(),
+                            };
+                            if !on_packet(pkt, source, dest) {
                                 return;
                             }
                         }
@@ -555,6 +684,7 @@ fn bind_sockets() -> Result<Vec<UdpSocket>> {
     let mut out = Vec::new();
     for ip in ips {
         if let Ok(s) = UdpSocket::bind(SocketAddr::new(ip, 0)) {
+            tune_udp_socket(&s, WEBRTC_UDP_BUF_BYTES);
             out.push(s);
         }
     }
@@ -592,12 +722,19 @@ impl QpcClock {
 
 pub fn qpc_now_100ns() -> i64 {
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-    let (mut c, mut f) = (0i64, 0i64);
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    let f = *FREQ.get_or_init(|| {
+        let mut freq = 0i64;
+        unsafe {
+            let _ = QueryPerformanceFrequency(&mut freq);
+        }
+        freq.max(1)
+    });
+    let mut c = 0i64;
     unsafe {
         let _ = QueryPerformanceCounter(&mut c);
-        let _ = QueryPerformanceFrequency(&mut f);
     }
-    (c as i128 * 10_000_000 / f.max(1) as i128) as i64
+    (c as i128 * 10_000_000 / f as i128) as i64
 }
 
 pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
@@ -743,7 +880,7 @@ fn run_peer(
             while let Some(msg) = next {
                 match msg {
                     Msg::Packet { data, source, dest } => {
-                        if let Ok(contents) = data.as_slice().try_into() {
+                        if let Ok(contents) = (&*data).try_into() {
                             let input = Input::Receive(
                                 now,
                                 Receive {
@@ -872,5 +1009,13 @@ mod tests {
         assert_eq!(clean_name("  "), "Amigo");
         assert_eq!(clean_name("a\u{7}b"), "ab");
         assert_eq!(clean_name(&"x".repeat(50)).len(), 24);
+    }
+    #[test]
+    fn udp_tune_and_qpc_monotonic() {
+        let s = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        tune_udp_socket(&s, 256 * 1024);
+        let t0 = qpc_now_100ns();
+        let t1 = qpc_now_100ns();
+        assert!(t1 >= t0, "QPC moved backward: {t0} -> {t1}");
     }
 }

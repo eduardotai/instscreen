@@ -293,8 +293,11 @@ fn mix_frame(qs: &mut [Vec<f32>], out: &mut [f32]) {
     out.fill(0.0);
     for q in qs {
         let take = q.len().min(out.len());
-        for (o, s) in out.iter_mut().zip(q.drain(..take)) {
-            *o += s;
+        if take > 0 {
+            for (o, &s) in out[..take].iter_mut().zip(&q[..take]) {
+                *o += s;
+            }
+            q.drain(..take);
         }
     }
     for o in out.iter_mut() {
@@ -377,12 +380,15 @@ fn run(
             pcm.drain(..excess - excess % need);
         }
         let mut emitted = false;
+        let has_peers = hub.len() > 0;
         while qs.iter().map(|q| q.len()).max().unwrap_or(0) >= cushion {
             mix_frame(&mut qs, &mut frame);
-            let len = enc
-                .encode(&frame, FRAME, &mut packet)
-                .map_err(|e| anyhow!("opus: {e:?}"))?;
-            hub.send_audio(&packet[..len], *rtp);
+            if has_peers {
+                let len = enc
+                    .encode(&frame, FRAME, &mut packet)
+                    .map_err(|e| anyhow!("opus: {e:?}"))?;
+                hub.send_audio(&packet[..len], *rtp);
+            }
             *rtp += FRAME as u64;
             emitted = true;
         }
@@ -394,10 +400,12 @@ fn run(
             // (and drain any partial multi-app cushion without stalling).
             while now >= next_silence {
                 mix_frame(&mut qs, &mut frame);
-                let len = enc
-                    .encode(&frame, FRAME, &mut packet)
-                    .map_err(|e| anyhow!("opus: {e:?}"))?;
-                hub.send_audio(&packet[..len], *rtp);
+                if has_peers {
+                    let len = enc
+                        .encode(&frame, FRAME, &mut packet)
+                        .map_err(|e| anyhow!("opus: {e:?}"))?;
+                    hub.send_audio(&packet[..len], *rtp);
+                }
                 *rtp += FRAME as u64;
                 next_silence += Duration::from_millis(20);
                 // If we woke up after a long sleep, don't burst more than 3 frames.

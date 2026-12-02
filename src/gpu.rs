@@ -1,7 +1,6 @@
 //! D3D11 device + GPU-side BGRA -> NV12 conversion/scaling (zero-copy, regra 1 do PRD).
 
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
 use std::sync::Arc;
 use windows::Win32::Foundation::{HMODULE, RECT, TRUE};
 use windows::Win32::Graphics::Direct3D::*;
@@ -58,7 +57,8 @@ pub struct Converter {
     vctx: ID3D11VideoContext,
     enumr: ID3D11VideoProcessorEnumerator,
     vp: ID3D11VideoProcessor,
-    in_views: HashMap<usize, ID3D11VideoProcessorInputView>,
+    /// Small flat cache for WGC's 2-3 recycled input textures (faster than HashMap, zero hashing).
+    in_views: Vec<(usize, ID3D11VideoProcessorInputView)>,
     ring: Vec<(Arc<SendCom<ID3D11Texture2D>>, ID3D11VideoProcessorOutputView)>,
     next: usize,
     pub in_w: u32,
@@ -144,7 +144,7 @@ impl Converter {
                 vctx,
                 enumr,
                 vp,
-                in_views: HashMap::new(),
+                in_views: Vec::with_capacity(8),
                 ring,
                 next: 0,
                 in_w,
@@ -166,9 +166,11 @@ impl Converter {
             return Ok(None);
         };
         let key = src.as_raw() as usize;
-        if !self.in_views.contains_key(&key) {
+        let iv = if let Some((_, iv)) = self.in_views.iter().find(|(k, _)| *k == key) {
+            iv.clone()
+        } else {
             // WGC recycles 2-3 textures; anything more means the pool was recreated.
-            if self.in_views.len() > 8 {
+            if self.in_views.len() >= 8 {
                 self.in_views.clear();
             }
             let iv_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -190,9 +192,10 @@ impl Converter {
                     Some(&mut iv),
                 )?;
             }
-            self.in_views.insert(key, iv.unwrap());
-        }
-        let iv = self.in_views[&key].clone();
+            let iv = iv.unwrap();
+            self.in_views.push((key, iv.clone()));
+            iv
+        };
         let (tex, ov) = &self.ring[slot];
         self.next = (slot + 1) % self.ring.len();
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {

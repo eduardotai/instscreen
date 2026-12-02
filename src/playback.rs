@@ -155,9 +155,12 @@ fn trim(b: &mut VecDeque<f32>, t: Tuning) {
     }
 }
 
-/// Sums every primed source into `out`. A source that runs dry rebuilds its cushion first.
-fn mix(srcs: &mut [Src], out: &mut [f32], target: usize, vol: f32) {
-    out.fill(0.0);
+/// Sums every primed source into `out` using contiguous `VecDeque` slices (SIMD-friendly).
+/// Returns `true` if any active audio was written, or `false` if pure silence (in which case
+/// `out` is untouched so WASAPI can pass `AUDCLNT_BUFFERFLAGS_SILENT` with zero memory writes).
+fn mix_active(srcs: &mut [Src], out: &mut [f32], target: usize, vol: f32) -> bool {
+    let silent = vol <= 0.0;
+    let mut wrote = false;
     for s in srcs.iter_mut() {
         if !s.primed && s.q.len() >= target {
             s.primed = true;
@@ -165,15 +168,41 @@ fn mix(srcs: &mut [Src], out: &mut [f32], target: usize, vol: f32) {
         if !s.primed {
             continue;
         }
-        for o in out.iter_mut() {
-            *o += s.q.pop_front().unwrap_or(0.0);
+        let take = s.q.len().min(out.len());
+        if !silent && take > 0 {
+            if !wrote {
+                out.fill(0.0);
+                wrote = true;
+            }
+            let (a, b) = s.q.as_slices();
+            let n1 = a.len().min(take);
+            for (o, &v) in out[..n1].iter_mut().zip(&a[..n1]) {
+                *o += v;
+            }
+            let n2 = take - n1;
+            if n2 > 0 {
+                for (o, &v) in out[n1..take].iter_mut().zip(&b[..n2]) {
+                    *o += v;
+                }
+            }
         }
+        s.q.drain(..take);
         if s.q.is_empty() {
             s.primed = false;
         }
     }
-    for o in out.iter_mut() {
-        *o = (*o * vol).clamp(-1.0, 1.0);
+    if wrote {
+        for o in out.iter_mut() {
+            *o = (*o * vol).clamp(-1.0, 1.0);
+        }
+    }
+    wrote
+}
+
+/// Sums every primed source into `out` (zero-filled on silence).
+fn mix(srcs: &mut [Src], out: &mut [f32], target: usize, vol: f32) {
+    if !mix_active(srcs, out, target, vol) {
+        out.fill(0.0);
     }
 }
 
@@ -261,13 +290,18 @@ fn run(
                 };
                 let out = std::slice::from_raw_parts_mut(p, free as usize * 2);
                 let vol = f32::from_bits(volume.load(Relaxed));
-                mix(
+                let active = mix_active(
                     &mut srcs.lock().unwrap(),
                     out,
                     tuning.target_ms * PER_MS,
                     vol,
                 );
-                if let Err(e) = render.ReleaseBuffer(free, 0) {
+                let flags = if active {
+                    0
+                } else {
+                    AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
+                };
+                if let Err(e) = render.ReleaseBuffer(free, flags) {
                     loop_err = Some(e);
                     break;
                 }
@@ -315,5 +349,39 @@ mod tests {
         let mut loud = vec![src(1, 2, 0.9), src(2, 2, 0.9)];
         mix(&mut loud, &mut out[..2], 2, 1.0);
         assert_eq!(out[..2], [1.0, 1.0]); // clipped, never wraps
+    }
+    #[test]
+    fn mix_handles_wrapped_ring_and_zero_volume() {
+        // Force VecDeque wrap-around so `as_slices()` returns two non-empty slices.
+        let mut q = VecDeque::with_capacity(8);
+        for i in 0..6 {
+            q.push_back(i as f32);
+        }
+        q.drain(..4); // head moved forward
+        for v in [0.25, 0.5, 0.75, 0.25] {
+            q.push_back(v); // wraps around end of ring buffer
+        }
+        let (a, b) = q.as_slices();
+        assert!(!a.is_empty() && !b.is_empty(), "expected wrapped VecDeque");
+        let mut srcs = vec![Src {
+            id: 1,
+            q,
+            primed: true,
+        }];
+        let mut out = [9.0f32; 6];
+        mix(&mut srcs, &mut out, 2, 0.5);
+        assert_eq!(out, [2.0f32, 2.5, 0.125, 0.25, 0.375, 0.125].map(|v| v.clamp(-1.0, 1.0)));
+        assert!(srcs[0].q.is_empty() && !srcs[0].primed);
+
+        // Zero volume still drains primed queue without emitting audio.
+        let mut silent = vec![Src {
+            id: 2,
+            q: VecDeque::from([0.8, 0.8, 0.8, 0.8]),
+            primed: true,
+        }];
+        let mut out2 = [1.0f32; 2];
+        mix(&mut silent, &mut out2, 2, 0.0);
+        assert_eq!(out2, [0.0, 0.0]);
+        assert_eq!(silent[0].q.len(), 2);
     }
 }

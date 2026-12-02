@@ -3,7 +3,7 @@
 //! only sees opaque bytes; only SDP/ICE ever travels here, never media (N7).
 //! The broker list is configurable: a future fixed-price VPS can run its own mosquitto (PRD §7.1).
 
-use aes_gcm::aead::{Aead, Payload};
+use aes_gcm::aead::{Aead, AeadInOut, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
@@ -70,12 +70,49 @@ impl Cipher {
         Self(Aes256Gcm::new_from_slice(key).expect("32-byte key"))
     }
 
-    pub fn seal(&self, plain: &[u8]) -> Vec<u8> {
+    /// Appends `[nonce: 12][ciphertext][tag: 16]` directly onto `out` in place (zero temp allocs).
+    pub fn seal_append(&self, plain: &[u8], out: &mut Vec<u8>) {
         let nonce_bytes: [u8; 12] = rand::random();
         let nonce = aes_gcm::Nonce::try_from(&nonce_bytes[..]).expect("12-byte nonce");
-        let mut out = Vec::with_capacity(12 + plain.len() + 16);
+        out.reserve(12 + plain.len() + 16);
         out.extend_from_slice(&nonce_bytes);
-        out.extend(self.0.encrypt(&nonce, plain).expect("encrypt"));
+        let ct_start = out.len();
+        out.extend_from_slice(plain);
+        let tag = self
+            .0
+            .encrypt_inout_detached(&nonce, b"", (&mut out[ct_start..]).into())
+            .expect("encrypt");
+        out.extend_from_slice(tag.as_slice());
+    }
+
+    /// Decrypts `sealed` into caller-owned `out` in place (zero heap allocations in steady state).
+    pub fn open_into(&self, sealed: &[u8], out: &mut Vec<u8>) -> bool {
+        out.clear();
+        if sealed.len() < 12 + 16 {
+            return false;
+        }
+        let Ok(nonce) = aes_gcm::Nonce::try_from(&sealed[..12]) else {
+            return false;
+        };
+        let tag_start = sealed.len() - 16;
+        let Ok(tag) = aes_gcm::Tag::try_from(&sealed[tag_start..]) else {
+            return false;
+        };
+        out.extend_from_slice(&sealed[12..tag_start]);
+        if self
+            .0
+            .decrypt_inout_detached(&nonce, b"", out.as_mut_slice().into(), &tag)
+            .is_err()
+        {
+            out.clear();
+            return false;
+        }
+        true
+    }
+
+    pub fn seal(&self, plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + plain.len() + 16);
+        self.seal_append(plain, &mut out);
         out
     }
 
@@ -83,8 +120,8 @@ impl Cipher {
         if sealed.len() < 12 + 16 {
             return None;
         }
-        let nonce = aes_gcm::Nonce::try_from(&sealed[..12]).ok()?;
-        self.0.decrypt(&nonce, &sealed[12..]).ok()
+        let mut out = Vec::with_capacity(sealed.len() - 28);
+        self.open_into(sealed, &mut out).then_some(out)
     }
 
     #[allow(dead_code)]
@@ -568,6 +605,24 @@ mod tests {
         let mut t = s.clone();
         *t.last_mut().unwrap() ^= 1;
         assert!(open(&k, &t).is_none());
+    }
+    #[test]
+    fn crypto_in_place_reuse() {
+        let c = Cipher::new(&key_for("reuse-key"));
+        let mut wire = Vec::with_capacity(128);
+        let mut plain = Vec::with_capacity(128);
+        for msg in [b"".as_slice(), b"a", b"voice-10ms-payload-0123456789"] {
+            wire.clear();
+            wire.extend_from_slice(&[0xAA, 0xBB]); // caller header prefix
+            c.seal_append(msg, &mut wire);
+            assert_eq!(&wire[..2], &[0xAA, 0xBB]);
+            assert!(c.open_into(&wire[2..], &mut plain));
+            assert_eq!(plain.as_slice(), msg);
+        }
+        // Tampered tag must fail and clear output buffer
+        *wire.last_mut().unwrap() ^= 0x80;
+        assert!(!c.open_into(&wire[2..], &mut plain));
+        assert!(plain.is_empty());
     }
     #[test]
     fn mqtt_framing() {

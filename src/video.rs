@@ -11,14 +11,17 @@ use crate::decoder::Nv12;
 struct Gl {
     prog: glow::Program,
     vao: glow::VertexArray,
-    ty: glow::Texture,
-    tuv: glow::Texture,
+    /// Double-buffered (Y, UV) texture pairs: uploading to the back pair avoids GPU pipeline stalls
+    /// while the previous frame is still being sampled.
+    ty: [glow::Texture; 2],
+    tuv: [glow::Texture; 2],
+    sizes: [(u32, u32); 2],
+    front: usize,
     u_crop: Option<glow::UniformLocation>,
     u_max_y: Option<glow::UniformLocation>,
     u_max_uv: Option<glow::UniformLocation>,
     u_ty: Option<glow::UniformLocation>,
     u_tuv: Option<glow::UniformLocation>,
-    size: (u32, u32),
     crop: (f32, f32),
     max_y: (f32, f32),
     max_uv: (f32, f32),
@@ -139,15 +142,22 @@ impl Gl {
                 Ok(t)
             };
             let vao = gl.create_vertex_array().inspect_err(|_| gl.delete_program(prog))?;
-            let ty = tex().inspect_err(|_| {
-                gl.delete_vertex_array(vao);
-                gl.delete_program(prog);
-            })?;
-            let tuv = tex().inspect_err(|_| {
-                gl.delete_texture(ty);
-                gl.delete_vertex_array(vao);
-                gl.delete_program(prog);
-            })?;
+            let mut created = Vec::with_capacity(4);
+            for _ in 0..4 {
+                match tex() {
+                    Ok(t) => created.push(t),
+                    Err(e) => {
+                        for t in created {
+                            gl.delete_texture(t);
+                        }
+                        gl.delete_vertex_array(vao);
+                        gl.delete_program(prog);
+                        return Err(e);
+                    }
+                }
+            }
+            let ty = [created[0], created[1]];
+            let tuv = [created[2], created[3]];
             let u_crop = gl.get_uniform_location(prog, "crop");
             let u_max_y = gl.get_uniform_location(prog, "max_y");
             let u_max_uv = gl.get_uniform_location(prog, "max_uv");
@@ -158,12 +168,13 @@ impl Gl {
                 vao,
                 ty,
                 tuv,
+                sizes: [(0, 0); 2],
+                front: 0,
                 u_crop,
                 u_max_y,
                 u_max_uv,
                 u_ty,
                 u_tuv,
-                size: (0, 0),
                 crop: (1.0, 1.0),
                 max_y: (1.0, 1.0),
                 max_uv: (1.0, 1.0),
@@ -182,12 +193,13 @@ impl Gl {
         if f.data.len() < y_len + uv_len {
             return;
         }
+        let back = 1 - self.front;
         unsafe {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             let planes = [
-                (self.ty, glow::R8, glow::RED, s, r, &f.data[..y_len]),
+                (self.ty[back], glow::R8, glow::RED, s, r, &f.data[..y_len]),
                 (
-                    self.tuv,
+                    self.tuv[back],
                     glow::RG8,
                     glow::RG,
                     s / 2,
@@ -197,7 +209,7 @@ impl Gl {
             ];
             for (t, ifmt, fmt, w, h, px) in planes {
                 gl.bind_texture(glow::TEXTURE_2D, Some(t));
-                if self.size == (s, r) {
+                if self.sizes[back] == (s, r) {
                     gl.tex_sub_image_2d(
                         glow::TEXTURE_2D,
                         0,
@@ -225,7 +237,8 @@ impl Gl {
             }
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         }
-        self.size = (s, r);
+        self.sizes[back] = (s, r);
+        self.front = back;
         self.crop = (f.w as f32 / s as f32, f.h as f32 / r as f32);
         self.max_y = (
             (f.w as f32 - 0.5).max(0.0) / s as f32,
@@ -247,9 +260,9 @@ impl Gl {
             gl.uniform_1_i32(self.u_ty.as_ref(), 0);
             gl.uniform_1_i32(self.u_tuv.as_ref(), 1);
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.ty));
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.ty[self.front]));
             gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.tuv));
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tuv[self.front]));
             gl.bind_vertex_array(Some(self.vao));
             gl.disable(glow::BLEND);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);

@@ -6,6 +6,7 @@ mod capture;
 mod clip;
 mod clipboard_img;
 mod community;
+mod companion;
 mod config;
 mod decoder;
 mod discord;

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -69,6 +69,7 @@ pub struct Encoder {
     tx: Option<Sender<EncMsg>>,
     queued: Arc<AtomicUsize>,
     pending: Arc<Mutex<Pending>>,
+    has_pending: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     pub name: String,
@@ -84,10 +85,17 @@ impl Encoder {
         let (tx, rx) = channel::<EncMsg>();
         let queued = Arc::new(AtomicUsize::new(0));
         let pending = Arc::new(Mutex::new(Pending::default()));
+        let has_pending = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let device = SendCom(device.clone());
         let (ready_tx, ready_rx) = sync_channel::<Result<String>>(1);
-        let (p2, stop2, q2, ev_tx) = (pending.clone(), stop.clone(), queued.clone(), tx.clone());
+        let (p2, hp2, stop2, q2, ev_tx) = (
+            pending.clone(),
+            has_pending.clone(),
+            stop.clone(),
+            queued.clone(),
+            tx.clone(),
+        );
         let thread = std::thread::Builder::new()
             .name("instscreen-encoder".into())
             .spawn(move || {
@@ -152,7 +160,7 @@ impl Encoder {
                             }
                         }
                     });
-                if let Err(e) = mft.run(cfg, rx, &q2, p2, &stop2, &mut on_output) {
+                if let Err(e) = mft.run(cfg, rx, &q2, p2, &hp2, &stop2, &mut on_output) {
                     eprintln!("[encoder] parou: {e:#}");
                 }
                 // `mft` drops BEFORE `_mf` (IMFTransform::Shutdown unblocks any pending GetEvent(0)).
@@ -165,6 +173,7 @@ impl Encoder {
             tx: Some(tx),
             queued,
             pending,
+            has_pending,
             stop,
             thread: Some(thread),
             name,
@@ -188,10 +197,12 @@ impl Encoder {
 
     pub fn set_bitrate(&self, bps: u32) {
         self.pending.lock().unwrap().bitrate = Some(bps);
+        self.has_pending.store(true, Release);
     }
 
     pub fn force_keyframe(&self) {
         self.pending.lock().unwrap().keyframe = true;
+        self.has_pending.store(true, Release);
     }
 }
 
@@ -433,12 +444,14 @@ impl Mft {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         cfg: EncoderConfig,
         rx: Receiver<EncMsg>,
         queued: &AtomicUsize,
         pending: Arc<Mutex<Pending>>,
+        has_pending: &AtomicBool,
         stop: &AtomicBool,
         on_output: &mut dyn FnMut(EncodedFrame),
     ) -> Result<()> {
@@ -475,18 +488,20 @@ impl Mft {
                 && let Some((tex, ts)) = ready_frames.pop_front()
             {
                 *need -= 1;
-                let p = std::mem::take(&mut *pending.lock().unwrap());
-                if let Some(c) = &self.codec {
-                    if let Some(b) = p.bitrate {
-                        set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(b));
-                        set_codec(
-                            c,
-                            &CODECAPI_AVEncCommonMaxBitRate,
-                            var_u32(b.saturating_mul(5) / 4),
-                        );
-                    }
-                    if p.keyframe {
-                        set_codec(c, &CODECAPI_AVEncVideoForceKeyFrame, var_u32(1u32));
+                if has_pending.swap(false, Acquire) {
+                    let p = std::mem::take(&mut *pending.lock().unwrap());
+                    if let Some(c) = &self.codec {
+                        if let Some(b) = p.bitrate {
+                            set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(b));
+                            set_codec(
+                                c,
+                                &CODECAPI_AVEncCommonMaxBitRate,
+                                var_u32(b.saturating_mul(5) / 4),
+                            );
+                        }
+                        if p.keyframe {
+                            set_codec(c, &CODECAPI_AVEncVideoForceKeyFrame, var_u32(1u32));
+                        }
                     }
                 }
                 unsafe {
@@ -661,13 +676,24 @@ impl Drop for Mft {
 
 /// Zero-allocation iterator over NAL units of an Annex-B buffer: yields (nal_type, payload incl. header).
 pub fn nals(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    // Fast skip-by-3 Annex-B start code (`00 00 01`) finder: if `slice[i + 2] > 1`,
+    // neither `i`, `i + 1`, nor `i + 2` can start a `00 00 01` code (~3x faster on compressed H.264).
     let find_sc = |slice: &[u8], from: usize| -> Option<usize> {
+        let len = slice.len();
         let mut i = from;
-        while i + 3 <= slice.len() {
-            if slice[i] == 0 && slice[i + 1] == 0 && slice[i + 2] == 1 {
-                return Some(i);
+        while i + 3 <= len {
+            let b2 = slice[i + 2];
+            if b2 > 1 {
+                i += 3;
+            } else if b2 == 1 {
+                if slice[i] == 0 && slice[i + 1] == 0 {
+                    return Some(i);
+                }
+                i += 3;
+            } else {
+                // b2 == 0: could be the 1st or 2nd zero of a start code at i+1 or i+2.
+                i += 1;
             }
-            i += 1;
         }
         None
     };
@@ -706,5 +732,18 @@ mod tests {
         assert_eq!(v[1], (8, &[0x68, 3][..]));
         assert_eq!(v[2], (5, &[0x65, 9, 9][..]));
         assert!(has_sps(&d));
+    }
+    #[test]
+    fn nal_split_edge_cases() {
+        // Empty, no start codes, 0x01 inside payload, 0x00 0x01 non-start-code, trailing zeros
+        assert_eq!(nals(&[]).count(), 0);
+        assert_eq!(nals(&[1, 2, 3, 4, 0, 1, 0, 0]).count(), 0);
+        let d = [
+            0, 0, 1, 0x67, 0x01, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x01, 0x65, 0xff, 0x00, 0x00,
+        ];
+        let v: Vec<_> = nals(&d).collect();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], (7, &[0x67, 0x01, 0x00, 0x01, 0x02][..]));
+        assert_eq!(v[1], (5, &[0x65, 0xff][..]));
     }
 }

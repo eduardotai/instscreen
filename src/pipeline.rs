@@ -1,7 +1,7 @@
 //! capture (WGC) -> GPU convert (NV12) -> hardware encoder, all on the GPU.
 
 use anyhow::Result;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 
@@ -72,6 +72,7 @@ impl Drop for VideoPipeline {
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
         if let Some(h) = self.heartbeat.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }
@@ -111,7 +112,9 @@ impl VideoPipeline {
         // Last converted frame: re-sent when the screen is static so new viewers still get a keyframe.
         let last: Arc<Mutex<Option<(Arc<SendCom<ID3D11Texture2D>>, i64)>>> =
             Arc::new(Mutex::new(None));
+        let last_ts = Arc::new(AtomicI64::new(0));
         let last2 = last.clone();
+        let last_ts2 = last_ts.clone();
         let g = gpu.clone();
         let mut prio_set = false;
         let on_frame = Box::new(move |tex: &ID3D11Texture2D, t: i64| {
@@ -137,6 +140,7 @@ impl VideoPipeline {
             }
             match c.convert(tex) {
                 Ok(Some(nv12)) => {
+                    last_ts2.store(t, Relaxed);
                     *last2.lock().unwrap() = Some((nv12.clone(), t));
                     enc2.push(nv12, t);
                 }
@@ -155,12 +159,23 @@ impl VideoPipeline {
             .spawn(move || {
                 crate::prio::below_normal("Capture");
                 while !stop2.load(Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::park_timeout(std::time::Duration::from_millis(100));
+                    if stop2.load(Relaxed) {
+                        break;
+                    }
+                    let lt = last_ts.load(Relaxed);
+                    if lt == 0 {
+                        continue;
+                    }
                     let now = crate::rtc::qpc_now_100ns();
+                    if now - lt <= HEARTBEAT_100NS {
+                        continue;
+                    }
                     let mut g = last.lock().unwrap();
                     if let Some((tex, t)) = g.as_mut() {
                         if now - *t > HEARTBEAT_100NS {
                             *t = now;
+                            last_ts.store(now, Relaxed);
                             enc3.push(tex.clone(), now);
                         }
                     }

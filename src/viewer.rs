@@ -402,7 +402,7 @@ fn run(
         .iter()
         .filter_map(|s| s.local_addr().ok().map(|a| (a, s.clone())))
         .collect();
-    let (tx, rx) = channel::<(Vec<u8>, SocketAddr, SocketAddr)>();
+    let (tx, rx) = channel::<(crate::rtc::PacketBuf, SocketAddr, SocketAddr)>();
     crate::rtc::spawn_udp_readers(&sockets, move |d, s, t| tx.send((d, s, t)).is_ok())
         .map_err(|e| (End::Signal(format!("{e:#}")), false))?;
 
@@ -474,7 +474,7 @@ fn run(
                             need_kf.store(true, Relaxed);
                         }
                         if !decoder_dead {
-                            match vtx.try_send(d.data.clone()) {
+                            match vtx.try_send(d.data) {
                                 Ok(()) => {}
                                 Err(TrySendError::Full(_)) => need_kf.store(true, Relaxed),
                                 Err(TrySendError::Disconnected(_)) => {
@@ -571,13 +571,14 @@ fn run(
             .min(Duration::from_millis(100));
         let ok = match rx.recv_timeout(wait) {
             Ok(first) => {
+                let batch_now = Instant::now();
                 let mut cur = Some(first);
                 let mut batch = 0usize;
                 let mut all_ok = true;
                 while let Some((data, source, destination)) = cur {
-                    if let Ok(contents) = data.as_slice().try_into() {
+                    if let Ok(contents) = (&*data).try_into() {
                         let input = Input::Receive(
-                            Instant::now(),
+                            batch_now,
                             Receive {
                                 proto: Protocol::Udp,
                                 source,
@@ -626,17 +627,24 @@ pub fn decode_loop(
     };
     let (mut n, mut mark, mut last_frame) = (0u32, Instant::now(), Instant::now());
     let mut seen_any = false;
+    let mut last_size = (0u32, 0u32);
     for au in rx {
         let r = dec.decode(&au, |f| {
-            let mut st = stats.lock().unwrap();
-            (st.w, st.h) = (f.w, f.h);
-            // A gap well above the frame interval is what a viewer perceives as a freeze.
-            if seen_any && last_frame.elapsed() > Duration::from_millis(250) {
-                st.freezes += 1;
+            let now = Instant::now();
+            let freeze = seen_any && now.saturating_duration_since(last_frame) > Duration::from_millis(250);
+            let size_changed = (f.w, f.h) != last_size;
+            if size_changed || freeze {
+                let mut st = stats.lock().unwrap();
+                if size_changed {
+                    (st.w, st.h) = (f.w, f.h);
+                    last_size = (f.w, f.h);
+                }
+                if freeze {
+                    st.freezes += 1;
+                }
             }
-            drop(st);
             seen_any = true;
-            last_frame = Instant::now();
+            last_frame = now;
             n += 1;
             *frame.lock().unwrap() = Some(f);
             repaint();
@@ -644,8 +652,9 @@ pub fn decode_loop(
         if r.is_err() {
             need_kf.store(true, Relaxed);
         }
-        if mark.elapsed() >= Duration::from_secs(1) {
-            stats.lock().unwrap().fps = n as f32 / mark.elapsed().as_secs_f32();
+        let elapsed = mark.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            stats.lock().unwrap().fps = n as f32 / elapsed.as_secs_f32();
             (n, mark) = (0, Instant::now());
         }
     }
