@@ -8,7 +8,7 @@
   var landing = !(p.get("t") || p.get("s"));
   document.documentElement.dataset.mode = landing ? "landing" : "viewer";
   if (landing) {
-    document.write('<link rel="preload" href="fonts/archivo-semiexpanded-bold.woff2" as="font" type="font/woff2" crossorigin>');
+    document.write('<link rel="preload" href="fonts/archivo-var.woff2" as="font" type="font/woff2" crossorigin>');
   } else {
     document.title = "instScreen";
     var robots = document.createElement("meta");
@@ -23,7 +23,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1B1E22">
-<meta name="description" content="Compartilhe a tela com um link. Alternativa ao Discord para compartilhar tela, de código aberto. Transmitir tela sem instalar nada para quem assiste. Grátis, P2P, Windows e Linux.">
+<meta name="description" content="Compartilhe a tela com um link. De código aberto. Transmitir tela sem instalar nada para quem assiste. Grátis, P2P, Windows e Linux.">
 <link rel="canonical" href="https://instscreen.com.br/">
 <link rel="alternate" hreflang="pt-BR" href="https://instscreen.com.br/">
 <link rel="alternate" hreflang="x-default" href="https://instscreen.com.br/">
@@ -32,7 +32,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
 <meta property="og:site_name" content="instScreen">
 <meta property="og:title" content="instScreen — compartilhar tela com um link">
-<meta property="og:description" content="A forma mais fácil de compartilhar a tela com um link. Alternativa ao Discord, de código aberto. Quem assiste não instala nada.">
+<meta property="og:description" content="A forma mais fácil de compartilhar a tela com um link. De código aberto. Quem assiste não instala nada.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://instscreen.com.br/">
 <meta property="og:locale" content="pt_BR">
@@ -41,12 +41,12 @@
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="instScreen: compartilha a tela com um link. Grátis e código aberto. Windows, Linux e navegador.">
+<meta property="og:image:alt" content="instScreen: tua tela, num link. Grátis e código aberto. Windows, Linux e navegador.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="instScreen — compartilhar tela com um link">
-<meta name="twitter:description" content="Compartilhe a tela com um link. Alternativa ao Discord, de código aberto. Quem assiste não instala nada.">
+<meta name="twitter:description" content="Compartilhe a tela com um link. De código aberto. Quem assiste não instala nada.">
 <meta name="twitter:image" content="https://instscreen.com.br/og.png">
-<meta name="twitter:image:alt" content="instScreen: compartilha a tela com um link. Grátis e código aberto. Windows, Linux e navegador.">
+<meta name="twitter:image:alt" content="instScreen: tua tela, num link. Grátis e código aberto. Windows, Linux e navegador.">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -74,7 +74,7 @@
       "alternateName": "instscreen",
       "url": "https://instscreen.com.br/",
       "image": "https://instscreen.com.br/og.png",
-      "description": "Compartilhe a tela com um link. Alternativa ao Discord para compartilhar tela, de código aberto. Quem assiste não instala nada. P2P, grátis, Windows e Linux.",
+      "description": "Compartilhe a tela com um link. De código aberto. Quem assiste não instala nada. P2P, grátis, Windows e Linux.",
       "applicationCategory": "MultimediaApplication",
       "operatingSystem": "Windows, Linux",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "BRL" },
@@ -173,214 +173,449 @@ if (document.documentElement.dataset.mode === "landing") {
 <div id="landing">
   <a class="lp-skip" href="#lp-main">Pular para o conteúdo</a>
   <div class="lp-aurora" aria-hidden="true"><span class="a"></span><span class="b"></span><span class="c"></span></div>
-  <div class="lp-noise" aria-hidden="true"></div>
 
   <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
-    <symbol id="lp-mark" viewBox="0 0 32 32">
-      <rect width="32" height="32" rx="8" fill="#F5B23D"/>
-      <rect x="7.5" y="7.5" width="17" height="11.5" rx="2" fill="none" stroke="#1C1406" stroke-width="2.4"/>
-      <path d="M12.2 23.8h7.6" stroke="#1C1406" stroke-width="2.4" stroke-linecap="round"/>
-    </symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-window" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M6.5 6.5h.01M9 6.5h.01"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M17 6l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+    <symbol id="i-replay" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M6 9l4 3-4 3M12 16h6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-windows" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" fill="currentColor"/><rect x="13" y="3" width="8" height="8" fill="currentColor"/><rect x="3" y="13" width="8" height="8" fill="currentColor"/><rect x="13" y="13" width="8" height="8" fill="currentColor"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
   </svg>
 
-  <header class="lp-nav">
-    <a class="lp-brand" href="#">
-      <img src="logo.png" alt="instScreen — compartilhar tela com um link" width="152" height="45" decoding="async" fetchpriority="high">
-    </a>
-    <nav class="lp-links" aria-label="Seções">
-      <a class="lp-hide-sm" href="#por-que">Por que</a>
-      <a class="lp-hide-sm" href="#numeros">Números</a>
-      <a class="lp-hide-sm" href="https://github.com/eduardotai/instscreen" rel="noopener">GitHub</a>
-      <a class="lp-btn lp-btn-sm" href="transmitir.html">Compartilhar tela</a>
-      <a class="lp-btn lp-btn-primary lp-btn-sm" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">Baixar</a>
-    </nav>
-  </header>
+  <div class="lp-nav-wrap">
+    <header class="lp-nav lp-glass">
+      <a class="lp-brand" href="#">
+        <span class="lp-mark" aria-hidden="true"><i></i></span>
+        instScreen
+      </a>
+      <nav class="lp-nav-links" aria-label="Seções">
+        <a class="lp-hide-sm" href="#como">Como funciona</a>
+        <a class="lp-hide-sm" href="#privacidade">Privacidade</a>
+        <a class="lp-hide-sm" href="#baixar">Baixar</a>
+        <a class="lp-hide-sm" href="#faq">FAQ</a>
+        <a class="lp-btn lp-btn-pri lp-btn-sm" href="transmitir.html">Compartilhar</a>
+      </nav>
+    </header>
+  </div>
 
   <main id="lp-main">
     <div class="lp-wrap">
       <section class="lp-hero">
-        <div>
-          <p class="lp-kicker"><i></i> Grátis · código aberto · Windows, Linux e navegador</p>
-          <h1>Manda a tela.<br><em>O jogo continua.</em></h1>
-          <p class="lp-lead">Compartilhe a tela com um link. Quem assiste não instala nada.</p>
+        <p class="lp-kicker">
+          <span class="lp-ver">v0.11</span>
+          <span class="lp-mono" style="color:var(--mut);transform:none">Compartilhamento de tela · código aberto · sem conta</span>
+        </p>
+        <h1>Tua tela,<br><span class="lp-grad">num link.</span></h1>
+        <div class="lp-hero-row">
+          <p class="lp-lead">Um clique e o link já está copiado. Quem assiste abre no navegador, sem conta e sem instalar nada.</p>
           <div class="lp-cta-row">
-            <a class="lp-btn lp-btn-primary lp-btn-lg" data-dl-primary href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
-              <span data-dl-label>Baixar para Windows</span>
-            </a>
-            <a class="lp-btn lp-btn-lg" href="transmitir.html">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6"/><path d="M12 16v4"/></svg>
+            <a class="lp-btn lp-btn-pri" href="transmitir.html">
+              <svg width="16" height="16" aria-hidden="true"><use href="#i-monitor"/></svg>
               Compartilhar no navegador
             </a>
+            <a class="lp-btn" data-dl-primary href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
+              <svg width="16" height="16" aria-hidden="true"><use href="#i-download"/></svg>
+              <span data-dl-label>Baixar o app</span>
+            </a>
           </div>
-          <p class="lp-cta-note"><strong data-release>v0.10.1</strong> · <a href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">Windows (.exe)</a> · <a href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">Linux (.tar.gz)</a> · <a href="https://github.com/eduardotai/instscreen/blob/master/docs/linux.md" rel="noopener">Guia Omarchy / Arch</a> · <a href="https://github.com/eduardotai/instscreen" rel="noopener">GitHub</a></p>
-          <ol class="lp-steps-inline">
-            <li class="lp-step"><b>1</b><p>Escolhe a tela</p></li>
-            <li class="lp-step"><b>2</b><p>Gera o link</p></li>
-            <li class="lp-step"><b>3</b><p>Amigos assistem</p></li>
-          </ol>
         </div>
 
-        <div class="lp-scene" aria-hidden="true">
-          <div class="lp-float two"><span class="lp-av" style="background:#7fb4ff">R</span> Rafa abriu o link</div>
-          <div class="lp-win lp-app">
-            <div class="lp-app-bar">
-              <svg width="18" height="18" viewBox="0 0 32 32"><use href="#lp-mark"/></svg>
-              <span style="font-size:12px;font-weight:600">instScreen</span>
-              <div class="lp-tabs">
-                <span class="lp-tab on">Transmitir <i class="lp-dot"></i></span>
-                <span class="lp-tab">Assistir</span>
-                <span class="lp-tab">Servidor</span>
-              </div>
-              <span class="lp-tally"><i></i> AO VIVO 00:12:04</span>
-            </div>
-            <div class="lp-app-body">
-              <div class="lp-preview">
-                <img class="lp-game" src="game.svg" alt="">
-                <span class="lp-tag">PRÉVIA</span>
-              </div>
-              <div class="lp-rack">
-                <div>
-                  <strong>Fonte</strong>
-                  <div class="lp-src on"><i class="lp-thumb"></i> Monitor 1</div>
-                  <div class="lp-src"><i class="lp-thumb"></i> Uma janela</div>
+        <div class="lp-stage3d" aria-hidden="true">
+          <div class="lp-pair">
+            <div class="lp-tilt-app">
+              <div class="lp-appwin">
+                <div class="lp-appwin-bar">
+                  <span class="lp-mark" style="width:15px;height:15px;border-radius:4px"><i></i></span>
+                  <span>instScreen</span>
+                  <span class="lp-win-btns"><span>—</span><span>▢</span><span>✕</span></span>
                 </div>
-                <div>
-                  <strong>Áudio</strong>
-                  <div>Só o jogo</div>
-                </div>
-                <div>
-                  <strong>Qualidade</strong>
-                  <div>1080p60 · 6 Mbps</div>
+                <div class="lp-live-body">
+                  <div class="lp-live-head">
+                    <i class="lp-dot"></i><span class="t">AO VIVO</span>
+                    <span style="font-variant-numeric:tabular-nums;font-weight:700">00:14:32</span>
+                    <span class="lp-chip"><svg width="10" height="10"><use href="#i-lock"/></svg>Cifrado</span>
+                  </div>
+                  <div class="lp-preview">
+                    <div class="lp-race">
+                      <span class="sun"></span><span class="mtn1"></span><span class="mtn2"></span>
+                      <span class="ground"></span><span class="road"></span><span class="curb-l"></span><span class="curb-r"></span><span class="line"></span>
+                      <span class="lp-car"><i class="wing"></i><i class="susp-l"></i><i class="susp-r"></i><i class="body"></i><i class="glow"></i><i class="tire-l"></i><i class="tire-r"></i></span>
+                      <span class="lp-hud pos">P3 / 24 · Volta 7/12</span>
+                      <span class="lp-minimap"></span>
+                      <span class="lp-hud spd"><b>214</b><small>km/h · 5ª</small></span>
+                      <span class="lp-hud lap">1:42.318 <em>−0.214</em></span>
+                    </div>
+                    <span class="lp-tag">PRÉVIA</span>
+                    <span class="lp-p2p"><svg width="11" height="11" style="color:var(--ok)"><use href="#i-zap"/></svg>Direto · P2P</span>
+                  </div>
+                  <div class="lp-linkbox">
+                    <svg width="13" height="13" style="color:var(--mut);flex:none"><use href="#i-link"/></svg>
+                    <code>instscreen.com.br/#s=7Kq2<span style="color:var(--acc)">&amp;k=••••••</span></code>
+                    <span class="lp-okbtn"><svg width="11" height="11"><use href="#i-check"/></svg>Copiado</span>
+                  </div>
+                  <div class="lp-entrega">
+                    <div class="row">Entrega<span>Direto do teu PC · 3 amigos</span></div>
+                    <div class="lp-slots"><i></i><i></i><i></i><i class="off"></i></div>
+                    <p>Cada amigo a mais usa mais upload. O app avisa quando não cabe.</p>
+                  </div>
+                  <div class="lp-vrow"><span class="lp-av r">R</span>Rafa<span class="meta">21 ms · 1080p60</span><i class="on"></i></div>
+                  <div class="lp-vrow"><span class="lp-av b">B</span>Bia<span class="meta">38 ms · 1080p60</span><i class="on"></i></div>
+                  <div class="lp-vrow"><span class="lp-av m">M</span>Márcio<span class="meta">54 ms · 720p60</span><i class="on"></i></div>
+                  <div class="lp-stop"><svg width="12" height="12"><use href="#i-stop"/></svg>Parar transmissão<span class="lp-keys"><i>Ctrl</i><i>Shift</i><i>L</i></span></div>
                 </div>
               </div>
             </div>
-            <div class="lp-app-foot">
-              <span class="lp-timer">00:12:04</span>
-              <span class="lp-meter" title="Upload"><span></span></span>
-              <span class="lp-stop">Parar transmissão</span>
-            </div>
-          </div>
 
-          <div class="lp-win lp-browser">
-            <div class="lp-chrome">
-              <span class="lp-dots"><i></i><i></i><i></i></span>
-              <span class="lp-url">
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-                <span>instscreen.com.br/#s=···</span>
-              </span>
+            <div class="lp-bridge">
+              <svg width="110" height="20" viewBox="0 0 110 20" aria-hidden="true">
+                <defs><linearGradient id="lfln" x1="0" x2="1"><stop offset="0" stop-color="#F5B23D"/><stop offset="1" stop-color="#FF6B8A"/></linearGradient></defs>
+                <path d="M2 10 H108" stroke="url(#lfln)" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 7"/>
+              </svg>
+              <span><svg width="11" height="11" style="color:var(--ok)"><use href="#i-lock"/></svg>direto · cifrado</span>
             </div>
-            <div class="lp-view-head">
-              <svg width="16" height="16" viewBox="0 0 32 32"><use href="#lp-mark"/></svg>
-              instScreen
-              <span class="lp-pill"><i></i>AO VIVO</span>
-              <span style="margin-left:auto;color:var(--ok);font-size:10px">Conexão direta</span>
-            </div>
-            <div class="lp-stage">
-              <img class="lp-game" src="game.svg" alt="">
-              <div class="lp-stats">1920×1080 · 60 fps
-6.0 Mbps · H.264
-atraso ~40 ms</div>
-            </div>
-            <div class="lp-view-bar">
-              som
-              <span class="lp-meter" style="max-width:80px"><span style="width:80%"></span></span>
-              <span class="lp-friends">
-                <span class="lp-av" style="background:#f5b23d">A</span>
-                <span class="lp-av" style="background:#4fd69c">B</span>
-                <span class="lp-av" style="background:#7fb4ff">R</span>
-              </span>
-            </div>
-          </div>
 
-          <div class="lp-win lp-phone">
-            <div class="lp-notch"></div>
-            <div class="lp-view-head">
-              <svg width="14" height="14" viewBox="0 0 32 32"><use href="#lp-mark"/></svg>
-              <span class="lp-pill"><i></i>AO VIVO</span>
-            </div>
-            <div class="lp-stage">
-              <img class="lp-game" src="game.svg" alt="">
+            <div class="lp-tilt-view">
+              <div class="lp-browser">
+                <div class="lp-chrome">
+                  <span class="lp-dots"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></span>
+                  <span class="lp-tab"><span class="lp-mark" style="width:12px;height:12px;border-radius:3px"><i></i></span>Tela do Edu</span>
+                </div>
+                <div class="lp-omnibox">
+                  <span class="lp-navhint">‹ › ↻</span>
+                  <span class="lp-url"><svg width="11" height="11"><use href="#i-lock"/></svg>instscreen.com.br/<em>#s=7Kq2&amp;k=Xr9v…</em></span>
+                </div>
+                <div class="lp-view">
+                  <div class="lp-race" style="height:100%">
+                    <span class="sun"></span><span class="mtn1"></span><span class="mtn2"></span>
+                    <span class="ground"></span><span class="road"></span><span class="curb-l"></span><span class="curb-r"></span><span class="line"></span>
+                    <span class="lp-car"><i class="wing"></i><i class="susp-l"></i><i class="susp-r"></i><i class="body"></i><i class="glow"></i><i class="tire-l"></i><i class="tire-r"></i></span>
+                    <span class="lp-hud pos">P3 / 24 · Volta 7/12</span>
+                    <span class="lp-minimap"></span>
+                    <span class="lp-hud spd"><b>214</b><small>km/h · 5ª</small></span>
+                    <span class="lp-hud lap">1:42.318 <em>−0.214</em></span>
+                  </div>
+                  <div class="lp-float-pill live"><i class="lp-dot" style="width:6px;height:6px"></i>ao vivo · <svg width="10" height="10" style="color:var(--ok)"><use href="#i-lock"/></svg>cifrado</div>
+                  <div class="lp-float-pill unmute"><svg width="14" height="14" style="color:var(--acc2)"><use href="#i-volume"/></svg>Toca pra ativar o som</div>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="lp-float one"><span class="lp-av" style="background:#4fd69c">B</span> Bia está assistindo no celular</div>
         </div>
       </section>
     </div>
 
-    <section class="lp-section" id="por-que">
-      <div class="lp-wrap lp-why">
-        <div>
-          <h2>Alternativa de código aberto ao Discord.</h2>
-          <p class="lp-sub">Compartilhe a tela com um link. P2P, grátis, sem conta — a tela vai direto do PC.</p>
+    <div class="lp-ticker" aria-hidden="true">
+      <div class="lp-ticker-track">
+        <span>Windows ✦ Linux ✦ Navegador ✦ Código aberto ✦ MIT ✦ Sem conta ✦ Um link ✦ Windows ✦ Linux ✦ Navegador ✦ Código aberto ✦ MIT ✦ Sem conta ✦ Um link ✦ </span>
+        <span>Windows ✦ Linux ✦ Navegador ✦ Código aberto ✦ MIT ✦ Sem conta ✦ Um link ✦ Windows ✦ Linux ✦ Navegador ✦ Código aberto ✦ MIT ✦ Sem conta ✦ Um link ✦ </span>
+      </div>
+    </div>
+
+    <section class="lp-sec">
+      <div class="lp-wrap">
+        <div class="lp-lbl"><b>00</b> O que tem</div>
+        <h2 class="lp-h2">Pequeno por fora. <span class="lp-grad">Esperto por dentro.</span></h2>
+        <div class="lp-bento">
+          <article class="lp-card lp-glass span-2">
+            <span class="glow" style="background:#F5B23D"></span>
+            <svg width="22" height="22" style="color:var(--acc)"><use href="#i-zap"/></svg>
+            <h3>Um clique</h3>
+            <p>Do botão ao link copiado, sem tela no meio.</p>
+          </article>
+          <article class="lp-card lp-glass">
+            <span class="glow" style="background:#FFD27A"></span>
+            <svg width="22" height="22" style="color:#FFD27A"><use href="#i-key"/></svg>
+            <h3>A chave vai no link</h3>
+            <p>Depois do #, parte que o navegador não envia pra servidor.</p>
+          </article>
+          <article class="lp-card lp-glass">
+            <span class="glow" style="background:var(--coral)"></span>
+            <svg width="22" height="22" style="color:var(--coral)"><use href="#i-users"/></svg>
+            <h3>Direto pra cada amigo</h3>
+            <p>O app mede teu upload e avisa quando não cabe mais um.</p>
+          </article>
+          <article class="lp-card lp-glass">
+            <span class="glow" style="background:var(--ok)"></span>
+            <svg width="22" height="22" style="color:var(--ok)"><use href="#i-volume"/></svg>
+            <h3>Só o som do jogo</h3>
+            <p>O resto do sistema fica de fora.</p>
+          </article>
+          <article class="lp-card lp-glass">
+            <span class="glow" style="background:var(--rose)"></span>
+            <svg width="22" height="22" style="color:var(--rose)"><use href="#i-replay"/></svg>
+            <h3>Instant Replay</h3>
+            <p>Salva os últimos segundos em MP4.</p>
+          </article>
+          <article class="lp-card lp-glass span-2">
+            <span class="glow" style="background:#5FD3D9"></span>
+            <svg width="22" height="22" style="color:#5FD3D9"><use href="#i-terminal"/></svg>
+            <h3>Linux nativo</h3>
+            <p>PipeWire e portal, sem gambiarra.</p>
+          </article>
         </div>
-        <blockquote class="lp-quote">
-          “Abre aí, vou mostrar o jogo.”
-          <footer>Um link. Ninguém cria conta.</footer>
-        </blockquote>
       </div>
     </section>
 
-    <section class="lp-section">
+    <section class="lp-sec" id="como" style="padding-top:20px">
       <div class="lp-wrap">
-        <h2>O jogo fica na frente.</h2>
-        <div class="lp-grid">
-          <article class="lp-card">
-            <div class="lp-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="4" width="7" height="7" rx="1"/><rect x="3" y="15" width="7" height="7" rx="1"/><rect x="14" y="15" width="7" height="7" rx="1"/></svg></div>
-            <h3>Frame na GPU</h3>
-            <p>Captura e H.264 na VRAM. Zero cópia GPU→CPU.</p>
-          </article>
-          <article class="lp-card">
-            <div class="lp-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
-            <h3>Direto, cifrado</h3>
-            <p>P2P. A chave da sala fica no <code>#</code> do link.</p>
-          </article>
-          <article class="lp-card">
-            <div class="lp-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg></div>
-            <h3>Sem hook</h3>
-            <p>Captura oficial (WGC no Windows, Portal/PipeWire no Linux). Não toca no jogo.</p>
-          </article>
+        <div class="lp-lbl"><b>01</b> Como funciona</div>
+        <div class="lp-steps">
+          <div class="lp-step">
+            <div class="lp-num">01</div>
+            <h3>Clica em Compartilhar</h3>
+            <p>Escolhe a tela, a janela do jogo ou a câmera.</p>
+            <div class="lp-step-demo">
+              <a class="lp-btn lp-btn-pri lp-btn-sm" href="transmitir.html"><svg width="13" height="13"><use href="#i-monitor"/></svg>Compartilhar</a>
+            </div>
+          </div>
+          <div class="lp-step">
+            <div class="lp-num">02</div>
+            <h3>O link já tá copiado</h3>
+            <p>Cola no grupo. A chave vai junto, depois do #.</p>
+            <div class="lp-step-demo">
+              <div class="lp-linkbox" style="width:100%">
+                <svg width="13" height="13" style="color:var(--mut);flex:none"><use href="#i-link"/></svg>
+                <code>instscreen.com.br/#s=7Kq2<span style="color:var(--acc)">&amp;k=••••••</span></code>
+                <span class="lp-okbtn"><svg width="11" height="11"><use href="#i-check"/></svg>Copiado</span>
+              </div>
+            </div>
+          </div>
+          <div class="lp-step">
+            <div class="lp-num">03</div>
+            <h3>Eles assistem na hora</h3>
+            <p>Abre no navegador, sem conta e sem instalar.</p>
+            <div class="lp-step-demo">
+              <span class="lp-av r">R</span><span class="lp-av b s">B</span><span class="lp-av m s">M</span>
+              <span class="lp-watching">assistindo</span>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="lp-section" id="numeros">
+    <section class="lp-sec" id="privacidade">
       <div class="lp-wrap">
-        <h2>Números</h2>
-        <p class="lp-sub">Um PC de dev, 1080p60. Não é qualquer jogo.</p>
-        <div class="lp-metrics">
-          <div class="lp-metric"><b>0</b><span>cópias GPU→CPU</span></div>
-          <div class="lp-metric"><b>0,4–0,9%</b><span>CPU do instScreen</span></div>
-          <div class="lp-metric"><b>0,03%</b><span>ΔFPS no proxy</span></div>
-          <div class="lp-metric"><b data-exe-size>18 MB</b><span>tamanho do .exe</span></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="lp-final">
-      <div class="lp-wrap">
-        <h2>Compartilha a tela. Manda o link.</h2>
-        <p class="lp-sub">Quem assiste abre o link no navegador. Você transmite pelo app nativo (Windows e Linux / Omarchy) ou pelo navegador.</p>
-        <div class="lp-cta-row">
-          <a class="lp-btn lp-btn-primary lp-btn-lg" href="transmitir.html">Compartilhar tela agora</a>
-          <a class="lp-btn lp-btn-lg" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">Windows <span data-release>v0.10.1</span></a>
-          <a class="lp-btn lp-btn-lg" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">Linux / Omarchy</a>
-          <a class="lp-btn lp-btn-lg lp-btn-ghost" href="https://github.com/eduardotai/instscreen" rel="noopener">Ver no GitHub</a>
+        <div class="lp-priv lp-glass">
+          <div class="lp-lbl"><b>02</b> Privacidade</div>
+          <div class="lp-priv-grid">
+            <div class="lp-priv-copy">
+              <h2>O que a gente vê: <span class="lp-grad">quase nada.</span></h2>
+              <p>A chave vai depois do # do link e não sai do navegador. O servidor do instScreen vê só dados cifrados, o IP e o horário de quem conecta. O vídeo vai direto do teu PC pra cada amigo, cifrado.</p>
+              <p class="lp-warn"><svg width="13" height="13"><use href="#i-alert"/></svg>Quem tem o link assiste. Trata como senha.</p>
+            </div>
+            <div class="lp-priv-side">
+              <div class="lp-flow">
+                <div class="lp-flow-item">
+                  <div class="lp-flow-card lp-glass" style="box-shadow:0 0 26px #F5B23D2E, inset 0 1px 0 rgba(255,255,255,0.08)">
+                    <svg width="18" height="18" style="color:var(--acc)"><use href="#i-monitor"/></svg>
+                    <strong>Teu PC</strong>
+                    <span>gera o link com a chave</span>
+                  </div>
+                  <svg class="lp-arrow" width="14" height="14"><use href="#i-arrow"/></svg>
+                </div>
+                <div class="lp-flow-item">
+                  <div class="lp-flow-card lp-glass" style="box-shadow:0 0 26px #FFD27A2E, inset 0 1px 0 rgba(255,255,255,0.08)">
+                    <svg width="18" height="18" style="color:#FFD27A"><use href="#i-cloud"/></svg>
+                    <strong>Sinalização</strong>
+                    <span>só vê dados cifrados</span>
+                  </div>
+                  <svg class="lp-arrow" width="14" height="14"><use href="#i-arrow"/></svg>
+                </div>
+                <div class="lp-flow-item">
+                  <div class="lp-flow-card lp-glass" style="box-shadow:0 0 26px #4FD69C2E, inset 0 1px 0 rgba(255,255,255,0.08)">
+                    <svg width="18" height="18" style="color:var(--ok)"><use href="#i-eye"/></svg>
+                    <strong>Amigo</strong>
+                    <span>abre o link no navegador</span>
+                  </div>
+                </div>
+              </div>
+              <table class="lp-who">
+                <thead>
+                  <tr><th>Quem</th><th>Vê</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Servidor de sinalização</td><td>IP, horário, dados cifrados</td></tr>
+                  <tr><td>Vídeo e som</td><td>Só tu e cada amigo (DTLS-SRTP)</td></tr>
+                  <tr><td>O link</td><td>Quem recebe: tem a chave</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   </main>
 
+  <div class="lp-band">
+    <div class="lp-paper amb">
+      <span class="lp-sticker">Sem exagero</span>
+      <div class="lp-lbl"><b>03</b> Comparação</div>
+      <h2>Comparando, <span class="lp-mark-hl">sem enrolação.</span></h2>
+      <p class="lp-cmp-hint">Desliza a tabela pra ver reunião e live →</p>
+      <div class="lp-cmp-wrap">
+        <table class="lp-cmp">
+          <thead>
+            <tr>
+              <th scope="col"><span class="lp-sr">Critério</span></th>
+              <th class="is" scope="col">instScreen</th>
+              <th scope="col">Apps de reunião</th>
+              <th scope="col">Plataformas de live</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Quem assiste precisa de conta</th>
+              <td class="is">Não</td>
+              <td class="other">Às vezes</td>
+              <td class="other">Pra interagir, sim</td>
+            </tr>
+            <tr>
+              <th scope="row">Instalar pra assistir</th>
+              <td class="is">Não, abre no navegador</td>
+              <td class="other">Às vezes</td>
+              <td class="other">Não</td>
+            </tr>
+            <tr>
+              <th scope="row">Código aberto</th>
+              <td class="is">Sim (MIT)</td>
+              <td class="other">Raramente</td>
+              <td class="other">Não</td>
+            </tr>
+            <tr>
+              <th scope="row">Atraso</th>
+              <td class="is">Tempo real (WebRTC)</td>
+              <td class="other">Tempo real</td>
+              <td class="other">Alguns segundos</td>
+            </tr>
+            <tr>
+              <th scope="row">Vídeo cifrado</th>
+              <td class="is">Sim, direto (DTLS-SRTP)</td>
+              <td class="other">Depende do app</td>
+              <td class="other">Não</td>
+            </tr>
+            <tr>
+              <th scope="row">Servidor no caminho do vídeo</th>
+              <td class="is">Não</td>
+              <td class="other">Sim</td>
+              <td class="other">Sim</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="lp-fine">Colunas de apps de reunião e de plataformas de live são generalizações; varia de produto pra produto.</p>
+    </div>
+  </div>
+
+  <section class="lp-sec" id="baixar">
+    <div class="lp-wrap">
+      <div class="lp-lbl"><b>04</b> Baixar ou abrir no navegador</div>
+      <div class="lp-dl">
+        <div class="lp-dl-card">
+          <div class="lp-dl-inner">
+            <svg width="24" height="24" style="color:var(--blue)"><use href="#i-windows"/></svg>
+            <h3>Windows</h3>
+            <p>.exe único, uns <span data-exe-size>18 MB</span></p>
+            <small>Windows 10 2004 ou mais novo</small>
+            <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.10.1</span>
+            </a>
+          </div>
+        </div>
+        <div class="lp-dl-card">
+          <div class="lp-dl-inner">
+            <svg width="24" height="24" style="color:#5FD3D9"><use href="#i-terminal"/></svg>
+            <h3>Linux</h3>
+            <p>.tar.gz e AUR</p>
+            <small>Nativo, com PipeWire</small>
+            <a class="lp-btn lp-btn-full" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.10.1</span>
+            </a>
+          </div>
+        </div>
+        <div class="lp-dl-card hot">
+          <div class="lp-dl-inner">
+            <svg width="24" height="24" style="color:var(--acc)"><use href="#i-globe"/></svg>
+            <h3>Navegador</h3>
+            <p>Sem instalar nada</p>
+            <small>Chrome, Edge, Firefox, Safari</small>
+            <a class="lp-btn lp-btn-pri lp-btn-full" href="transmitir.html">Compartilhar agora</a>
+          </div>
+        </div>
+      </div>
+      <div class="lp-browser-note lp-glass">
+        <div style="flex:1 1 260px">
+          <h3>Sem instalar nada: compartilha pelo navegador</h3>
+          <p>Abre a página, escolhe a tela, janela ou câmera, e o link aparece. Pra jogo pesado, o app nativo usa a GPU e aguenta mais.</p>
+        </div>
+        <div class="lp-picker" aria-hidden="true">
+          <b>instscreen.com.br quer compartilhar</b>
+          <div class="on"><svg width="13" height="13" style="color:var(--acc2)"><use href="#i-monitor"/></svg>Tela inteira</div>
+          <div><svg width="13" height="13" style="color:var(--mut)"><use href="#i-window"/></svg>Janela</div>
+          <div><svg width="13" height="13" style="color:var(--mut)"><use href="#i-camera"/></svg>Câmera</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="lp-band" id="faq">
+    <div class="lp-paper rose">
+      <div class="lp-lbl"><b>05</b> Perguntas</div>
+      <h2>O que <span class="lp-mark-hl">sempre perguntam.</span></h2>
+      <div class="lp-faq">
+        <article class="lp-faq-item">
+          <h3><span>01</span> Precisa de conta?</h3>
+          <p>Não. Nem quem transmite nem quem assiste.</p>
+        </article>
+        <article class="lp-faq-item">
+          <h3><span>02</span> O vídeo passa por algum servidor?</h3>
+          <p>Não. O vídeo vai direto do teu PC pra quem assiste, cifrado. Só a conexão inicial passa pelo servidor do instScreen, cifrada com a chave que está no link: ele vê só IP e horário.</p>
+        </article>
+        <article class="lp-faq-item">
+          <h3><span>03</span> Quantas pessoas podem assistir?</h3>
+          <p>Até 5 amigos (teto 10 nas configurações), conforme o teu upload. O app avisa quando não cabe mais um.</p>
+        </article>
+        <article class="lp-faq-item">
+          <h3><span>04</span> Quem tem o link consegue assistir?</h3>
+          <p>Consegue. Trata o link como senha: gera um novo quando quiser ou usa Só quem eu aceitar.</p>
+        </article>
+        <article class="lp-faq-item">
+          <h3><span>05</span> Funciona com jogo e anti-cheat?</h3>
+          <p>A captura não injeta nada no jogo e o vídeo é codificado na placa de vídeo, então o jogo segue liso.</p>
+        </article>
+        <article class="lp-faq-item">
+          <h3><span>06</span> E se não conectar?</h3>
+          <p>Algumas redes (sem IPv6 e com CGNAT nos dois lados) bloqueiam conexão direta. Tenta outra rede, como o 4G do celular.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+
   <footer class="lp-foot lp-wrap">
     <div>
-      <strong>instScreen</strong> · MIT License · © 2026 Eduardo Tai de Salles Rodrigues · Orbits
+      <span class="lp-mark" style="width:30px;height:30px;border-radius:9px" aria-hidden="true"><i></i></span>
+      <div class="lp-foot-brand">inst<span class="lp-grad">Screen</span></div>
     </div>
-    <nav>
-      <a href="transmitir.html">Compartilhar tela</a>
-      <a href="transmitir.html">Transmitir no navegador</a>
-      <a href="https://github.com/eduardotai/instscreen">GitHub</a>
-      <a href="https://github.com/eduardotai/instscreen/releases/latest">Releases</a>
-      <a href="https://github.com/eduardotai/instscreen/blob/master/LICENSE">Licença</a>
+    <nav aria-label="Rodapé">
+      <a href="https://github.com/eduardotai/instscreen" rel="noopener">GitHub</a>
+      <a href="https://github.com/eduardotai/instscreen/releases/latest" rel="noopener">Releases</a>
+      <a href="https://github.com/eduardotai/instscreen/blob/master/docs/linux.md" rel="noopener">Guia Linux</a>
+      <a href="https://github.com/eduardotai/instscreen/blob/master/LICENSE" rel="noopener">MIT</a>
+      <span>Feito no Brasil</span>
     </nav>
   </footer>
 </div>
@@ -765,11 +1000,7 @@ if (document.documentElement.dataset.mode === "landing") {
   if (isLinuxDesktop) {
     var linuxUrl = "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz";
     var dlPrimary = document.querySelector("[data-dl-primary]");
-    var dlLabel = document.querySelector("[data-dl-label]");
-    var dlNav = document.querySelector("[data-dl-nav]");
     if (dlPrimary) dlPrimary.href = linuxUrl;
-    if (dlLabel) dlLabel.textContent = "Baixar para Linux";
-    if (dlNav) dlNav.href = linuxUrl;
   }
   fetch("https://api.github.com/repos/eduardotai/instscreen/releases/latest")
     .then(function (r) { return r.ok ? r.json() : null; })

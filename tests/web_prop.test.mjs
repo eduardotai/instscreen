@@ -667,8 +667,9 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(INDEX_HTML, /<html lang="pt-BR">/);
   assert.match(INDEX_HTML, /<title>instScreen — compartilhar tela com um link<\/title>/);
   assert.match(INDEX_HTML, /compartilhar tela com um link/);
-  assert.match(INDEX_HTML, /alternativa ao Discord para compartilhar tela/i);
   assert.match(INDEX_HTML, /transmitir tela sem instalar nada/i);
+  assert.match(INDEX_HTML, /Tua tela,/);
+  assert.match(INDEX_HTML, /num link\./);
   assert.match(INDEX_HTML, /<link rel="canonical" href="https:\/\/instscreen.com.br\/">/);
   assert.match(INDEX_HTML, /<meta name="theme-color" content="#1B1E22">/);
   assert.match(INDEX_HTML, /<meta property="og:image" content="https:\/\/instscreen.com.br\/og.png">/);
@@ -733,11 +734,23 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(SERVIDOR_HTML, /<meta name="robots" content="noindex, nofollow">/);
 
   assert.equal(/O Discord cortou o Go Live/i.test(INDEX_HTML), false);
-  assert.match(INDEX_HTML, /Alternativa de código aberto ao Discord/);
+  const landingHtml = INDEX_HTML.slice(INDEX_HTML.indexOf('id="landing"'), INDEX_HTML.indexOf('id="viewer"'));
+  assert.equal(/discord/i.test(landingHtml), false, "landing copy must not mention Discord");
+  assert.equal(/servidor\.html/i.test(landingHtml), false, "landing must not link the Servidor page");
+  assert.match(landingHtml, /Tela do Edu/, "hero shows the viewer page, not a Servidor tab");
+  assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
+  assert.equal(/nada passa por servidor/i.test(landingHtml), false);
+  assert.equal(/não usa servidor intermediário/i.test(landingHtml), false);
+  assert.match(landingHtml, /Quem tem o link assiste/);
+  assert.match(landingHtml, /Trata como senha/);
+  assert.match(landingHtml, /O vídeo vai direto do teu PC pra quem assiste, cifrado/);
+  assert.match(landingHtml, /ele vê só IP e horário/);
+  const landingCss = fs.readFileSync(path.join(WEB_DIR, "landing.css"), "utf8");
+  assert.match(landingCss, /--lp-font:/);
 });
 

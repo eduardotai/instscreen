@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" class="tx-page">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#1B1E22">
 <meta name="description" content="Compartilhe a tela com um link direto no navegador. Quem assiste não instala nada. P2P, grátis, código aberto — Windows, Linux e qualquer sistema.">
 <link rel="canonical" href="https://instscreen.com.br/transmitir.html">
+<link rel="stylesheet" href="landing.css">
 <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
@@ -27,58 +28,10 @@
 <meta name="twitter:description" content="Compartilhe a tela com um link direto no navegador. Quem assiste não instala nada.">
 <meta name="twitter:image" content="https://instscreen.com.br/og.png">
 <style>
-/* tokens: keep in sync with src/app.rs ("Sala de Controle") */
-:root{--bg:#141619;--side:#1B1E22;--s1:#1B1E22;--s2:#24282E;--s3:#30353C;--sel:#382E1B;--line:#2E3238;--tx:#EEEBE4;--mut:#A3A09A;--dim:#6E6C68;--acc:#F5B23D;--acc-hi:#FFD27A;--ink:#1C1406;--live:#FF4B3E;--ok:#4FD69C;--warn:#FFB547}
 *{box-sizing:border-box}
-html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font:15px/1.5 "Segoe UI Variable Text","Segoe UI",Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
-body{background:radial-gradient(1200px 600px at 15% -10%,rgba(245,178,61,.08),transparent 60%),var(--bg)}
-a{color:var(--acc-hi)}
-button,input,select{font:inherit;color:inherit}
-button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-[hidden]{display:none!important}
-.wrap{max-width:860px;margin:0 auto;padding:20px 20px 44px;display:flex;flex-direction:column;gap:18px}
-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
-.brand{display:flex;align-items:center;gap:12px;font-weight:600;font-size:18px;color:var(--tx);text-decoration:none}
-.brand:hover{color:#fff}
-.mark{width:32px;height:32px;border-radius:8px;background:var(--acc);display:grid;place-items:center;flex:none}
-.pill{padding:4px 11px 4px 9px;border-radius:999px;background:rgba(255,75,62,.14);border:1px solid rgba(255,75,62,.4);color:#FF8F86;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:7px}
-.pill i{width:7px;height:7px;border-radius:50%;background:var(--live)}
-.card{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:22px;display:flex;flex-direction:column;gap:14px}
-h1{margin:0;font-size:24px;letter-spacing:-.02em}
-.muted{color:var(--mut)}
-.btn{text-decoration:none;height:40px;padding:0 15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--s2);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:600;font-size:13.5px}
-.btn:hover{background:var(--s3)}
-.btn.primary{background:var(--acc);color:var(--ink);border:0;height:46px;padding:0 22px;font-size:15px}
-.btn.primary:hover{background:var(--acc-hi)}
-.btn.on{background:#3B2426;color:#FF8F86;border-color:#82322F}
-.btn.sel{background:var(--sel);border-color:var(--acc);color:var(--acc-hi)}
-.tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.tab{padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:3px}
-.tab b{font-size:14px}
-.tab small{font-size:12px;color:var(--mut)}
-.tab.on{background:var(--sel);border-color:var(--acc)}
-.tab.on b{color:var(--acc-hi)}
-.seg{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.field-lbl{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--mut)}
-select.field,input.field{width:100%;height:42px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#111316;color:var(--tx)}
-.note{padding:12px 14px;border-radius:10px;background:var(--s2);border:1px solid var(--line);font-size:13px;color:var(--mut);line-height:1.5}
-.note.ok{background:rgba(79,214,156,.08);border-color:rgba(79,214,156,.3);color:var(--tx)}
-.note.warn{background:rgba(255,181,71,.08);border-color:rgba(255,181,71,.3);color:var(--tx)}
-.chk{display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer}
-.preview{width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;border:1px solid var(--line);object-fit:contain}
-.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600}
-.tag.hw{background:rgba(79,214,156,.14);color:var(--ok);border:1px solid rgba(79,214,156,.35)}
-.tag.sw{background:rgba(255,181,71,.14);color:var(--warn);border:1px solid rgba(255,181,71,.35)}
-.tag.unk{background:var(--s2);color:var(--mut);border:1px solid var(--line)}
-.linkrow{display:flex;gap:8px;flex-wrap:wrap}
-.linkrow input{flex:1;min-width:220px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
-.viewers{display:flex;flex-wrap:wrap;gap:8px}
-.vchip{display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:8px;background:var(--s2);border:1px solid var(--line);font-size:13px}
-.vchip button{background:none;border:0;color:#FF8F86;cursor:pointer;font-weight:600}
-@media (max-width:600px){.tabs{grid-template-columns:1fr}}
 </style>
 </head>
-<body>
+<body class="tx-page">
 <div class="wrap">
   <header>
     <a class="brand" href="./">
@@ -86,12 +39,12 @@ select.field,input.field{width:100%;height:42px;padding:0 12px;border-radius:8px
       instScreen · Compartilhar tela
       <span class="pill" id="livePill" hidden><i></i>AO VIVO</span>
     </a>
-    <span class="muted" style="font-size:13px">P2P direto · criptografado · sem conta</span>
+    <span class="muted" style="font-size:12px;font-family:var(--lp-font-mono);letter-spacing:1.1px;text-transform:uppercase;font-weight:700">Direto · cifrado · sem conta</span>
   </header>
 
   <section class="card" id="setupCard">
     <h1>Compartilhar tela ou câmera</h1>
-    <p class="muted" style="margin:0">Gere um link de transmissão direto pelo navegador sem instalar nada, ou conecte ao app nativo (Windows ou Linux) para jogos pesados (GPU zero-copy).</p>
+    <p class="muted" style="margin:0">Um clique e o link já está copiado. Quem assiste abre no navegador, sem conta e sem instalar nada. Pra jogo pesado, conecta no app nativo (Windows ou Linux) e usa a GPU.</p>
 
     <div class="tabs">
       <button class="tab on" id="tabBrowser" type="button">
@@ -120,7 +73,7 @@ select.field,input.field{width:100%;height:42px;padding:0 12px;border-radius:8px
         <input type="checkbox" id="browserAudio" checked> Capturar áudio da aba ou sistema
       </label>
       <div class="note" id="browserNote">
-        Funciona sem instalar em Windows, macOS e Linux. O vídeo vai direto do seu navegador para quem abre o link (P2P criptografado, compatível com navegador e app). Para <b>jogos pesados</b>, use a aba <b>App nativo (GPU zero-copy)</b>.
+        Funciona sem instalar em Windows, macOS e Linux. O vídeo vai direto do teu navegador pra quem abre o link, cifrado. A conexão inicial passa pelo servidor do instScreen: ele vê só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
       </div>
       <button class="btn primary" id="startBrowserBtn" type="button">Compartilhar tela e gerar link</button>
     </div>
@@ -154,7 +107,7 @@ select.field,input.field{width:100%;height:42px;padding:0 12px;border-radius:8px
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
           <label class="field-lbl">Qualidade<select id="nativePreset" class="field"></select></label>
           <label class="field-lbl">Áudio<select id="nativeAudio" class="field">
-            <option value="auto">Automático (sem Discord)</option>
+            <option value="auto">Automático (só o jogo)</option>
             <option value="app">Só um app / jogo</option>
             <option value="system">Todo o sistema</option>
             <option value="off">Sem áudio</option>
