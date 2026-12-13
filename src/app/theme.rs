@@ -234,10 +234,14 @@ pub(super) const I_MONITOR: &str = "\u{E7F4}";
 pub(super) const I_WINDOW: &str = "\u{E737}";
 pub(super) const I_WEBCAM: &str = "\u{E8B8}";
 pub(super) const I_LOCK: &str = "\u{E72E}";
+pub(super) const I_GEAR: &str = "\u{E713}";
+pub(super) const I_EYE: &str = "\u{E890}";
 pub(super) const I_BOLT: &str = "\u{E945}";
 pub(super) const I_FULL: &str = "\u{E740}";
 pub(super) const I_WARN: &str = "\u{E7BA}";
+#[allow(dead_code)]
 pub(super) const I_MIC: &str = "\u{E720}";
+#[allow(dead_code)]
 pub(super) const I_MUTED: &str = "\u{E74F}";
 
 #[cfg(target_os = "linux")]

@@ -1,9 +1,6 @@
-//! Windows clipboard image & file helpers for chat paste/copy, powered by WIC (zero extra crates).
-//!
-//! - Encodes `egui::ColorImage` (delivered by `egui::Event::PasteImage` on Ctrl+V) to PNG in memory.
-//! - Reads `CF_HDROP` (files copied in Explorer), registered `"PNG"`, `CF_DIBV5`, and `CF_DIB` as
-//!   fallback when `egui-winit` swallows Ctrl+V without emitting `Paste` or `PasteImage`.
-//! - Decodes a local image file to `egui::ColorImage` for right-click "Copiar imagem" in chat.
+//! Windows clipboard image leftover from Servidor chat paste, powered by WIC.
+
+#![allow(dead_code)]
 
 pub(crate) use crate::media::clipboard_img::*;
 
@@ -71,7 +68,8 @@ pub fn read_clipboard_media() -> Option<ClipboardPayload> {
         }
         if let Some(fmt) = png_clipboard_format()
             && IsClipboardFormatAvailable(fmt) != 0
-            && let Some(bytes) = read_hglobal_locked(fmt, crate::files::MAX_FILE as usize)
+            && let Some(bytes) =
+                read_hglobal_locked(fmt, crate::media::clipboard_img::MAX_PASTE as usize)
             && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         {
             return Some(ClipboardPayload::ImagePng(bytes));
@@ -345,7 +343,7 @@ unsafe fn read_stream(out_stream: &IStream) -> Option<Vec<u8>> {
             .ok()?;
     }
     let len = usize::try_from(stat.cbSize).ok()?;
-    if len == 0 || len > crate::files::MAX_FILE as usize {
+    if len == 0 || len > crate::media::clipboard_img::MAX_PASTE as usize {
         return None;
     }
     unsafe {

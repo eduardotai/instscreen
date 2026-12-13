@@ -55,6 +55,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub fn cache_dir() -> PathBuf {
     dirs::cache_dir()
         .map(|d| d.join("instscreen"))

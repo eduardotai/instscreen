@@ -2,7 +2,6 @@
 
 use proptest::prelude::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Instant;
 
 use crate::relay::{
     self, Cipher, RelayConfig, mqtt_connect, mqtt_next, mqtt_parse_publish, mqtt_publish,
@@ -13,10 +12,6 @@ use crate::session::{Room, next_encoder_bitrate};
 use crate::stun;
 use crate::viewer::{
     End, Link, Phase, RetryStep, end_phase, parse_link, sdp_has_ipv6, step_watch_retry,
-};
-use crate::voice_host::{
-    self, BYE, CHALLENGE, Forwarder, HEADER, HELLO, JOIN, PING, RouteAction, VERSION, VERSION_V1,
-    VOICE, code_with_url, open_packet, open_packet_into, seal_packet, seal_packet_into,
 };
 
 fn build_stun_xor_mapped(txid: [u8; 12], addr: SocketAddr, extra_attr: &[u8]) -> Vec<u8> {
@@ -281,139 +276,7 @@ proptest! {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Commits 19226c7, 548cf23: Voice SFU v2 header AAD tamper rejection + v1 fallback
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_voice_packet_v2_aad_and_v1_compat(
-        key in any::<[u8; 32]>(),
-        kind in any::<u8>(),
-        room in any::<[u8; 16]>(),
-        plain in prop::collection::vec(any::<u8>(), 0..400),
-        tamper_pos in 0usize..HEADER,
-        tamper_mask in 1u8..=255u8,
-    ) {
-        let cipher = Cipher::new(&key);
-        let pkt = seal_packet(&cipher, kind, &room, &plain);
-        prop_assert_eq!(pkt[0], VERSION);
-        prop_assert_eq!(pkt[1], kind);
-        prop_assert_eq!(&pkt[2..HEADER], &room[..]);
-        prop_assert_eq!(open_packet(&cipher, &pkt), Some(plain.clone()));
 
-        // Zero-alloc variant matches allocating variant.
-        let mut buf = vec![0xAA; 17];
-        seal_packet_into(&cipher, kind, &room, &plain, &mut buf);
-        let mut opened = vec![0xBB; 9];
-        prop_assert!(open_packet_into(&cipher, &buf, &mut opened));
-        prop_assert_eq!(&opened, &plain);
-
-        // Mutating ANY byte in the 18-byte header (version, kind, or room) must fail!
-        let mut bad = pkt.clone();
-        bad[tamper_pos] ^= tamper_mask;
-        prop_assert_eq!(open_packet(&cipher, &bad), None);
-        let mut bad_out = vec![0xCC; 12];
-        prop_assert!(!open_packet_into(&cipher, &bad, &mut bad_out));
-        prop_assert!(bad_out.is_empty());
-
-        // Legacy v1 packet still opens cleanly.
-        let mut v1 = Vec::with_capacity(HEADER + plain.len() + 28);
-        v1.push(VERSION_V1);
-        v1.push(kind);
-        v1.extend_from_slice(&room);
-        v1.extend(cipher.seal(&plain));
-        prop_assert_eq!(open_packet(&cipher, &v1), Some(plain.clone()));
-        prop_assert!(open_packet_into(&cipher, &v1, &mut bad_out));
-        prop_assert_eq!(&bad_out, &plain);
-    }
-
-    // -------------------------------------------------------------------------
-    // Commits 73fa3d2, 548cf23, 33404fc: Forwarder channel-scoped routing, remove & rejoin flags
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_forwarder_channel_routing_and_moderation_rejoin(
-        room in any::<[u8; 16]>(),
-        vc_a in prop::option::of(0u32..4),
-        vc_b in prop::option::of(0u32..4),
-        vc_c in prop::option::of(0u32..4),
-        banned_a in any::<bool>(),
-        smuted_a in any::<bool>(),
-    ) {
-        let mut fwd = Forwarder::new(room);
-        let t0 = Instant::now();
-        let a: SocketAddr = "10.0.0.1:1001".parse().unwrap();
-        let b: SocketAddr = "10.0.0.2:1002".parse().unwrap();
-        let c: SocketAddr = "10.0.0.3:1003".parse().unwrap();
-
-        let join_addr = |fwd: &mut Forwarder, addr: SocketAddr| {
-            let mut probe = voice_host::header(HELLO, &room);
-            probe.extend_from_slice(&[0u8; 16]);
-            let resp = fwd.route(t0, addr, &probe);
-            assert_eq!(resp.len(), 1);
-            assert_eq!(resp[0].1[1], CHALLENGE);
-            let mut join = voice_host::header(JOIN, &room);
-            join.extend_from_slice(&resp[0].1[HEADER..]);
-            fwd.route(t0, addr, &join);
-        };
-
-        join_addr(&mut fwd, a);
-        join_addr(&mut fwd, b);
-        join_addr(&mut fwd, c);
-        fwd.set_vc(a, vc_a);
-        fwd.set_vc(b, vc_b);
-        fwd.set_vc(c, vc_c);
-
-        // VOICE routes only to peers in the exact same voice channel, never back to sender, never to text-only.
-        let mut vpkt = voice_host::header(VOICE, &room);
-        vpkt.extend_from_slice(&[1u8; 20]);
-        let mut addrs = Vec::new();
-        let mut reply = Vec::new();
-        let (action, still_member) = fwd.route_into(t0, a, &vpkt, &mut addrs, &mut reply);
-        prop_assert!(still_member);
-        prop_assert!(!addrs.contains(&a));
-        match vc_a {
-            None => {
-                prop_assert!(matches!(action, RouteAction::None));
-                prop_assert!(addrs.is_empty());
-            }
-            Some(ch) => {
-                prop_assert_eq!(addrs.contains(&b), vc_b == Some(ch));
-                prop_assert_eq!(addrs.contains(&c), vc_c == Some(ch));
-            }
-        }
-
-        // HELLO broadcasts to all other joined members regardless of vc.
-        let mut hpkt = voice_host::header(HELLO, &room);
-        hpkt.extend_from_slice(&[2u8; 20]);
-        let _ = fwd.route_into(t0, a, &hpkt, &mut addrs, &mut reply);
-        prop_assert!(!addrs.contains(&a));
-        prop_assert!(addrs.contains(&b) && addrs.contains(&c));
-
-        // Rejoin after remove/expire restores uid/banned/smuted via set_uid + sync_moderation (548cf23).
-        fwd.remove(a);
-        prop_assert!(!fwd.members().contains(&a));
-        join_addr(&mut fwd, a);
-        fwd.set_uid(a, "uid-a".into(), banned_a, smuted_a);
-        prop_assert_eq!(fwd.member_flags(a), Some((Some("uid-a"), banned_a, smuted_a)));
-        let new_banned = if !banned_a { vec!["uid-a".into()] } else { vec![] };
-        let new_smute = if !smuted_a { vec!["uid-a".into()] } else { vec![] };
-        fwd.sync_moderation(&new_banned, &new_smute);
-        prop_assert_eq!(fwd.member_flags(a), Some((Some("uid-a"), !banned_a, !smuted_a)));
-
-        // PING always echoes to sender; BYE removes sender.
-        let ping = voice_host::header(PING, &room);
-        let (pa, _) = fwd.route_into(t0, b, &ping, &mut addrs, &mut reply);
-        prop_assert!(matches!(pa, RouteAction::ForwardSelf));
-        prop_assert_eq!(&addrs, &vec![b]);
-
-        let bye = voice_host::header(BYE, &room);
-        let (_, still) = fwd.route_into(t0, c, &bye, &mut addrs, &mut reply);
-        prop_assert!(!still);
-        prop_assert!(!fwd.members().contains(&c));
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit 73fa3d2: rtc::target_kbps & admission overflow / low-preset floor / monotonicity
-    // -------------------------------------------------------------------------
     #[test]
     fn prop_rtc_target_kbps_and_admission_invariants(
         preset in 100u32..=50_000,
@@ -564,7 +427,8 @@ proptest! {
             Some(Link::Internet { room: room_id.clone(), token: token.clone() })
         );
 
-        let srv = code_with_url(&room, &base);
+        let base_trim = base.trim_end_matches('/');
+        let srv = format!("{base_trim}/servidor.html#s={room_id}&t={token}");
         prop_assert!(!srv.contains("//servidor.html"));
         prop_assert!(srv.contains("/servidor.html#s="));
         prop_assert_eq!(

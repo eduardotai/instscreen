@@ -1,5 +1,7 @@
 //! Portable framing of the thumbnail helper protocol.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 #[cfg(any(windows, target_os = "linux", test))] // Windows + Linux backends (and tests)
 /// Longest side of a preview.
 pub(crate) const MAX_SIDE: u32 = 640;

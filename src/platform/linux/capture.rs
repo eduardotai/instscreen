@@ -818,6 +818,7 @@ impl Capture {
 
     /// The cursor mode is fixed when the portal session is created (`Embedded` or `Hidden`, from
     /// the initial `cursor` flag), so toggling it while live has no effect on Linux.
+    #[allow(dead_code)]
     pub fn set_cursor(&self, _on: bool) {}
 }
 

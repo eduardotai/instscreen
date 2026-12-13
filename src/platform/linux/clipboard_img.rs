@@ -1,5 +1,6 @@
-//! Linux (Wayland) clipboard media for chat paste, plus the image helpers shared with the
-//! Windows twin's public API. Payload types live in `crate::media::clipboard_img`.
+//! Linux (Wayland) clipboard media leftover from Servidor chat paste.
+
+#![allow(dead_code)]
 //!
 //! Wayland access is a synchronous roundtrip plus a pipe read that blocks for as long as the
 //! source app takes, so:

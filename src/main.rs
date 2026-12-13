@@ -1,30 +1,23 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
-mod community;
 mod companion;
 mod config;
-mod discord;
-mod files;
+mod http;
 mod loadgen;
 mod media;
 mod netcheck;
 mod platform;
-mod preview;
 mod relay;
 mod replay;
 mod rtc;
 mod session;
 mod signal;
-mod sounds;
 mod stats;
 mod stun;
 mod update;
 mod video;
 mod viewer;
-mod voice;
-mod voice_host;
-mod web_bridge;
 
 // Platform-selected modules: the Windows implementation lives in `src/<name>.rs`, its Linux twin
 // in `src/platform/linux/<name>.rs`. Both re-export the portable parts from `src/media/`, so
@@ -440,125 +433,6 @@ fn watch_test(a: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Headless server: `voz-host` hosts the saved server (and joins it), `voz <code>` joins one.
-/// Joins the first voice channel; `--say TEXT` posts in the first text channel.
-/// Prints who is online, who is speaking, the ping and the message count every second.
-fn voice_cli(a: &Args, host: bool) -> Result<()> {
-    let cfg = config::AppConfig::load();
-    stun::set_servers(cfg.stun_servers.clone());
-    let mic = if a.flag("--tone") {
-        voice::Mic::Tone
-    } else {
-        voice::Mic::Device
-    };
-    let name = a
-        .get("--name")
-        .unwrap_or(if host { "host-cli" } else { "voz-cli" });
-    let hosted = if host {
-        let mut com = community::Community::load();
-        if com.owner.is_empty() {
-            com.owner = community::uid(&cfg.auth);
-            com.save();
-        }
-        let h = voice_host::VoiceHost::start(
-            a.num("--port", voice_host::DEFAULT_PORT as u32)? as u16,
-            cfg.brokers.clone(),
-            Arc::new(std::sync::Mutex::new(com)),
-        )?;
-        println!(
-            "servidor aberto na porta UDP {}. Código:\n{}",
-            h.port,
-            h.code()
-        );
-        Some(h)
-    } else {
-        None
-    };
-    let code = match &hosted {
-        Some(h) => h.code(),
-        None => {
-            a.0.get(1)
-                .context("uso: voz <código> [--name N] [--tone] [--say TEXTO] [--send ARQUIVO] [--seconds N]")?
-                .clone()
-        }
-    };
-    let auth = if host {
-        cfg.auth.clone()
-    } else {
-        session::random_id(32)
-    };
-    let v = voice::Voice::join(
-        &code,
-        name,
-        &auth,
-        cfg.brokers,
-        hosted.as_ref().map(|h| h.local_addr()),
-        mic,
-        1.0,
-        Arc::new(|| {}),
-        None,
-    )?;
-    let mut say = a.get("--say").map(String::from);
-    let mut send = a.get("--send").map(std::path::PathBuf::from);
-    let mut in_voice = false;
-    let secs = a.num("--seconds", 0)?;
-    let t0 = Instant::now();
-    while secs == 0 || t0.elapsed().as_secs() < secs as u64 {
-        std::thread::sleep(Duration::from_secs(1));
-        let s = v.state();
-        if let voice::Phase::Ended(e) = &s.phase {
-            bail!("{e}");
-        }
-        if let Some(info) = &s.server {
-            if !in_voice {
-                in_voice = true;
-                v.set_voice(info.channels.iter().find(|c| c.voice).map(|c| c.id));
-            }
-            if let (Some(text), Some(ch)) = (&say, info.channels.iter().find(|c| !c.voice)) {
-                v.post(&voice::Dest::Ch(ch.id), text);
-                say = None;
-            }
-            if let (Some(path), Some(ch)) = (send.take(), info.channels.iter().find(|c| !c.voice)) {
-                v.send_file(voice::Dest::Ch(ch.id), path, "anexo de teste".into());
-            }
-        }
-        for f in s.msgs.iter().filter_map(|m| m.file.as_ref()) {
-            v.fetch(f);
-        }
-        for (id, p) in v.transfers() {
-            println!(
-                "  anexo {id} {} {} {:.0}% {}",
-                p.name,
-                if p.upload { "envio" } else { "download" },
-                p.done * 100.0,
-                p.error
-                    .clone()
-                    .or(p.path.map(|x| x.display().to_string()))
-                    .unwrap_or_default()
-            );
-        }
-        println!(
-            "{:4.0}s {:?} {} ping {:?} ms | eu {} | {} | {} msgs{}",
-            t0.elapsed().as_secs_f32(),
-            s.phase,
-            s.route,
-            s.ping_ms,
-            if s.me_speaking { "falando" } else { "quieto" },
-            s.members
-                .iter()
-                .map(|m| format!("{}{}", m.name, if m.speaking() { " (falando)" } else { "" }))
-                .collect::<Vec<_>>()
-                .join(", "),
-            s.msgs.len(),
-            s.msgs
-                .last()
-                .map(|m| format!(" | última: {}: {}", m.name, m.text))
-                .unwrap_or_default()
-        );
-    }
-    Ok(())
-}
-
 fn list() {
     println!("Monitores:");
     for (i, s) in capture::monitors().iter().enumerate() {
@@ -703,8 +577,6 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("watch-test") => watch_test(&args),
-        Some("voz-host") => voice_cli(&args, true),
-        Some("voz") => voice_cli(&args, false),
         Some("list") => {
             list();
             Ok(())
@@ -714,7 +586,6 @@ fn main() -> Result<()> {
                 "instscreen [--gui] [<link>]\n\
                  instscreen serve [--monitor N | --window TITULO] [--height 1080] [--fps 60] [--kbps 6000] [--port 8787] [--private] [--no-audio | --audio-system | --audio-app EXE] [--no-internet] [--seconds N]\n\
                  instscreen watch <link> | watch-test <link> [--name NOME] [--seconds N]\n\
-                 instscreen voz-host [--port 51820] [--name N] [--tone] | voz <código> [--name N] [--say TEXTO] [--send ARQUIVO]\n\
                  instscreen bench [--seconds 30] [--out f.h264] [--stats-csv f.csv] | loadgen [--seconds 30]\n\
                  instscreen list | upload-test | relay-test <link>"
             );

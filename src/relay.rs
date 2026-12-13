@@ -58,7 +58,7 @@ pub fn utc_day(secs: u64) -> u64 {
 /// cannot read the room id or correlate server activity across days.
 pub fn topic_tag_v2(token: &str, day: u64) -> String {
     let h = Sha256::digest(format!("instscreen-v2-topic:{token}:{day}").as_bytes());
-    crate::community::hex(&h[..8])
+    crate::http::hex(&h[..8])
 }
 
 pub fn topic_host_v2(token: &str, day: u64) -> String {
@@ -414,6 +414,7 @@ struct Envelope {
 pub struct Relay {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    #[allow(dead_code)]
     pub connected: Arc<Mutex<Vec<bool>>>,
 }
 

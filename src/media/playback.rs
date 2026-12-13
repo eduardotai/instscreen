@@ -1,5 +1,7 @@
 //! Portable software mixer behind every audio-out backend (jitter buffers, mixing, virtual sink).
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -52,6 +54,7 @@ pub struct Playback {
 impl Playback {
     /// No sound card: every 20 ms the mix goes to `out` (stereo, 1920 samples). Used to send a
     /// voice room to a browser.
+    #[allow(dead_code)]
     pub fn start_virtual(
         tuning: Tuning,
         mut out: impl FnMut(&[f32]) + Send + 'static,

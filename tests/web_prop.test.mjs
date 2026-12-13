@@ -539,216 +539,20 @@ test("prop(73fa3d2, f4b9dbf): web/index.html candSummary, 4-way iceFailed, and s
 });
 
 // =============================================================================
-// 6. web/servidor.html: safeHttp XSS allowlist, txt() DOM linkification, no empty bubbles (66995b6, eea432d, 73fa3d2)
+// 6. web/servidor.html: sunset page (Servidor feature removed)
 // =============================================================================
-test("prop(66995b6, eea432d, 73fa3d2): web/servidor.html safeHttp, txt() XSS safety, and no empty bubbles", () => {
-  const safeHttpSrc = extractFunction(SERVIDOR_HTML, "safeHttp");
-  const elSrc = extractFunction(SERVIDOR_HTML, "el");
-  const txtSrc = extractFunction(SERVIDOR_HTML, "txt");
-
-  // Lightweight DOM mock so we run the REAL `txt()` and `el()` functions directly.
-  function makeNode(tag) {
-    return {
-      tag,
-      className: "",
-      children: [],
-      _text: "",
-      set textContent(v) { this._text = String(v); },
-      get textContent() {
-        return this._text + this.children.map(c => (typeof c === "string" ? c : c.textContent)).join("");
-      },
-      append(...items) {
-        for (const it of items) this.children.push(it);
-      },
-    };
-  }
-  const ctx = vm.createContext({
-    document: { createElement: tag => makeNode(tag) },
-  });
-  vm.runInContext(`${elSrc}\n${safeHttpSrc}\n${txtSrc}`, ctx);
-
-  const rng = makeRng(606n);
-  const ALPHA = "abcdefghijklmnopqrstuvwxyz0123456789/_-";
-
-  // safeHttp rejects all dangerous schemes, whitespace, quotes, angle brackets, non-strings.
-  for (const bad of [
-    null, undefined, 123, {}, "", "javascript:alert(1)", "JAVASCRIPT:alert(1)",
-    "data:text/html,<script>", "file:///C:/Windows/win.ini", "vbscript:msgbox(1)",
-    "https://example.com/a b", "https://example.com/<script>", 'https://example.com/"x',
-    "ftp://example.com/f",
-  ]) {
-    assert.equal(ctx.safeHttp(bad), false, `safeHttp must reject ${String(bad)}`);
-  }
-  for (let i = 0; i < 100; i++) {
-    const scheme = rng.bool() ? "https://" : "http://";
-    const url = scheme + rng.str(ALPHA, 3, 25);
-    assert.equal(ctx.safeHttp(url), true);
-  }
-
-  // txt() lossless DOM partition, strict http(s) <a> allowlist, rel=noopener noreferrer, no HTML parsing!
-  const evilTokens = [
-    "<script>alert(1)</script>",
-    "javascript:alert(1)",
-    "file:///C:/Windows/win.ini",
-    "ms-settings:display",
-    "https://",
-    "http://",
-  ];
-  for (let i = 0; i < 150; i++) {
-    const goodUrl = `https://example.com/${rng.str(ALPHA, 1, 15)}`;
-    const punct = rng.pick(["", ".", ",", ")", "!", "?!", "'];"]);
-    const input = `${rng.str(ALPHA + " ", 0, 20)} ${rng.pick(evilTokens)} ${goodUrl}${punct} end`;
-    const root = ctx.txt("t", input);
-    // Exact lossless text reconstruction.
-    assert.equal(root.textContent, input);
-    // Every child element must ONLY be a safe <a> with http(s) href and noopener noreferrer!
-    for (const ch of root.children) {
-      if (typeof ch === "string") continue;
-      assert.equal(ch.tag, "a");
-      assert.ok(/^https?:\/\//.test(ch.href));
-      assert.equal(ch.target, "_blank");
-      assert.equal(ch.rel, "noopener noreferrer");
-      assert.ok(!/[.,;:!?)\]']$/.test(ch.href));
-    }
-  }
-
-  // Verify drawMsgs in web/servidor.html explicitly filters out empty lines (eea432d).
-  assert.ok(
-    SERVIDOR_HTML.includes("l.ch === sel && (l.text || l.file || l.embed)"),
-    "drawMsgs must filter out lines with empty text, no file, and no embed",
-  );
-});
-
-// =============================================================================
-// 7. web/servidor.html: renderLiveBars() reuses <video>/buttons and releases srcObject on stop
-// =============================================================================
-test("prop: web/servidor.html renderLiveBars reuses <video> and Stop button across stats ticks and detaches srcObject on removal", () => {
-  const elSrc = extractFunction(SERVIDOR_HTML, "el");
-  const liveBarTagSrc = extractFunction(SERVIDOR_HTML, "liveBarTag");
-  const liveBarStatSrc = extractFunction(SERVIDOR_HTML, "liveBarStat");
-  const renderLiveBarsSrc = extractFunction(SERVIDOR_HTML, "renderLiveBars");
-
-  let videoCreated = 0;
-  let stopClicks = [];
-  function makeNode(tag) {
-    const node = {
-      tag,
-      className: "",
-      style: {},
-      children: [],
-      parent: null,
-      _text: "",
-      srcObject: null,
-      paused: false,
-      pause() { this.paused = true; },
-      set textContent(v) { this._text = String(v); },
-      get textContent() {
-        return this._text + this.children.map(c => (typeof c === "string" ? c : c.textContent)).join("");
-      },
-      append(...items) {
-        for (const it of items) {
-          if (it && typeof it === "object") it.parent = this;
-          this.children.push(it);
-        }
-      },
-      remove() {
-        if (!this.parent) return;
-        const idx = this.parent.children.indexOf(this);
-        if (idx >= 0) this.parent.children.splice(idx, 1);
-        this.parent = null;
-      },
-    };
-    if (tag === "video") videoCreated++;
-    return node;
-  }
-
-  const host = makeNode("div");
-  const streamA = { id: "cam-stream-A" };
-  const streamB = { id: "scr-stream-B" };
-  const ctx = vm.createContext({
-    Map,
-    Set,
-    document: { createElement: tag => makeNode(tag) },
-    $: id => (id === "liveBars" ? host : null),
-    navigator: { clipboard: { writeText: async () => {} } },
-    setTimeout,
-    openShareModal() {},
-    stopOneShare(id, remote) { stopClicks.push({ id, remote }); },
-    myShares: [],
-    liveBarEls: new Map(),
-  });
-  vm.runInContext(`${elSrc}\n${liveBarTagSrc}\n${liveBarStatSrc}\n${renderLiveBarsSrc}`, ctx);
-
-  // Start sharing camera and simulate 150 consecutive 2-second stats ticks (5 minutes).
-  const camShare = {
-    id: "room-cam",
-    mode: "browser",
-    kind: "camera",
-    label: "USB Camera",
-    link: "https://instscreen.com.br/#s=room-cam&t=abc",
-    viewers: 1,
-    codec: "H264",
-    encoderImpl: "OpenH264",
-    hwStatus: "sw",
-    fps: 30,
-    kbps: 1800,
-    ctrl: { stream: streamA },
-  };
-  ctx.myShares.push(camShare);
-  ctx.renderLiveBars();
-
-  assert.equal(videoCreated, 1, "must create exactly one <video> for the share");
-  assert.equal(host.children.length, 1);
-  const firstBar = host.children[0];
-  const firstVideo = firstBar.children.find(c => c.tag === "video");
-  const firstStopBtn = firstBar.children.find(c => c.tag === "button" && c.textContent === "Parar");
-  assert.ok(firstVideo && firstStopBtn);
-  assert.equal(firstVideo.srcObject, streamA);
-
-  for (let tick = 0; tick < 150; tick++) {
-    camShare.fps = 25 + (tick % 10);
-    camShare.kbps = 1200 + tick * 5;
-    camShare.hwStatus = tick % 2 === 0 ? "hw" : "sw";
-    ctx.renderLiveBars();
-  }
-
-  assert.equal(videoCreated, 1, "stats updates must NEVER create additional <video> elements");
-  assert.equal(host.children.length, 1);
-  assert.equal(host.children[0], firstBar, "livebar DOM node must stay stable across stats ticks");
-  assert.equal(host.children[0].children.find(c => c.tag === "button" && c.textContent === "Parar"), firstStopBtn);
-
-  // Clicking the retained Stop button routes to stopOneShare with the share id.
-  firstStopBtn.onclick();
-  assert.deepEqual(stopClicks, [{ id: "room-cam", remote: true }]);
-
-  // Add a second concurrent share and remove the first: first <video> must be paused & detached.
-  ctx.myShares.push({
-    id: "room-scr",
-    mode: "browser",
-    kind: "screen",
-    label: "Monitor 1",
-    link: "https://instscreen.com.br/#s=room-scr&t=xyz",
-    viewers: 0,
-    codec: "H264",
-    hwStatus: "unknown",
-    fps: 0,
-    kbps: 0,
-    ctrl: { stream: streamB },
-  });
-  ctx.renderLiveBars();
-  assert.equal(videoCreated, 2);
-  assert.equal(host.children.length, 2);
-
-  ctx.myShares.shift();
-  ctx.renderLiveBars();
-  assert.equal(firstVideo.paused, true, "removed <video> must be paused");
-  assert.equal(firstVideo.srcObject, null, "removed <video> must clear srcObject to release camera consumer");
-  assert.equal(host.children.length, 1);
-  assert.equal(ctx.liveBarEls.size, 1);
-
-  // Verify connecting screen has a cancel button and leaveVc updates UI optimistically.
-  assert.ok(SERVIDOR_HTML.includes('id="cancelConnBtn"'), "#connecting must expose a cancel/stop button");
-  assert.ok(SERVIDOR_HTML.includes("curPc.onconnectionstatechange ="), "server pc must monitor ICE failures");
+test("servidor.html is a sunset page and old share hashes still redirect to the viewer", () => {
+  assert.match(SERVIDOR_HTML, /<meta name="robots" content="noindex, nofollow">/);
+  assert.match(SERVIDOR_HTML, /A aba Servidor saiu/);
+  assert.match(SERVIDOR_HTML, /location\.replace\("index\.html"/);
+  assert.equal(SERVIDOR_HTML.includes("function safeHttp"), false);
+  assert.equal(SERVIDOR_HTML.includes("renderLiveBars"), false);
+  assert.match(INDEX_HTML, /DTLS-SRTP/);
+  assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
+  assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
+  assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
+  assert.match(INDEX_HTML, /Toca pra ativar o som/);
+  assert.match(INDEX_HTML, /Não deu pra conectar direto/);
 });
 
 // =============================================================================
@@ -933,6 +737,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
-  assert.match(INDEX_HTML, /O vídeo não passa por servidor/);
+  assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
+  assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
 });
 

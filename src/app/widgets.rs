@@ -1,5 +1,7 @@
 //! Reusable UI components, formatting utilities, OS file dialogs, and signal/status helpers.
 
+#![allow(dead_code)]
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke,
     pos2, vec2,
@@ -207,6 +209,55 @@ pub(super) fn danger(ui: &mut egui::Ui, text: &str, h: f32) -> egui::Response {
             .min_size(vec2(0.0, h))
             .corner_radius(4),
     )
+}
+
+/// iOS-style switch used on Foco rows.
+pub(super) fn switch(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+    let fill = if on { acc() } else { s3() };
+    ui.painter().rect_filled(rect, 10, fill);
+    let x = if on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    ui.painter().circle_filled(
+        egui::pos2(x, rect.center().y),
+        7.0,
+        if on { ink() } else { tx() },
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Small status chip (Cifrado, Privado).
+pub(super) fn chip(ui: &mut egui::Ui, text: &str, fg: Color32, fill: Color32) {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(24)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).color(fg).strong());
+        });
+}
+
+/// Keyboard combo hint: Ctrl + Shift + L.
+pub(super) fn keys_hint(ui: &mut egui::Ui, keys: &[&str]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (i, k) in keys.iter().enumerate() {
+            if i > 0 {
+                ui.label(muted("+", 10.0).color(dim()));
+            }
+            egui::Frame::new()
+                .fill(s3())
+                .stroke(Stroke::new(1.0, line()))
+                .corner_radius(4)
+                .inner_margin(Margin::symmetric(5, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(*k).size(10.5).monospace().color(tx()));
+                });
+        }
+    });
 }
 
 /// A toggle that reads as pressed when on (light fill).

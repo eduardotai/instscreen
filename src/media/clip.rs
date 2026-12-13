@@ -1,5 +1,7 @@
 //! Portable clip-player state and resampling helpers.
 
+#![allow(dead_code)]
+
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 #[cfg(any(windows, target_os = "linux", test))]

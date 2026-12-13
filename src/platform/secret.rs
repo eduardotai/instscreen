@@ -1,5 +1,7 @@
 //! Local secret protection for values stored on disk (the server room token).
 
+#![allow(dead_code)]
+
 /// Encrypts `data` for the current user. Windows: DPAPI (key bound to the Windows account).
 ///
 /// Linux: envelope encryption. A random master key lives in the Secret Service (the desktop
@@ -179,7 +181,13 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use super::super::{protect_with, unprotect_with};
+        use super::super::{protect, protect_with, unprotect, unprotect_with};
+
+        #[test]
+        fn protect_entry_points_exist() {
+            let _p: fn(&[u8]) -> Option<Vec<u8>> = protect;
+            let _u: fn(&[u8]) -> Option<Vec<u8>> = unprotect;
+        }
 
         const KEY: Option<[u8; 32]> = Some([7; 32]);
 

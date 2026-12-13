@@ -1,9 +1,6 @@
-//! Image previews for chat attachments, decoded by Windows (WIC: PNG, JPEG, GIF, BMP, WebP):
-//! no image crate to ship. Runs on the download thread, never on the UI or capture path.
-//!
-//! To isolate Windows WIC codecs from untrusted attachments, `decode` spawns a short-lived
-//! `instscreen.exe thumb <path>` child process with a strict timeout and output cap, returning
-//! raw RGBA pixels over stdout.
+//! Image previews leftover from Servidor chat attachments, decoded by Windows WIC.
+
+#![allow(dead_code)]
 
 pub(crate) use crate::media::thumb::*;
 

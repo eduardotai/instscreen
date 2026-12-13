@@ -1,9 +1,6 @@
-//! Image previews for chat attachments on Linux, decoded by the pure-Rust `image` crate (PNG,
-//! JPEG, WebP, GIF, BMP). Runs on the download thread, never on the UI or capture path.
-//!
-//! Decoders parse untrusted bytes, so `decode` spawns a short-lived `instscreen thumb <path>`
-//! child with a strict timeout and output cap and reads raw RGBA back over stdout, exactly like
-//! the Windows twin. The wire format lives in `crate::media::thumb`.
+//! Image previews leftover from Servidor chat attachments on Linux.
+
+#![allow(dead_code)]
 
 pub(crate) use crate::media::thumb::*;
 
