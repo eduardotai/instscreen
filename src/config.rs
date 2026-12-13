@@ -35,54 +35,21 @@ pub struct AppConfig {
     /// Optional custom STUN servers (`host:port`); empty uses `stun::SERVERS`.
     pub stun_servers: Vec<String>,
     pub http_port: u16,
-    /// Native viewer: name shown to the host, voice volume (0..1), and stream watch volume (0..1).
+    /// Native viewer: name shown to the host.
     pub viewer_name: String,
-    pub volume: f32,
+    /// Native viewer: stream watch volume (0..1).
     pub stream_volume: f32,
-    /// Last voice room code joined.
-    pub voice_code: String,
-    /// This person's secret: their public id on servers derives from it. Only the host of a
-    /// server receives it (encrypted); everyone else sees the derived id.
-    pub auth: String,
-    /// Server notification sounds (messages, join/leave, mute).
-    pub sounds: bool,
-    /// Voice devices (WASAPI endpoint ids); empty = Windows default.
-    pub mic_device: String,
+    /// Playback device (WASAPI / PipeWire endpoint id); empty = system default.
     pub out_device: String,
-    /// Link previews for our own messages (the site sees our IP, never our friends').
-    pub link_previews: bool,
-    /// Auto-download and decode image previews in chat (off = click to load).
-    pub auto_load_images: bool,
     /// Our own bitrate for the chosen resolution (kbps); 0 = the preset's.
     pub custom_kbps: u32,
     /// Private stream: we accept each viewer (else anyone with the link gets in).
     pub private_stream: bool,
-    /// Profile shown on servers; the picture is a local image, sent to each server we join.
-    pub bio: String,
-    pub avatar: String,
-    /// "on" | "idle" | "dnd" | "inv".
-    pub status: String,
-    /// Call volume per person by id (0..2), and who is muted for us only.
-    pub gains: std::collections::HashMap<String, f32>,
-    pub muted_for_me: Vec<String>,
-    /// DMs from people who aren't friends wait as requests (else they arrive like any DM).
-    pub dm_requests: bool,
-    /// People whose DM request we accepted.
-    pub dm_ok: Vec<String>,
     /// Capture mouse cursor on screen shares.
     pub cursor: bool,
     /// Zero-cost Instant Replay buffer in seconds (0 = disabled).
     pub replay_secs: u32,
-    /// Voice noise gate RMS threshold (0.0 = always open; ~0.008 = clean default).
-    pub vad_threshold: f32,
-    /// Push-to-Talk mode + Win32 virtual key code (default 'V' = 0x56).
-    pub ptt_mode: bool,
-    pub ptt_vk: u32,
-    /// Microphone input gain (0.0..=3.0).
-    pub mic_gain: f32,
-    /// Bookmarked Squad Rooms: (display name, invite code).
-    pub saved_servers: Vec<(String, String)>,
-    /// Linux: follow the live Omarchy theme (off = the classic "Sala de Controle" palette).
+    /// Linux: follow the live Omarchy theme (off = the Foco palette).
     /// Kept on Windows too so a config file moves between systems unchanged; unused there.
     pub follow_omarchy_theme: bool,
     /// Linux: portal ScreenCast restore tokens of saved monitor picks, by connector name
@@ -109,36 +76,24 @@ impl Default for AppConfig {
             stun_servers: vec![],
             http_port: 8787,
             viewer_name: String::new(),
-            volume: 1.0,
             stream_volume: 1.0,
-            voice_code: String::new(),
-            auth: crate::session::random_id(32),
-            sounds: true,
-            mic_device: String::new(),
             out_device: String::new(),
-            link_previews: true,
-            auto_load_images: true,
             custom_kbps: 0,
             private_stream: false,
-            bio: String::new(),
-            avatar: String::new(),
-            status: "on".into(),
-            gains: Default::default(),
-            muted_for_me: vec![],
-            dm_requests: false,
-            dm_ok: vec![],
             cursor: true,
             replay_secs: 30,
-            vad_threshold: 0.008,
-            ptt_mode: false,
-            ptt_vk: 0x56, // 'V'
-            mic_gain: 1.0,
-            saved_servers: vec![],
             follow_omarchy_theme: cfg!(target_os = "linux"),
             screencast_tokens: Default::default(),
             screencast_window_token: None,
         }
     }
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn path() -> Option<PathBuf> {
@@ -161,8 +116,7 @@ impl AppConfig {
                 None => {
                     // Unreadable JSON: keep it aside so a subsequent save never silently
                     // replaces the user's `auth` (identity on servers) without a backup.
-                    let aside =
-                        p.with_extension(format!("ilegivel-{}.json", crate::community::now_secs()));
+                    let aside = p.with_extension(format!("ilegivel-{}.json", unix_secs()));
                     let _ = std::fs::rename(&p, aside);
                     Self::default()
                 }
@@ -206,11 +160,6 @@ impl AppConfig {
         let mut c: AppConfig = serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()?;
         c.preset = c.preset.min(crate::pipeline::Preset::ALL.len() - 1);
         c.max_viewers = c.max_viewers.clamp(1, 10);
-        c.volume = if c.volume.is_finite() {
-            c.volume.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
         c.stream_volume = if c.stream_volume.is_finite() {
             c.stream_volume.clamp(0.0, 1.0)
         } else {
@@ -228,30 +177,6 @@ impl AppConfig {
         };
         c.custom_kbps = c.custom_kbps.min(50_000);
         c.replay_secs = c.replay_secs.min(120);
-        c.vad_threshold = if c.vad_threshold.is_finite() {
-            c.vad_threshold.clamp(0.0, 0.25)
-        } else {
-            0.008
-        };
-        c.mic_gain = if c.mic_gain.is_finite() {
-            c.mic_gain.clamp(0.0, 3.0)
-        } else {
-            1.0
-        };
-        if c.ptt_vk == 0 {
-            c.ptt_vk = 0x56;
-        }
-        c.saved_servers.truncate(16);
-        c.gains.values_mut().for_each(|g| {
-            *g = if g.is_finite() {
-                g.clamp(0.0, 2.0)
-            } else {
-                1.0
-            };
-        });
-        if !matches!(c.status.as_str(), "on" | "idle" | "dnd" | "inv") {
-            c.status = "on".into();
-        }
         c.brokers.retain(|b| !b.trim().is_empty());
         if c.brokers.is_empty() {
             c.brokers = crate::relay::DEFAULT_BROKERS
@@ -331,11 +256,11 @@ mod tests {
         let partial: AppConfig = serde_json::from_str(r#"{"preset":1}"#).unwrap();
         assert_eq!(partial.preset, 1);
         assert_eq!(partial.max_viewers, 5);
-        // Saved by old Notepad (UTF-8 BOM): still read, identity kept.
+        // Saved by old Notepad (UTF-8 BOM): still read.
         let bom = format!("\u{feff}{s}");
-        assert_eq!(AppConfig::parse(&bom).unwrap().auth, c.auth);
+        assert_eq!(AppConfig::parse(&bom).unwrap().preset, c.preset);
         assert_eq!(
-            AppConfig::parse(r#"{"preset":99,"volume":7}"#)
+            AppConfig::parse(r#"{"preset":99,"stream_volume":7}"#)
                 .unwrap()
                 .preset,
             3
@@ -345,14 +270,23 @@ mod tests {
             "load() moves it aside"
         );
         let clamped = AppConfig::parse(
-            r#"{"upload_mbps":999999,"http_port":80,"status":"bogus","brokers":[],"stream_volume":5.0}"#,
+            r#"{"upload_mbps":999999,"http_port":80,"brokers":[],"stream_volume":5.0}"#,
         )
         .unwrap();
         assert_eq!(clamped.upload_mbps, 10_000.0);
         assert_eq!(clamped.http_port, 8787);
-        assert_eq!(clamped.status, "on");
         assert!(!clamped.brokers.is_empty());
         assert_eq!(clamped.stream_volume, 1.0);
+        // Servidor-only fields in an old config.json are ignored and dropped on save.
+        let old = AppConfig::parse(
+            r#"{"preset":2,"auth":"deadbeef","voice_code":"abc","saved_servers":[["x","y"]],"bio":"oi"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.preset, 2);
+        let dumped = serde_json::to_string(&old).unwrap();
+        assert!(!dumped.contains("auth"));
+        assert!(!dumped.contains("voice_code"));
+        assert!(!dumped.contains("saved_servers"));
     }
 
     #[test]

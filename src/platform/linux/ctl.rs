@@ -221,7 +221,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        crate::voice::PTT_HELD.store(false, Ordering::Relaxed);
+        // Voice PTT was removed with Servidor; keep the socket teardown.
         // Wake the accept loop (it checks `stop` first) so the thread exits, then unlink.
         let _ = UnixStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
@@ -255,8 +255,7 @@ fn serve_one(
         }
         Ok(cmd) => {
             match cmd {
-                CtlCommand::PttDown => crate::voice::PTT_HELD.store(true, Ordering::Relaxed),
-                CtlCommand::PttUp => crate::voice::PTT_HELD.store(false, Ordering::Relaxed),
+                CtlCommand::PttDown | CtlCommand::PttUp => {}
                 _ => {}
             }
             if tx.send(cmd).is_ok() {

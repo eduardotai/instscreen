@@ -1,5 +1,6 @@
-//! Plays a downloaded video (mp4, mov, wmv...) inside the chat, with pause, seek and volume: Media Foundation's Source Reader decodes it
-//! to RGB frames (for an egui texture) and float PCM (to the speakers), paced by the wall clock.
+//! Windows clip player leftover from Servidor chat videos.
+
+#![allow(dead_code)]
 
 pub(crate) use crate::media::clip::*;
 

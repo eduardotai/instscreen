@@ -47,7 +47,7 @@ fn download_https(url: &str, max: usize) -> Result<Vec<u8>> {
     let mut url = url.to_string();
     for _ in 0..6 {
         let (https, host, port, path) =
-            crate::preview::split_url(&url).context("URL de atualização inválida")?;
+            crate::http::split_url(&url).context("URL de atualização inválida")?;
         if !https || !allowed_github_host(&host) {
             bail!("host de atualização não autorizado: {host}");
         }
@@ -55,7 +55,7 @@ fn download_https(url: &str, max: usize) -> Result<Vec<u8>> {
             .to_socket_addrs()
             .context("sem conexão com o GitHub")?
             .collect();
-        if addrs.is_empty() || addrs.iter().any(|a| !crate::preview::is_public_ip(a.ip())) {
+        if addrs.is_empty() || addrs.iter().any(|a| !crate::http::is_public_ip(a.ip())) {
             bail!("endereço inválido para atualização");
         }
         let mut tcp = None;
@@ -101,10 +101,9 @@ fn download_https(url: &str, max: usize) -> Result<Vec<u8>> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         if (300..400).contains(&status) {
-            url = crate::preview::join(
+            url = crate::http::join(
                 &url,
-                crate::preview::header(&head, "location")
-                    .context("redirecionamento sem destino")?,
+                crate::http::header(&head, "location").context("redirecionamento sem destino")?,
             )
             .context("redirecionamento inválido")?;
             continue;
@@ -112,7 +111,7 @@ fn download_https(url: &str, max: usize) -> Result<Vec<u8>> {
         if status != 200 {
             bail!("GitHub respondeu {status}");
         }
-        let (_, body) = crate::discord::parse_http(&raw)?;
+        let (_, body) = crate::http::parse_http(&raw)?;
         if body.len() > max {
             bail!("arquivo de atualização grande demais");
         }
@@ -168,7 +167,7 @@ fn download(r: &Release) -> Result<Vec<u8>> {
     if exe.len() != r.size {
         bail!("download incompleto ({} de {} bytes)", exe.len(), r.size);
     }
-    if crate::community::hex(&Sha256::digest(&exe)) != r.sha256 {
+    if crate::http::hex(&Sha256::digest(&exe)) != r.sha256 {
         bail!("o arquivo baixado não confere com o publicado (SHA-256)");
     }
     Ok(exe)

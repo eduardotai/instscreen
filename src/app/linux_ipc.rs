@@ -2,13 +2,12 @@
 //! non-blocking portal file chooser. Everything arrives on channels polled once per frame; the
 //! worker threads call `request_repaint` so a hidden/idle window still wakes up.
 
-use super::{App, Cmd, PickPurpose};
+use super::{App, Cmd};
 use crate::capture::{self, Source};
 use crate::config::AudioChoice;
 use crate::ctl::{self, CtlCommand, SharedStatus, StatusSnapshot};
 use crate::portal::{Portal, PortalEvent, PortalStream, ScreencastError};
 use eframe::egui;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,9 +53,8 @@ pub(super) struct LinuxIpc {
     _ctl: Option<ctl::Server>,
     status: SharedStatus,
     status_at: Instant,
-    portal: Portal,
+    _portal: Portal,
     portal_rx: Receiver<PortalEvent>,
-    pick: Option<(PickPurpose, Receiver<Option<PathBuf>>)>,
     /// Triggers the compositor assigned to our portal shortcuts, `(id, description)`.
     pub(super) triggers: Vec<(String, String)>,
     /// Why the portal shortcuts are unavailable, when they are.
@@ -76,9 +74,8 @@ impl LinuxIpc {
             _ctl: early.server,
             status: early.status,
             status_at: Instant::now() - Duration::from_secs(1),
-            portal,
+            _portal: portal,
             portal_rx,
-            pick: None,
             triggers: vec![],
             unavailable: None,
         }
@@ -90,13 +87,15 @@ fn cmd_for(c: CtlCommand) -> Option<Cmd> {
         CtlCommand::ToggleLive => Cmd::Toggle,
         CtlCommand::GameShare => Cmd::SmartShare,
         CtlCommand::Replay => Cmd::SaveReplay,
-        CtlCommand::ToggleMute => Cmd::ToggleMute,
-        CtlCommand::ToggleDeafen => Cmd::ToggleDeaf,
         CtlCommand::Show => Cmd::Show,
         CtlCommand::Quit => Cmd::Quit,
         CtlCommand::Watch(link) => Cmd::Watch(link),
-        // PTT is applied by the sender thread; status is answered from the snapshot.
-        CtlCommand::PttDown | CtlCommand::PttUp | CtlCommand::Status => return None,
+        // Voice-room commands (mute / deafen / PTT) were removed with Servidor.
+        CtlCommand::ToggleMute
+        | CtlCommand::ToggleDeafen
+        | CtlCommand::PttDown
+        | CtlCommand::PttUp
+        | CtlCommand::Status => return None,
     })
 }
 
@@ -120,7 +119,6 @@ impl App {
     /// Drains ctl/portal channels, finishes file picks and refreshes the `status` snapshot.
     pub(super) fn poll_linux(&mut self, ctx: &egui::Context) {
         let mut cmds: Vec<Cmd> = vec![];
-        let mut picked: Option<(PickPurpose, Option<PathBuf>)> = None;
         if let Some(l) = &mut self.linux {
             while let Ok(c) = l.ctl_rx.try_recv() {
                 cmds.extend(cmd_for(c));
@@ -140,45 +138,27 @@ impl App {
                             }
                         }
                         self.hotkey_status = st;
-                        self.hotkey_ok = st[0];
                         l.unavailable = None;
                         l.triggers = list;
                     }
                     PortalEvent::ShortcutsUnavailable(why) => {
                         self.hotkey_status = [false; 5];
-                        self.hotkey_ok = false;
                         l.unavailable = Some(why);
                     }
                 }
-            }
-            if let Some((purpose, rx)) = &l.pick {
-                match rx.try_recv() {
-                    Ok(p) => picked = Some((*purpose, p)),
-                    Err(TryRecvError::Disconnected) => picked = Some((*purpose, None)),
-                    Err(TryRecvError::Empty) => {}
-                }
-            }
-            if picked.is_some() {
-                l.pick = None;
             }
             if l.status_at.elapsed() >= Duration::from_millis(500) {
                 l.status_at = Instant::now();
                 let snap = StatusSnapshot {
                     live: !self.sessions.is_empty(),
                     viewers: self.sessions.iter().map(|s| s.hub.peers().len()).sum(),
-                    muted: self
-                        .voice
-                        .as_ref()
-                        .is_some_and(|v| v.muted.load(std::sync::atomic::Ordering::Relaxed)),
-                    deafened: self.deaf,
+                    muted: false,
+                    deafened: false,
                 };
                 if let Ok(mut g) = l.status.lock() {
                     *g = snap;
                 }
             }
-        }
-        if let Some(p) = picked {
-            self.picked_file = Some(p);
         }
         for c in cmds {
             self.handle_cmd(ctx, c);
@@ -186,24 +166,10 @@ impl App {
         self.poll_pending_share(ctx);
     }
 
-    /// Opens the portal file chooser (one at a time); the answer lands in `picked_file`.
-    pub(super) fn request_pick(&mut self, purpose: PickPurpose) {
-        let title = purpose.title();
-        if let Some(l) = &mut self.linux
-            && l.pick.is_none()
-        {
-            l.pick = Some((purpose, l.portal.pick_file(title)));
-        }
-    }
-
     /// Opens `link` from `instscreen ctl watch <link>` (or a second launch with a link).
     pub(super) fn open_link_from_ctl(&mut self, ctx: &egui::Context, link: String) {
         if super::is_server_link(&link) {
-            self.tab = super::Tab::Voice;
-            self.cfg.voice_code = link.clone();
-            if !self.cfg.viewer_name.trim().is_empty() {
-                self.join_voice(ctx, &link, None);
-            }
+            self.refuse_server_link();
         } else {
             self.tab = super::Tab::Watch;
             self.watch_link = link;

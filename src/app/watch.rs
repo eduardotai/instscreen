@@ -12,7 +12,6 @@ use super::theme::*;
 use super::widgets::*;
 use super::{App, Stream, Tab};
 use crate::viewer::{Phase, Watch};
-use crate::voice;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum WatchLayout {
@@ -188,6 +187,10 @@ impl App {
 
     pub(super) fn start_watch(&mut self, ctx: &egui::Context) -> bool {
         let link = self.watch_link.trim().to_string();
+        if super::is_server_link(&link) {
+            self.refuse_server_link();
+            return false;
+        }
         if let Some(i) = self.watches.iter().position(|s| s.link == link) {
             if matches!(self.watches[i].watch.phase(), Phase::Ended { .. }) {
                 self.reconnect_stream(ctx, i);
@@ -310,7 +313,6 @@ impl App {
         if self.watches.is_empty() {
             self.adding = false;
             self.add_error = None;
-            self.stage = false;
             if self.fullscreen {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -339,7 +341,6 @@ impl App {
         self.watch_layout = WatchLayout::Grid;
         self.adding = false;
         self.add_error = None;
-        self.stage = false;
         if self.fullscreen {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -349,52 +350,14 @@ impl App {
         }
     }
 
-    /// Name of who shares `link` in the server, if we know.
-    pub(super) fn stream_name(&self, link: &str) -> Option<String> {
-        let v = self.voice.as_ref()?;
-        let st = v.state();
-        for m in &st.members {
-            if let Some(pos) = m.streams.iter().position(|s| s.0 == link) {
-                return Some(if m.streams.len() > 1 {
-                    format!("{} · Tela {}", m.name, pos + 1)
-                } else {
-                    m.name.clone()
-                });
-            }
-        }
-        None
-    }
-
     /// Always-available display label for watched stream `idx`.
     pub(super) fn stream_label(&self, link: &str, idx: usize) -> String {
-        if let Some(n) = self.stream_name(link) {
-            return n;
-        }
         for (k, s) in self.sessions.iter().enumerate() {
             if s.internet_link.as_deref() == Some(link) || s.lan_links.iter().any(|l| l == link) {
                 return format!("Sua tela {}", k + 1);
             }
         }
         format!("Tela {}", idx + 1)
-    }
-
-    /// All currently live streams from non-blocked members in the server: `(label, link, viewers)`.
-    pub(super) fn server_live_streams(&self, st: &voice::State) -> Vec<(String, String, u32)> {
-        let mut out = Vec::new();
-        for m in &st.members {
-            if st.rel.bl.contains(&m.uid) {
-                continue;
-            }
-            for (k, (link, viewers)) in m.streams.iter().enumerate() {
-                let label = if m.streams.len() > 1 {
-                    format!("{} · Tela {}", m.name, k + 1)
-                } else {
-                    m.name.clone()
-                };
-                out.push((label, link.clone(), *viewers));
-            }
-        }
-        out
     }
 
     pub(super) fn watch_page(&mut self, ui: &mut egui::Ui) {
@@ -405,6 +368,24 @@ impl App {
         if let Some(Phase::Live) = phase {
             return; // the player takes the whole area (see ui())
         }
+        ui.horizontal(|ui| {
+            if ghost(ui, "← Compartilhar", 28.0).clicked() {
+                self.tab = Tab::Share;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(icon(I_GEAR, 14.0, mut_()))
+                            .fill(s2())
+                            .min_size(vec2(28.0, 28.0))
+                            .corner_radius(8),
+                    )
+                    .clicked()
+                {
+                    self.open_settings();
+                }
+            });
+        });
         // An empty "monitor" in the middle; the form (or the spinner) sits inside it.
         let area = ui.available_rect_before_wrap().shrink(24.0);
         let w = area.width().min(820.0);
@@ -433,7 +414,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(dt(msg, 19.0));
                         ui.label(muted(
-                            "A conexão é direta com o PC de quem transmite, criptografada.",
+                            "Abrindo conexão direta, cifrada. A sinalização passa por brokers públicos.",
                             13.0,
                         ));
                         ui.add_space(6.0);
@@ -505,7 +486,7 @@ impl App {
                 facts_row(
                     ui,
                     &[
-                        (I_LOCK, "Direto e criptografado", "nada passa por servidor"),
+                        (I_LOCK, "Vídeo direto e cifrado", "DTLS-SRTP entre os PCs"),
                         (
                             "\u{E80A}",
                             "Várias telas juntas",
@@ -518,6 +499,7 @@ impl App {
         );
     }
 
+    #[allow(dead_code)]
     pub(super) fn watch_stream(&mut self, ctx: &egui::Context, link: String) {
         // Already watching this screen: reconnect if ended, otherwise just bring the stage up.
         if let Some(i) = self.watches.iter().position(|s| s.link == link) {
@@ -525,15 +507,10 @@ impl App {
                 self.reconnect_stream(ctx, i);
             }
             self.set_focus(i);
-            self.stage = true;
-            self.stage_mine = None;
             return;
         }
         self.watch_link = link;
-        if self.start_watch(ctx) {
-            self.stage = true; // shown inside the server, alongside any other open screens
-            self.stage_mine = None;
-        }
+        let _ = self.start_watch(ctx);
     }
 
     /// Full-bleed video (single screen) or simultaneous multi-screen view (Grid / Focus),
@@ -816,10 +793,8 @@ impl App {
             }
             if !narrow {
                 if count == 1 {
-                    if let Some(n) = self.stream_name(&self.watches[0].link) {
-                        b.add_space(6.0);
-                        b.label(dt(format!("Tela de {n}"), 14.0));
-                    }
+                    b.add_space(6.0);
+                    b.label(dt(self.stream_label(&self.watches[0].link, 0), 14.0));
                 } else {
                     b.add_space(6.0);
                     let info = match self.watch_layout {
@@ -1618,16 +1593,6 @@ impl App {
         let mut open = true;
         let mut close_clicked = false;
         let mut submit_link = false;
-        let mut pick_server_link: Option<String> = None;
-        let server_streams: Vec<(String, String, u32)> = self
-            .voice
-            .as_ref()
-            .map(|v| {
-                let st = v.state();
-                self.server_live_streams(&st)
-            })
-            .unwrap_or_default();
-
         dialog(ctx, "Adicionar tela", &mut open, 500.0).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(muted(
@@ -1677,25 +1642,6 @@ impl App {
                     submit_link = true;
                 }
             });
-            if !server_streams.is_empty() {
-                ui.separator();
-                ui.label(sb("TELAS AO VIVO NO SERVIDOR", 11.5).color(mut_()));
-                for (label, link, viewers) in &server_streams {
-                    let already = self.watches.iter().any(|w| w.link == *link);
-                    ui.horizontal(|ui| {
-                        ui.label(icon(I_BROADCAST, 14.0, live()));
-                        ui.label(sb(label, 13.0));
-                        ui.label(muted(format!("· {viewers} assistindo"), 12.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if already {
-                                ui.label(rich("\u{E73E}  Aberta", 12.5, ok()));
-                            } else if ghost(ui, "\u{E710}  Assistir", 28.0).clicked() {
-                                pick_server_link = Some(link.clone());
-                            }
-                        });
-                    });
-                }
-            }
             ui.add_space(4.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ghost(ui, "Fechar", 32.0).clicked() {
@@ -1708,10 +1654,7 @@ impl App {
             self.adding = false;
             self.add_error = None;
         }
-        if let Some(link) = pick_server_link {
-            self.watch_link = link;
-            self.start_watch(ctx);
-        } else if submit_link {
+        if submit_link {
             self.start_watch(ctx);
         }
     }

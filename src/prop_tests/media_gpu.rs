@@ -13,18 +13,15 @@ use crate::clip::{Resampler, downmix_frame, schedule_due, seek_target_100ns};
 #[cfg(windows)]
 use crate::clipboard_img::dib_to_bmp;
 use crate::clipboard_img::{encode_color_image_png, paste_image_name};
-use crate::community::Channel;
 use crate::encoder;
 use crate::gpu::{fit_size, letterbox_rect};
 use crate::playback::{PER_MS, STREAM, Src, VOICE, cap_virtual_catchup, mix, mix_active, trim};
 use crate::replay::ReplayBuffer;
-use crate::sounds::{Sound, Watcher, pcm_48k_stereo, wav};
 use crate::stats::{MAX_ENCODE_SAMPLES, Stats, percentile};
 #[cfg(windows)]
 use crate::thumb::exif_orientation_to_transform;
 use crate::thumb::{MAX_OUT_BYTES, MAX_SIDE, encode_helper_output, parse_helper_output};
 use crate::video::{fit, nv12_upload_layout};
-use crate::voice::{Line, ServerInfo, State};
 use crate::webcam::pick_best_mode;
 
 proptest! {
@@ -627,81 +624,6 @@ proptest! {
     }
 
     // -------------------------------------------------------------------------
-    // Commit 73fa3d2: sounds::Watcher suppresses initial history/friend-requests & embed-only chimes
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_sounds_watcher_no_initial_spam_and_no_embed_only_double_chime(
-        initial_reqs in prop::collection::vec("[a-z0-9]{4,8}", 0..5),
-        new_req in "[a-z0-9]{4,8}",
-        msg_text in prop_oneof![Just(String::new()), "[a-z ]{1,30}"],
-        from_self in any::<bool>(),
-    ) {
-        let mut st = State {
-            uid: "me".into(),
-            server: Some(ServerInfo {
-                name: "Srv".into(),
-                channels: vec![Channel { id: 1, name: "geral".into(), voice: false }],
-                latest: 1,
-                dl: 0,
-            }),
-            ..Default::default()
-        };
-        st.rel.inc = initial_reqs.clone();
-        Arc::make_mut(&mut st.msgs).push(Line {
-            seq: 1,
-            ch: 1,
-            cid: 1,
-            to: String::new(),
-            uid: "other".into(),
-            name: "Outro".into(),
-            text: "old history".into(),
-            ts: 1,
-            file: None,
-            embed: None,
-            edited: false,
-            reacts: vec![],
-            rev: 0,
-        });
-
-        let mut watcher = Watcher::default();
-        // First tick: existing history + existing incoming friend requests must NEVER chime or notify!
-        let evs0 = watcher.events(&st);
-        prop_assert!(evs0.is_empty());
-
-        // Second tick: add a new message (possibly embed-only empty text, possibly from self) and optionally a new friend request.
-        Arc::make_mut(&mut st.msgs).push(Line {
-            seq: 2,
-            ch: 1,
-            cid: 2,
-            to: String::new(),
-            uid: if from_self { "me".into() } else { "other".into() },
-            name: "Outro".into(),
-            text: msg_text.clone(),
-            ts: 2,
-            file: None,
-            embed: Some(crate::preview::Embed {
-                u: "https://example.com".into(),
-                s: "Ex".into(),
-                ti: "Title".into(),
-                d: String::new(),
-                img: None,
-                vid: None,
-            }),
-            edited: false,
-            reacts: vec![],
-            rev: 0,
-        });
-        let is_new_req = !initial_reqs.contains(&new_req);
-        if is_new_req {
-            st.rel.inc.push(new_req);
-        }
-        let evs1 = watcher.events(&st);
-        let expect_msg_note = !from_self && !msg_text.is_empty();
-        let expected_events = usize::from(expect_msg_note) + usize::from(is_new_req);
-        prop_assert_eq!(evs1.len(), expected_events);
-    }
-
-    // -------------------------------------------------------------------------
     // Commit 73fa3d2: stats::percentile NaN/Inf/OOB p safety & Stats::on_encoded sample cap
     // -------------------------------------------------------------------------
     #[test]
@@ -731,29 +653,6 @@ proptest! {
             prop_assert!(r_lo <= r_mid && r_mid <= r_hi);
             prop_assert!(r_mid >= min && r_mid <= max);
         }
-    }
-}
-
-#[test]
-fn prop_sounds_pcm_and_wav_invariants_all_variants() {
-    let all = [
-        Sound::Message,
-        Sound::Join,
-        Sound::Leave,
-        Sound::Mute,
-        Sound::Unmute,
-        Sound::Deafen,
-        Sound::Undeafen,
-    ];
-    for s in all {
-        let pcm = pcm_48k_stereo(s);
-        assert!(!pcm.is_empty() && pcm.len().is_multiple_of(2));
-        assert!(
-            pcm.iter()
-                .all(|&x| x.is_finite() && (-1.0..=1.0).contains(&x))
-        );
-        let w = wav(s);
-        assert!(w.len() > 44 && &w[0..4] == b"RIFF" && &w[8..12] == b"WAVE");
     }
 }
 

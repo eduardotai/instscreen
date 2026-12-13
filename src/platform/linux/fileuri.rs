@@ -70,6 +70,7 @@ pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// Parses a `text/uri-list` body (RFC 2483): comments and blank lines skipped, only `file://`.
+#[allow(dead_code)]
 pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(str::trim)

@@ -1,25 +1,17 @@
 //! Property tests for preview/SSRF, self-updater, config parsing/migration, CLI validation,
 //! and desktop UI state machines (stop-share, mute/deafen, paste tracker, auto-fetch, links, redact).
 
-use eframe::egui;
 use proptest::prelude::*;
 use serde_json::json;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::app::{
-    PasteTracker,
-    chat::should_auto_fetch_image,
-    deaf_toggle_step, is_server_link, mute_toggle_step, split_upload_shares, stop_share_transition,
+    is_server_link, split_upload_shares, stop_share_transition,
     widgets::{dialog_bounds, local_time, redact, split_links},
 };
 use crate::config::AppConfig;
-use crate::files::{FileRef, Progress};
+use crate::http::{is_public_ip, join, split_url};
 use crate::pipeline::Preset;
-use crate::preview::{
-    Embed, entities, find_tag_end, first_link, is_public_ip, join, parse_meta, split_url,
-};
 use crate::relay::DEFAULT_VIEWER_URL;
 use crate::update::{MAX_EXE, allowed_github_host, newer, parse_version};
 use crate::validate_preset;
@@ -107,81 +99,7 @@ proptest! {
         prop_assert_eq!(joined, format!("https://{host}/img.png"));
     }
 
-    // -------------------------------------------------------------------------
-    // Commit 73fa3d2: preview::entities single-pass, find_tag_end quoted '>', parse_meta fuzz,
-    // and Embed::sanitized idempotence + video-only retention
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_preview_html_entities_tag_end_and_parse_meta_never_panic(
-        raw in "\\PC{0,200}",
-        codepoint in 0x20u32..=0x7Eu32,
-        quoted_val in "[a-zA-Z0-9 >:=/-]{0,40}",
-    ) {
-        // Single-pass: &amp;lt; must decode to "&lt;", NEVER "<"!
-        prop_assert_eq!(entities("&amp;lt;"), "&lt;");
-        prop_assert_eq!(entities("&amp;amp;"), "&amp;");
 
-        // Numeric and hex character references decode cleanly.
-        let ch = char::from_u32(codepoint).unwrap();
-        prop_assert_eq!(entities(&format!("&#{codepoint};")), ch.to_string());
-        prop_assert_eq!(entities(&format!("&#x{codepoint:x};")), ch.to_string());
-
-        // Fuzz never panics on multi-byte UTF-8 or malformed tags/entities.
-        let _ = entities(&raw);
-        let end = find_tag_end(&raw);
-        prop_assert!(end <= raw.len());
-        let _ = parse_meta(&raw);
-        let _ = first_link(&raw);
-
-        // Quoted '>' inside attribute value is NOT treated as tag close!
-        let tag = format!("<meta property=\"og:title\" content=\"{quoted_val}\">tail");
-        let close = find_tag_end(&tag);
-        prop_assert_eq!(close, tag.len() - 5);
-    }
-
-    #[test]
-    fn prop_preview_embed_sanitized_enforces_bounds_idempotent_and_keeps_video_only(
-        scheme in prop_oneof![Just("https://"), Just("http://"), Just("javascript:"), Just("file:///")],
-        site in "\\PC{0,80}",
-        title in "\\PC{0,160}",
-        desc in "\\PC{0,240}",
-        has_vid in any::<bool>(),
-    ) {
-        let e = Embed {
-            u: format!("{scheme}example.com/path"),
-            s: site,
-            ti: title,
-            d: desc,
-            img: None,
-            vid: has_vid.then(|| FileRef {
-                id: "0123456789abcdef".into(),
-                name: "clip.mp4".into(),
-                size: 1024,
-            }),
-        };
-        let sanitized = e.clone().sanitized();
-        if scheme != "https://" && scheme != "http://" {
-            prop_assert!(sanitized.is_none());
-        } else if let Some(out) = sanitized {
-            prop_assert!(out.u.starts_with("http://") || out.u.starts_with("https://"));
-            prop_assert!(out.u.len() <= 400);
-            prop_assert!(out.s.chars().count() <= 40);
-            prop_assert!(out.ti.chars().count() <= 100);
-            prop_assert!(out.d.chars().count() <= 160);
-            prop_assert!(!out.s.chars().any(|c| c.is_control()));
-            prop_assert!(!out.ti.chars().any(|c| c.is_control()));
-            prop_assert!(!out.d.chars().any(|c| c.is_control()));
-            // Idempotent!
-            prop_assert_eq!(out.clone().sanitized(), Some(out));
-        } else if has_vid {
-            // Video-only embed with valid http(s) URL must NEVER be dropped (73fa3d2)!
-            prop_assert!(false, "video-only embed was dropped");
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Commits aef69b4, 73fa3d2: update host allowlist, version ordering & mandatory SHA-256
-    // -------------------------------------------------------------------------
     #[test]
     fn prop_update_host_allowlist_version_and_mandatory_sha256(
         a in 0u32..50,
@@ -254,63 +172,46 @@ proptest! {
         boms in 0usize..=4,
         preset in any::<usize>(),
         max_viewers in 0usize..100,
-        volume in -10.0f64..10.0,
         stream_volume in -10.0f64..10.0,
         upload_mbps in -100.0f64..50_000.0,
         http_port in any::<u16>(),
         custom_kbps in any::<u32>(),
         replay_secs in 0u32..500,
-        vad_threshold in -1.0f64..5.0,
-        mic_gain in -1.0f64..10.0,
-        ptt_vk in any::<u32>(),
-        status in prop_oneof![Just("on"), Just("idle"), Just("dnd"), Just("inv"), Just("BOGUS"), Just("")],
         auth in "[a-zA-Z0-9]{16,32}",
         raw_fuzz in "\\PC{0,120}",
     ) {
-        // Fuzz never panics.
         let _ = AppConfig::parse(&raw_fuzz);
 
         let j = json!({
             "preset": preset,
             "max_viewers": max_viewers,
-            "volume": volume,
             "stream_volume": stream_volume,
             "upload_mbps": upload_mbps,
             "http_port": http_port,
             "custom_kbps": custom_kbps,
             "replay_secs": replay_secs,
-            "vad_threshold": vad_threshold,
-            "mic_gain": mic_gain,
-            "ptt_vk": ptt_vk,
-            "status": status,
             "auth": auth,
+            "voice_code": "gone",
             "brokers": ["", "   "],
-            "gains": { "u1": -5.0, "u2": 99.0 },
         })
         .to_string();
 
         let with_bom = format!("{}{j}", "\u{feff}".repeat(boms));
         let c = AppConfig::parse(&with_bom).expect("valid json with BOM");
         let c_plain = AppConfig::parse(&j).expect("valid json");
-        prop_assert_eq!(&c.auth, &auth);
-        prop_assert_eq!(&c.auth, &c_plain.auth);
+        prop_assert_eq!(c.preset, c_plain.preset);
         prop_assert!(c.preset < Preset::ALL.len());
         prop_assert!((1..=10).contains(&c.max_viewers));
-        prop_assert!(c.volume.is_finite() && (0.0..=1.0).contains(&c.volume));
         prop_assert!(c.stream_volume.is_finite() && (0.0..=1.0).contains(&c.stream_volume));
         prop_assert!(c.upload_mbps.is_finite() && (0.0..=10_000.0).contains(&c.upload_mbps));
         prop_assert!((1024..=65520).contains(&c.http_port));
         prop_assert!(c.custom_kbps <= 50_000);
         prop_assert!(c.replay_secs <= 120);
-        prop_assert!(c.vad_threshold.is_finite() && (0.0..=0.25).contains(&c.vad_threshold));
-        prop_assert!(c.mic_gain.is_finite() && (0.0..=3.0).contains(&c.mic_gain));
-        prop_assert_ne!(c.ptt_vk, 0);
-        prop_assert!(matches!(c.status.as_str(), "on" | "idle" | "dnd" | "inv"));
         prop_assert!(!c.brokers.is_empty());
         prop_assert!(c.brokers.iter().all(|b| !b.trim().is_empty()));
-        for &g in c.gains.values() {
-            prop_assert!(g.is_finite() && (0.0..=2.0).contains(&g));
-        }
+        let dumped = serde_json::to_string(&c).unwrap();
+        prop_assert!(!dumped.contains("\"auth\""));
+        prop_assert!(!dumped.contains("voice_code"));
     }
 
     #[test]
@@ -359,28 +260,24 @@ proptest! {
     // Commits 43cac57, 58717cd: stop_share_transition never panics, preserves focus & stage_mine IDs
     // -------------------------------------------------------------------------
     #[test]
-    fn prop_app_stop_share_transition_preserves_focus_and_stage_ids(
+    fn prop_app_stop_share_transition_preserves_focus(
         len in 0usize..=10,
         raw_cur in 0usize..=10,
-        stage_opt in prop::option::of(0usize..=10),
         i in 0usize..=12,
     ) {
         let cur = if len == 0 { 0 } else { raw_cur % len };
-        let stage_mine = if len == 0 { None } else { stage_opt.map(|m| m % len) };
-        let got = stop_share_transition(len, cur, stage_mine, i);
+        let got = stop_share_transition(len, cur, i);
 
         if i >= len {
             prop_assert_eq!(got, None);
         } else {
-            let (next_cur, next_stage, clear_hist) = got.expect("in bounds");
+            let (next_cur, clear_hist) = got.expect("in bounds");
             let mut ids: Vec<usize> = (0..len).collect();
             let focused_id = ids[cur];
-            let staged_id = stage_mine.map(|m| ids[m]);
             ids.remove(i);
 
             if ids.is_empty() {
                 prop_assert_eq!(next_cur, 0);
-                prop_assert_eq!(next_stage, None);
                 prop_assert!(clear_hist);
             } else {
                 prop_assert!(next_cur < ids.len());
@@ -390,51 +287,7 @@ proptest! {
                 } else {
                     prop_assert!(clear_hist);
                 }
-                match (stage_mine, staged_id) {
-                    (Some(m), _) if m == i => prop_assert_eq!(next_stage, None),
-                    (Some(_), Some(sid)) => {
-                        let nm = next_stage.expect("stage preserved");
-                        prop_assert_eq!(ids[nm], sid);
-                    }
-                    _ => prop_assert_eq!(next_stage, None),
-                }
             }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit 73fa3d2: Mute/deafen state machine invariants (deaf => muted, double-deaf roundtrip)
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_app_mute_deaf_state_machine_invariants(
-        init_muted in any::<bool>(),
-        actions in prop::collection::vec(any::<bool>(), 1..40),
-    ) {
-        let mut muted = init_muted;
-        let mut deaf = false;
-        let mut saved = false;
-
-        for is_deaf_toggle in actions {
-            if is_deaf_toggle {
-                let prev_muted = muted;
-                let was_deaf = deaf;
-                (muted, deaf, saved) = deaf_toggle_step(muted, deaf, saved);
-                // Immediate second deaf toggle restores exact prior muted state!
-                if !was_deaf {
-                    let (m2, d2, _) = deaf_toggle_step(muted, deaf, saved);
-                    prop_assert!(!d2);
-                    prop_assert_eq!(m2, prev_muted);
-                }
-            } else {
-                let was_deaf = deaf;
-                (muted, deaf) = mute_toggle_step(muted, deaf);
-                if was_deaf {
-                    // Unmuting while deaf MUST automatically undeafen!
-                    prop_assert!(!muted && !deaf);
-                }
-            }
-            // Fundamental invariant: never unmuted while deafened!
-            prop_assert!(!deaf || muted);
         }
     }
 
@@ -470,122 +323,7 @@ proptest! {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Commit c1425a3 + 8a2a672: PasteTracker dedup, no double-trigger, swallowed Ctrl+V key-up
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_app_paste_tracker_dedup_and_swallowed_ctrl_v(
-        gap_ms in 0u64..800,
-        with_ctrl in any::<bool>(),
-    ) {
-        let t0 = Instant::now();
-        let mut tracker = PasteTracker::default();
-        let img = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED));
 
-        // PasteImage followed within 350ms by another PasteImage deduplicates; >=350ms accepts both.
-        let (imgs1, fb1) = tracker.process_events(
-            t0,
-            egui::Modifiers::COMMAND,
-            &[egui::Event::PasteImage(img.clone())],
-        );
-        prop_assert_eq!(imgs1.len(), 1);
-        prop_assert!(!fb1);
-
-        let (imgs2, fb2) = tracker.process_events(
-            t0 + Duration::from_millis(gap_ms),
-            egui::Modifiers::COMMAND,
-            &[egui::Event::PasteImage(img)],
-        );
-        prop_assert_eq!(imgs2.len(), usize::from(gap_ms >= 350));
-        prop_assert!(!fb2);
-
-        // Fresh tracker: normal V key-down + key-up without Ctrl NEVER triggers fallback paste!
-        let mut t_norm = PasteTracker::default();
-        let (_, fb_down) = t_norm.process_events(
-            t0,
-            egui::Modifiers::NONE,
-            &[egui::Event::Key {
-                key: egui::Key::V,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        let (_, fb_up) = t_norm.process_events(
-            t0 + Duration::from_millis(50),
-            egui::Modifiers::NONE,
-            &[egui::Event::Key {
-                key: egui::Key::V,
-                physical_key: None,
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        prop_assert!(!fb_down && !fb_up);
-
-        // Fresh tracker: swallowed Ctrl+V (key-down eaten by egui-winit, only key-up arrives)
-        // triggers fallback_paste iff Ctrl was active within 600ms!
-        let mut t_swallow = PasteTracker::default();
-        if with_ctrl {
-            let _ = t_swallow.process_events(t0, egui::Modifiers::COMMAND, &[]);
-        }
-        let (_, fb_swallow) = t_swallow.process_events(
-            t0 + Duration::from_millis(gap_ms),
-            egui::Modifiers::NONE,
-            &[egui::Event::Key {
-                key: egui::Key::V,
-                physical_key: None,
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        prop_assert_eq!(fb_swallow, with_ctrl && gap_ms < 600);
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit 80655f4: should_auto_fetch_image allows completed uploads to decode preview
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_app_should_auto_fetch_image_completed_upload_is_fetchable(
-        auto_fetch in any::<bool>(),
-        is_upload in any::<bool>(),
-        done in 0.0f32..=1.2,
-        has_err in any::<bool>(),
-        is_img_ext in any::<bool>(),
-        size in 0u64..=(12 * 1024 * 1024),
-    ) {
-        let f = FileRef {
-            id: "0123456789abcdef".into(),
-            name: if is_img_ext { "previa.jpg".into() } else { "doc.pdf".into() },
-            size,
-        };
-        let prog = Progress {
-            name: f.name.clone(),
-            upload: is_upload,
-            done,
-            path: None,
-            thumb: None,
-            error: has_err.then(|| "err".into()),
-        };
-        let with_prog = should_auto_fetch_image(Some(&prog), &f, auto_fetch);
-        let expected = auto_fetch
-            && is_img_ext
-            && size <= 10 * 1024 * 1024
-            && is_upload
-            && done >= 1.0
-            && !has_err;
-        prop_assert_eq!(with_prog, expected);
-
-        let without_prog = should_auto_fetch_image(None, &f, auto_fetch);
-        prop_assert_eq!(without_prog, auto_fetch && is_img_ext && size <= 10 * 1024 * 1024);
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit f54ed3c: dialog_bounds clamps modal dimensions to viewport
-    // -------------------------------------------------------------------------
     #[test]
     fn prop_app_dialog_bounds_never_overflow_viewport(
         req_w in 100.0f32..2000.0,

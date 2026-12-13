@@ -1,5 +1,5 @@
-//! Local companion HTTP bridge (`127.0.0.1:17879`) so `web/servidor.html` and
-//! `web/transmitir.html` can hand off screen & camera broadcasting to the native zero-copy
+//! Local companion HTTP bridge (`127.0.0.1:17879`) so `web/transmitir.html` can
+//! hand off screen & camera broadcasting to the native zero-copy
 //! GPU pipeline (`WGC -> D3D11 NV12 -> Media Foundation HW H.264`) without using browser codecs.
 //!
 //! Security model:

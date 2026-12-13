@@ -1,19 +1,6 @@
-//! Linux clip player for chat videos: plays a downloaded MP4 inside the chat with pause, seek and
-//! volume. State, seeking maths, resampling and the NV12 -> RGBA converter are shared in
-//! `crate::media::clip`.
-//!
-//! No `gst-libav` is assumed, so nothing here relies on `decodebin`:
-//!
-//! * **Video**: GStreamer only demuxes (`filesrc ! qtdemux ! h264parse ! appsink`); the access
-//!   units are pulled from the clip thread and decoded by `crate::decoder::Decoder` (VA-API or
-//!   openh264), then converted to RGBA. Other video codecs report "formato de vídeo não
-//!   suportado".
-//! * **Audio**: AAC is decoded by the pure-Rust `symphonia`, resampled to 48 kHz stereo and
-//!   pushed to `crate::playback::Playback` like on Windows. A clip without a decodable audio
-//!   track plays silently.
-//!
-//! One thread owns everything and paces the whole clip against a wall-clock anchor with the
-//! clip's own timestamps (a local file never touches RTP, so the file PTS is the right clock).
+//! Linux clip player for MP4 files. Leftover from Servidor chat videos; Instant Replay still writes clips.
+
+#![allow(dead_code)]
 
 pub(crate) use crate::media::clip::*;
 

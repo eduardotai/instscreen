@@ -57,6 +57,7 @@ pub enum PortalEvent {
     ShortcutsUnavailable(String),
 }
 
+#[allow(dead_code)]
 enum Request {
     PickFile {
         title: String,
@@ -65,6 +66,7 @@ enum Request {
 }
 
 pub struct Portal {
+    #[allow(dead_code)]
     requests: async_channel::Sender<Request>,
 }
 
@@ -91,6 +93,7 @@ impl Portal {
     }
 
     /// Opens the portal file chooser; the receiver yields once with the chosen path (or `None`).
+    #[allow(dead_code)]
     pub fn pick_file(&self, title: &str) -> Receiver<Option<PathBuf>> {
         let (reply, rx) = channel();
         let sent = self.requests.try_send(Request::PickFile {
@@ -186,8 +189,8 @@ async fn shortcuts_session(send: &dyn Fn(PortalEvent)) -> Result<(), String> {
     let mut stream = Box::pin(futures_lite::stream::or(activated, deactivated));
     while let Some(edge) = stream.next().await {
         match edge {
-            Edge::Down(id) if id == "ptt" => crate::voice::PTT_HELD.store(true, Ordering::Relaxed),
-            Edge::Up(id) if id == "ptt" => crate::voice::PTT_HELD.store(false, Ordering::Relaxed),
+            Edge::Down(id) if id == "ptt" => {}
+            Edge::Up(id) if id == "ptt" => {}
             Edge::Down(id) => send(PortalEvent::ShortcutActivated(id)),
             // Only `ptt` cares about releases, and it is handled above.
             Edge::Up(_) => {}

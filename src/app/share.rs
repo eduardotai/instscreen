@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use super::App;
 use super::theme::*;
 use super::widgets::*;
-use super::{App, Sample};
 use crate::capture::Source;
 use crate::config::{AudioChoice, SourceChoice};
 use crate::pipeline::Preset;
@@ -357,6 +357,9 @@ impl App {
             .changed()
         {
             self.cfg.save();
+            if let Some(s) = self.sessions.get(self.cur) {
+                s.set_cursor(self.cfg.cursor);
+            }
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Replay (MP4)").size(13.0));
@@ -374,9 +377,21 @@ impl App {
             }
         })
         .response
-        .on_hover_text(
-            "Guarda os últimos segundos já codificados na RAM (0% de custo extra na GPU). Salve com Ctrl+Shift+R.",
-        );
+        .on_hover_text({
+            let buffered = self
+                .sessions
+                .get(self.cur)
+                .map(|s| s.replay.as_ref().map(|r| r.buffered_secs()).unwrap_or(0.0))
+                .unwrap_or(0.0);
+            if buffered > 0.0 {
+                format!(
+                    "Guarda os últimos segundos já codificados na RAM. Agora: {buffered:.0} s. Salve com Ctrl+Shift+R."
+                )
+            } else {
+                "Guarda os últimos segundos já codificados na RAM (0% de custo extra na GPU). Salve com Ctrl+Shift+R."
+                    .into()
+            }
+        });
     }
 
     /// Public (anyone with the link) or private (we accept each one), and who is knocking.
@@ -433,192 +448,474 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
-    pub(super) fn ready(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("share-actions")
-            .resizable(false)
-            .exact_size(76.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(s1())
-                    .stroke(Stroke::new(1.0, line()))
-                    .inner_margin(Margin::symmetric(20, 0)),
-            )
-            .show(ui, |ui| {
-                let more = !self.sessions.is_empty();
-                let pending = self.share_pending();
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                    ui.label(dt("00:00:00", 26.0).color(dim()));
-                    let room = (ui.available_width() - if more { 390.0 } else { 250.0 }).max(0.0);
-                    ui.allocate_ui(vec2(room, 40.0), |ui| {
-                        ui.add(
-                            egui::Label::new(muted(
-                                if pending {
-                                    "Escolha a tela no seletor do sistema…"
-                                } else if more {
-                                    "Mais uma tela, com o próprio link: as outras continuam no ar."
-                                } else {
-                                    "O vídeo vai direto do seu PC para cada amigo, criptografado."
-                                },
-                                13.0,
-                            ))
-                            .wrap(),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if pending {
-                            "\u{E93E}  Aguardando o seletor…"
-                        } else if more {
-                            "\u{E93E}  Transmitir esta também"
-                        } else {
-                            "\u{E93E}  Iniciar transmissão"
-                        };
-                        if primary(ui, label)
-                            .on_hover_text("Ctrl + Shift + L também inicia, copia o link e para")
-                            .clicked()
-                        {
-                            self.start();
-                        }
-                        if !more
-                            && ghost(ui, "\u{E7FC}  Jogo em foco", 44.0)
-                                .on_hover_text(
-                                    "Ctrl + Shift + G: detecta a janela/jogo em foco + áudio do processo e copia o link na hora",
-                                )
-                                .clicked()
-                        {
-                            let ctx = ui.ctx().clone();
-                            self.start_smart_game(&ctx);
-                        }
-                        if more && ghost(ui, "Voltar", 44.0).clicked() {
-                            self.adding_share = false;
-                        }
-                    });
-                });
-            });
-        egui::Panel::right("share-rack")
-            .resizable(false)
-            .exact_size(if ui.available_width() > 900.0 {
-                380.0
-            } else {
-                330.0
+    fn audio_summary(&self) -> String {
+        match &self.cfg.audio {
+            AudioChoice::Off => "Sem áudio".into(),
+            AudioChoice::App(a) => format!("Só {a}"),
+            AudioChoice::Apps(list) if list.len() == 1 => format!("Só {}", list[0]),
+            AudioChoice::Apps(list) => format!("{} apps", list.len()),
+            AudioChoice::System => "Sistema".into(),
+            AudioChoice::Auto if self.discord => "Sistema, sem Discord".into(),
+            AudioChoice::Auto => "Sistema".into(),
+        }
+    }
+
+    fn quality_summary(&self) -> String {
+        let name = Preset::ALL
+            .get(self.cfg.preset)
+            .map(|(n, _)| *n)
+            .unwrap_or("1080p · 60");
+        format!("{name} · auto")
+    }
+
+    fn access_summary(&self) -> &'static str {
+        if self.cfg.private_stream {
+            "Só quem eu aceitar"
+        } else {
+            "Qualquer um com o link"
+        }
+    }
+
+    fn begin_share_ui(&mut self, ctx: &egui::Context) {
+        self.start();
+        #[cfg(target_os = "linux")]
+        if self
+            .defer_post(super::linux_ipc::PostStart::CopyLink {
+                toast: Some("Link copiado. Manda pro teu amigo.".into()),
             })
-            .frame(
-                egui::Frame::new()
-                    .fill(s1())
-                    .stroke(Stroke::new(1.0, line())),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("rack")
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        section(ui, "Fonte", "", |ui| self.source_list(ui, "rack"));
-                        section(ui, "Áudio", "", |ui| self.audio_picker(ui));
-                        section(
-                            ui,
-                            "Qualidade",
-                            "cai sozinha se a rede de alguém não aguentar",
-                            |ui| self.quality(ui),
-                        );
-                        section(ui, "Captura e Replay", "sem peso extra no jogo", |ui| {
-                            self.capture_and_replay(ui)
-                        });
-                    });
-            });
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(24, 22))
-            .show(ui, |ui| {
-                let (title, sub) = self.source_caption();
-                let r = self.monitor_rect(ui);
-                screen(ui, r, Stroke::new(1.0, line()));
-                let tex = match self.cfg.source {
-                    SourceChoice::Monitor(i) => self.thumbs.get(i).and_then(|t| t.clone()),
-                    _ => None,
-                };
-                match tex {
-                    Some(t) => {
-                        let s = t.size_vec2();
-                        let fit = crate::video::fit(r.shrink(1.0), s.x as u32, s.y as u32);
-                        egui::Image::new(&t).corner_radius(5).paint_at(ui, fit);
-                    }
-                    None => {
-                        let glyph = match self.cfg.source {
-                            SourceChoice::Window(_) => I_WINDOW,
-                            SourceChoice::Webcam(_) => I_WEBCAM,
-                            _ => I_MONITOR,
-                        };
-                        ui.painter().text(
-                            r.center() - vec2(0.0, 12.0),
-                            Align2::CENTER_CENTER,
-                            gl(glyph),
-                            FontId::new(34.0, icons()),
-                            dim(),
-                        );
-                        ui.painter().text(
-                            r.center() + vec2(0.0, 22.0),
-                            Align2::CENTER_CENTER,
-                            "A imagem aparece quando a transmissão começar",
-                            FontId::proportional(13.0),
-                            dim(),
-                        );
+            .is_none()
+        {
+            return;
+        }
+        self.copy_live_link(ctx, Some("Link copiado. Manda pro teu amigo.".into()));
+    }
+
+    fn foco_topbar(&mut self, ui: &mut egui::Ui, live: bool) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if live {
+                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 3.5, super::theme::live());
+                ui.label(
+                    RichText::new("AO VIVO")
+                        .size(12.0)
+                        .strong()
+                        .color(live_tx()),
+                );
+                if let Some(s) = self.sessions.get(self.cur) {
+                    ui.label(dt(hms(s.started.elapsed()), 12.0));
+                }
+            } else {
+                chip(
+                    ui,
+                    &format!("{I_LOCK}  Cifrado"),
+                    ok(),
+                    Color32::from_rgba_unmultiplied(79, 214, 156, 28),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui
+                    .add(
+                        egui::Button::new(icon(I_GEAR, 14.0, mut_()))
+                            .fill(s2())
+                            .stroke(Stroke::new(1.0, line()))
+                            .min_size(vec2(28.0, 28.0))
+                            .corner_radius(8),
+                    )
+                    .on_hover_text("Configurações")
+                    .clicked()
+                {
+                    self.open_settings();
+                }
+                if !live
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{I_EYE}  Assistir um link"))
+                                    .size(11.5)
+                                    .color(mut_()),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                {
+                    self.tab = super::Tab::Watch;
+                }
+                if live {
+                    let r = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("{I_LOCK}  Cifrado"))
+                                    .size(11.0)
+                                    .color(ok())
+                                    .strong(),
+                            )
+                            .fill(Color32::from_rgba_unmultiplied(79, 214, 156, 28))
+                            .stroke(Stroke::NONE)
+                            .corner_radius(24)
+                            .min_size(vec2(0.0, 22.0)),
+                        )
+                        .on_hover_text("Quem vê o quê");
+                    if r.clicked() {
+                        self.overlay = super::Overlay::Privacy;
                     }
                 }
-                screen_tag(
-                    ui,
-                    r,
-                    "PRÉVIA",
-                    Color32::from_rgba_unmultiplied(10, 10, 12, 210),
-                );
-                ui.add_space(14.0);
-                self.caption(ui, &title, &sub, |app, ui| {
-                    if ghost(ui, "\u{E72C}  Atualizar fontes", 30.0)
-                        .on_hover_text("Procura de novo monitores, janelas e câmeras")
-                        .clicked()
-                    {
-                        let ctx = ui.ctx().clone();
-                        app.refresh_sources(&ctx);
-                    }
-                });
-            });
-    }
-
-    /// The biggest 16:9 rect that fits the area, leaving room for the caption under it.
-    fn monitor_rect(&self, ui: &mut egui::Ui) -> Rect {
-        let w = ui.available_width();
-        let h = (w * 9.0 / 16.0)
-            .min(ui.available_height() - 64.0)
-            .max(120.0);
-        let (r, _) = ui.allocate_exact_size(vec2(h * 16.0 / 9.0, h), Sense::hover());
-        r
-    }
-
-    /// Title + detail under the monitor, an action on the right.
-    fn caption(
-        &mut self,
-        ui: &mut egui::Ui,
-        title: &str,
-        sub: &str,
-        action: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
-        ui.horizontal(|ui| {
-            let room = (ui.available_width() - 190.0).max(60.0);
-            ui.allocate_ui(vec2(room, 44.0), |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(egui::Label::new(dt(title, 20.0)).truncate());
-                    ui.add(egui::Label::new(muted(sub, 13.0)).truncate());
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                action(self, ui)
             });
         });
     }
 
+    pub(super) fn source_sheet(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let mut start = false;
+        egui::Area::new(egui::Id::unique("foco-source"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                ui.painter()
+                    .rect_filled(screen, 0, Color32::from_black_alpha(140));
+                if ui
+                    .interact(screen, ui.scope_id().with("src-dim"), Sense::click())
+                    .clicked()
+                {
+                    close = true;
+                }
+                let sheet = egui::Rect::from_min_max(
+                    egui::pos2(screen.left() + 8.0, screen.top() + 56.0),
+                    egui::pos2(screen.right() - 8.0, screen.bottom() - 8.0),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(sheet)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(s1())
+                            .stroke(Stroke::new(1.0, line_hi()))
+                            .corner_radius(18)
+                            .inner_margin(Margin::symmetric(14, 12))
+                            .show(ui, |ui| {
+                                ui.set_min_height(sheet.height() - 8.0);
+                                ui.vertical_centered(|ui| {
+                                    let (r, _) =
+                                        ui.allocate_exact_size(vec2(36.0, 4.0), Sense::hover());
+                                    ui.painter().rect_filled(r, 4, s3());
+                                });
+                                ui.add_space(8.0);
+                                ui.label(dt("O que vai pra tela?", 15.0));
+                                ui.add_space(6.0);
+                                let mut tab = match &self.cfg.source {
+                                    SourceChoice::Window(_) => 1,
+                                    SourceChoice::Webcam(_) => 2,
+                                    _ => 0,
+                                };
+                                segmented(ui, &["Telas", "Janelas", "Câmera"], &mut tab);
+                                match tab {
+                                    1 if !matches!(self.cfg.source, SourceChoice::Window(_)) => {
+                                        self.cfg.source = SourceChoice::Window(
+                                            self.windows
+                                                .first()
+                                                .map(|w| w.label())
+                                                .unwrap_or_default(),
+                                        );
+                                    }
+                                    2 if !matches!(self.cfg.source, SourceChoice::Webcam(_)) => {
+                                        self.cfg.source = SourceChoice::Webcam(
+                                            self.webcams
+                                                .first()
+                                                .map(|w| w.label())
+                                                .unwrap_or_default(),
+                                        );
+                                    }
+                                    0 if !matches!(self.cfg.source, SourceChoice::Monitor(_)) => {
+                                        self.cfg.source = SourceChoice::Monitor(0);
+                                    }
+                                    _ => {}
+                                }
+                                ui.add_space(8.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("foco-src")
+                                    .max_height(sheet.height() - 220.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        self.source_list(ui, "sheet");
+                                    });
+                                ui.add_space(8.0);
+                                egui::Frame::new()
+                                    .fill(s2())
+                                    .stroke(Stroke::new(1.0, line()))
+                                    .corner_radius(10)
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        self.audio_picker(ui);
+                                        ui.separator();
+                                        if ui
+                                            .checkbox(&mut self.cfg.cursor, "Mostrar o cursor")
+                                            .changed()
+                                        {
+                                            self.cfg.save();
+                                        }
+                                    });
+                                ui.add_space(10.0);
+                                let (title, _) = self.source_caption();
+                                ui.horizontal(|ui| {
+                                    if ghost(ui, "Cancelar", 40.0).clicked() {
+                                        close = true;
+                                    }
+                                    let label = if self.share_pending() {
+                                        "Aguardando o seletor…".into()
+                                    } else {
+                                        format!("{I_BROADCAST}  Compartilhar {title}")
+                                    };
+                                    if primary(ui, &label).clicked() {
+                                        start = true;
+                                    }
+                                });
+                            });
+                    },
+                );
+            });
+        if close {
+            self.overlay = super::Overlay::None;
+            self.adding_share = false;
+        } else if start {
+            self.begin_share_ui(ctx);
+        }
+    }
+
+    pub(super) fn privacy_popover(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let mut new_link = false;
+        egui::Area::new(egui::Id::unique("foco-privacy"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                ui.painter()
+                    .rect_filled(screen, 0, Color32::from_black_alpha(110));
+                if ui
+                    .interact(screen, ui.scope_id().with("priv-dim"), Sense::click())
+                    .clicked()
+                {
+                    close = true;
+                }
+                let w = (screen.width() * 0.84).clamp(280.0, 380.0);
+                let panel = egui::Rect::from_min_size(
+                    egui::pos2(screen.right() - w - 12.0, screen.top() + 34.0),
+                    vec2(w, 320.0),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(panel)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(s1())
+                            .stroke(Stroke::new(1.0, line_hi()))
+                            .corner_radius(16)
+                            .inner_margin(Margin::symmetric(16, 16))
+                            .show(ui, |ui| {
+                                ui.set_width(w - 8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(icon(I_LOCK, 16.0, ok()));
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.label(dt("Quem vê o quê", 13.0));
+                                        let n = self
+                                            .sessions
+                                            .get(self.cur)
+                                            .map(|s| s.hub.peers().len())
+                                            .unwrap_or(0);
+                                        ui.label(muted(
+                                            format!("Esta transmissão · {n} amigos, direto"),
+                                            10.5,
+                                        ));
+                                    });
+                                });
+                                ui.add_space(10.0);
+                                for (title, body) in [
+                                    (
+                                        "A chave fica no link",
+                                        "Vai depois do #. O navegador nunca manda essa parte pra servidor nenhum.",
+                                    ),
+                                    (
+                                        "Sinalização cifrada",
+                                        "Brokers MQTT públicos veem dados cifrados, o IP e o horário de quem conecta.",
+                                    ),
+                                    (
+                                        "Vídeo direto (P2P)",
+                                        "Do teu PC pra cada amigo, com DTLS-SRTP. Sem relé nesta versão.",
+                                    ),
+                                ] {
+                                    ui.label(sb(title, 11.5));
+                                    ui.label(muted(body, 10.5));
+                                    ui.add_space(6.0);
+                                }
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(muted(
+                                            "Quem tem o link consegue assistir. Trata como senha.",
+                                            10.5,
+                                        ))
+                                        .wrap(),
+                                    );
+                                    if ghost(ui, "Novo link", 28.0)
+                                        .on_hover_text(
+                                            "Gera um link novo e derruba quem está com o antigo",
+                                        )
+                                        .clicked()
+                                    {
+                                        new_link = true;
+                                    }
+                                });
+                            });
+                    },
+                );
+            });
+        if close {
+            self.overlay = super::Overlay::None;
+        }
+        if new_link {
+            self.overlay = super::Overlay::None;
+            self.restart_current();
+        }
+    }
+
+    pub(super) fn ready(&mut self, ui: &mut egui::Ui) {
+        let pending = self.share_pending();
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.set_min_height(ui.available_height());
+                self.foco_topbar(ui, false);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.add_space((ui.available_height() * 0.12).min(48.0));
+                    let btn = ui.add(
+                        egui::Button::new("")
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(168.0, 168.0)),
+                    );
+                    let c = btn.rect.center();
+                    ui.painter().circle_filled(
+                        c,
+                        92.0,
+                        Color32::from_rgba_unmultiplied(245, 178, 61, 40),
+                    );
+                    ui.painter().circle_filled(c, 80.0, acc());
+                    ui.painter().text(
+                        c - vec2(0.0, 14.0),
+                        Align2::CENTER_CENTER,
+                        gl(I_MONITOR),
+                        FontId::new(32.0, icons()),
+                        ink(),
+                    );
+                    ui.painter().text(
+                        c + vec2(0.0, 18.0),
+                        Align2::CENTER_CENTER,
+                        "Compartilhar",
+                        FontId::new(15.0, display()),
+                        ink(),
+                    );
+                    if btn
+                        .on_hover_text("Ctrl + Shift + L inicia, copia o link e para")
+                        .clicked()
+                    {
+                        self.begin_share_ui(ui.ctx());
+                    }
+                    ui.add_space(12.0);
+                    let (title, sub) = self.source_caption();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(icon(I_MONITOR, 13.0, acc_hi()));
+                        ui.label(sb(&title, 12.0));
+                        ui.label(muted(&sub, 11.0));
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Trocar").size(10.5).color(acc_hi()),
+                                )
+                                .fill(Color32::from_rgba_unmultiplied(245, 178, 61, 28))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(24)
+                                .min_size(vec2(0.0, 22.0)),
+                            )
+                            .clicked()
+                        {
+                            let ctx = ui.ctx().clone();
+                            self.refresh_sources(&ctx);
+                            self.overlay = super::Overlay::Source;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        keys_hint(ui, &["Ctrl", "Shift", "L"]);
+                        ui.label(muted(
+                            if pending {
+                                "aguardando o seletor do sistema…"
+                            } else {
+                                "inicia e copia o link"
+                            },
+                            10.5,
+                        ));
+                    });
+                });
+                ui.add_space(16.0);
+                let audio = self.audio_summary();
+                let quality = self.quality_summary();
+                let access = self.access_summary().to_string();
+                for (glyph, label, value, settings) in [
+                    ("\u{E767}", "Som", audio.as_str(), false),
+                    (I_BOLT, "Qualidade", quality.as_str(), true),
+                    ("\u{E716}", "Quem entra", access.as_str(), true),
+                ] {
+                    let r = egui::Frame::new()
+                        .fill(s1())
+                        .stroke(Stroke::new(1.0, line()))
+                        .corner_radius(12)
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(icon(glyph, 15.0, mut_()));
+                                ui.label(muted(label, 12.0));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(icon("\u{E70D}", 12.0, dim()));
+                                        ui.label(sb(value, 12.0));
+                                    },
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if r.clicked() {
+                        if settings {
+                            self.open_settings();
+                            self.settings_tab = if label == "Quem entra" {
+                                super::SettingsTab::Privacy
+                            } else {
+                                super::SettingsTab::Stream
+                            };
+                        } else {
+                            let ctx = ui.ctx().clone();
+                            self.refresh_sources(&ctx);
+                            self.overlay = super::Overlay::Source;
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+    }
+
     pub(super) fn live(&mut self, ui: &mut egui::Ui) {
-        // Defer session mutations (stop / restart) to the end of the frame so we never
-        // index an emptied `self.sessions` mid-frame.
         if self.sessions.is_empty() {
             return;
         }
@@ -627,332 +924,50 @@ impl App {
         }
         let mut do_stop = false;
         let mut do_restart = false;
-
-        egui::Panel::top("live-screens")
-            .resizable(false)
-            .exact_size(44.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(s1())
-                    .stroke(Stroke::new(1.0, line()))
-                    .inner_margin(Margin::symmetric(16, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let mut pick = None;
-                    for (i, s) in self.sessions.iter().enumerate() {
-                        let n = s.hub.peers().iter().filter(|p| p.connected).count();
-                        let label = format!(
-                            "Tela {} · {}×{} · {n} assistindo",
-                            i + 1,
-                            s.out_size.0,
-                            s.out_size.1
-                        );
-                        if toggle(ui, i == self.cur, &label, 30.0).clicked() {
-                            pick = Some(i);
-                        }
-                    }
-                    if let Some(i) = pick {
-                        self.show_share(i);
-                    }
-                    if ghost(ui, "\u{E710}  Adicionar tela", 30.0)
-                        .on_hover_text(
-                            "Transmitir mais um monitor, janela ou câmera ao mesmo tempo",
-                        )
-                        .clicked()
-                    {
-                        let ctx = ui.ctx().clone();
-                        self.refresh_sources(&ctx);
-                        self.adding_share = true;
-                    }
-                });
-            });
+        let mut add_screen = false;
         let Some(s) = self.sessions.get(self.cur) else {
             return;
         };
-        // Keep each MutexGuard scoped to its own statement (never inside a tuple expression,
-        // where temporary guards stay alive until the semicolon and risk ABBA deadlocks).
         let link = s.internet_link.clone();
         let lan = s.lan_links.first().cloned();
         let peers = s.hub.peers();
         let snap = s.last.lock().unwrap().clone();
-        let relay = s.relay_status();
-        let upload_kbps = *s.hub.upload_kbps.lock().unwrap();
         let max = *s.hub.max_peers.lock().unwrap();
-        let started = s.started;
+        let relay = s.relay_status();
+        let connected = s.hub.connected_count();
         let size = s.out_size;
-        let enc = s.encoder_label();
-        egui::Panel::bottom("live-actions")
-            .resizable(false)
-            .exact_size(76.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(s1())
-                    .stroke(Stroke::new(1.0, line()))
-                    .inner_margin(Margin::symmetric(20, 0)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    ui.label(dt(hms(started.elapsed()), 26.0).color(live()));
-                    ui.add_space(4.0);
-                    let series =
-                        |f: fn(&Sample) -> f32| self.hist.iter().map(f).collect::<Vec<f32>>();
-                    let sent: u32 = peers.iter().map(|p| p.sent_kbps).sum();
-                    let up = if upload_kbps > 0 {
-                        format!(
-                            "{:.1} / {:.0} Mbps",
-                            sent as f32 / 1000.0,
-                            upload_kbps as f32 / 1000.0
-                        )
-                    } else {
-                        format!("{:.1} Mbps", sent as f32 / 1000.0)
-                    };
-                    let meters = [
-                        ("Upload usado", up, series(|s| s.sent_mbps), acc()),
-                        (
-                            "Stream",
-                            format!("{:.0} fps", snap.fps_encoded),
-                            series(|s| s.fps),
-                            ok(),
-                        ),
-                        (
-                            "Encode p99",
-                            format!("{:.1} ms", snap.encode_p99),
-                            series(|s| s.p99),
-                            Color32::from_rgb(0x7F, 0xB4, 0xFF),
-                        ),
-                        (
-                            "Bitrate",
-                            format!("{:.1} Mbps", snap.target_kbps as f32 / 1000.0),
-                            series(|s| s.target_mbps),
-                            Color32::from_rgb(0xC9, 0xA3, 0xFF),
-                        ),
-                    ];
-                    let n = ((ui.available_width() - 230.0) / 190.0).clamp(0.0, 4.0) as usize;
-                    for (label, value, s, c) in meters.into_iter().take(n) {
-                        meter(ui, label, value, &s, c);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = match self.sessions.len() {
-                            1 => "\u{E71A}  Parar transmissão",
-                            _ => "\u{E71A}  Parar esta tela",
-                        };
-                        if danger(ui, label, 44.0).clicked() {
-                            do_stop = true;
-                        }
-                        if let Some(secs) = self
-                            .sessions
-                            .get(self.cur)
-                            .and_then(|s| s.replay.as_ref().map(|r| r.buffered_secs()))
-                        {
-                            let clip_lbl = format!("\u{E786}  Clipe ({:.0}s)", secs);
-                            if ghost(ui, &clip_lbl, 44.0)
-                                .on_hover_text(
-                                    "Salvar os últimos segundos em MP4 (Ctrl+Shift+R · zero peso no jogo)",
-                                )
-                                .clicked()
-                            {
-                                let ctx = ui.ctx().clone();
-                                self.save_replay(&ctx);
-                            }
-                        }
-                    });
-                });
-            });
-        egui::Panel::right("live-rack")
-            .resizable(false)
-            .exact_size(if ui.available_width() > 900.0 {
-                380.0
-            } else {
-                330.0
-            })
-            .frame(egui::Frame::new().fill(s1()).stroke(Stroke::new(1.0, line())))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("live-rack")
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        section(ui, "Link para os amigos", "", |ui| {
-                            if let Some(link) = &link {
-                                let mut shown = link.as_str();
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut shown)
-                                        .desired_width(f32::INFINITY)
-                                        .font(egui::TextStyle::Monospace)
-                                        .margin(vec2(12.0, 11.0)),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    let label = if self.was_copied(link) {
-                                        "\u{E73E}  Copiado"
-                                    } else {
-                                        "\u{E8C8}  Copiar link"
-                                    };
-                                    let w = ui.available_width() - 110.0;
-                                    if ui
-                                        .add_sized(vec2(w, 40.0), |ui: &mut egui::Ui| {
-                                            primary(ui, label)
-                                        })
-                                        .clicked()
-                                    {
-                                        self.copy(ui, link);
-                                    }
-                                    if ghost(ui, "Novo link", 40.0)
-                                        .on_hover_text(
-                                            "Gera um link novo e derruba quem está com o antigo",
-                                        )
-                                        .clicked()
-                                    {
-                                        do_restart = true;
-                                    }
-                                });
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let (txt, c) = match relay {
-                                    Some((c, n)) if c > 0 => {
-                                        (format!("Sinalização pela internet: ok ({c}/{n})"), ok())
-                                    }
-                                    Some((_, n)) => {
-                                        (format!("Sinalização: conectando (0/{n})"), warn())
-                                    }
-                                    None => {
-                                        ("Sinalização pela internet desativada".to_string(), warn())
-                                    }
-                                };
-                                let (r, _) =
-                                    ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 3.5, c);
-                                ui.label(muted(txt, 12.5));
-                                if let Some(lan) = &lan {
-                                    let t = if self.was_copied(lan) {
-                                        "copiado!"
-                                    } else {
-                                        "copiar link da rede local"
-                                    };
-                                    if ui.link(RichText::new(t).size(12.5)).clicked() {
-                                        self.copy(ui, lan);
-                                    }
-                                }
-                            });
-                            ui.label(muted("Abre no navegador ou no app, aba Assistir.", 12.5));
-                        });
-                        section(ui, "Quem pode entrar", "", |ui| self.access(ui));
-                        section(
-                            ui,
-                            "Assistindo",
-                            &format!("{} de {}", peers.len(), max),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                if peers.is_empty() {
-                                    ui.label(muted(
-                                        "Ninguém ainda. Mande o link para os amigos.",
-                                        13.0,
-                                    ));
-                                }
-                                let limited = peers.iter().any(|p| {
-                                    p.bwe_kbps
-                                        .is_some_and(|b| b < snap.target_kbps.max(1) + 200)
-                                });
-                                let mut kick = None;
-                                for (k, p) in peers.iter().enumerate() {
-                                    if k > 0 {
-                                        let x = ui.max_rect().x_range();
-                                        let y = ui.cursor().top();
-                                        ui.painter().hline(x, y, Stroke::new(1.0, line()));
-                                    }
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 10.0;
-                                        avatar(ui, &p.name, 30.0);
-                                        let lvl = signal_level(p.connected, p.rtt_ms, p.loss_pct);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 0.0;
-                                            ui.add(egui::Label::new(sb(&p.name, 13.5)).truncate());
-                                            if lvl == 1 {
-                                                ui.label(
-                                                    RichText::new("rede instável")
-                                                        .size(12.0)
-                                                        .color(warn()),
-                                                );
-                                            } else {
-                                                ui.label(muted(
-                                                    if p.connected {
-                                                        p.route.clone()
-                                                    } else {
-                                                        "conectando…".into()
-                                                    },
-                                                    12.0,
-                                                ));
-                                            }
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 8.0;
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(icon(
-                                                            "\u{E711}", 12.0, mut_(),
-                                                        ))
-                                                        .frame(false)
-                                                        .min_size(vec2(28.0, 28.0)),
-                                                    )
-                                                    .on_hover_text(format!("Expulsar {}", p.name))
-                                                    .clicked()
-                                                {
-                                                    kick = Some(p.id);
-                                                }
-                                                ui.label(muted(
-                                                    format!("{:.1} Mbps", p.sent_kbps as f32 / 1000.0),
-                                                    12.5,
-                                                ));
-                                                signal_bars(ui, lvl).on_hover_text(format!(
-                                                    "RTT {} · perda {}",
-                                                    p.rtt_ms
-                                                        .map(|r| format!("{r} ms"))
-                                                        .unwrap_or("–".into()),
-                                                    p.loss_pct
-                                                        .map(|l| format!("{l:.1}%"))
-                                                        .unwrap_or("–".into())
-                                                ));
-                                            },
-                                        );
-                                    });
-                                    ui.add_space(8.0);
-                                }
-                                if limited {
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new(
-                                            "Bitrate ajustado para a pior rede. Continua 1 encode para todos.",
-                                        )
-                                        .size(12.0)
-                                        .color(warn()),
-                                    );
-                                }
-                                if let Some(id) = kick
-                                    && let Some(cur) = self.sessions.get(self.cur)
-                                {
-                                    cur.hub.kick(id);
-                                }
-                            },
-                        );
-                    });
-            });
+        let preview = s.preview.clone();
+        let on = s.preview_on();
+
         egui::Frame::new()
-            .inner_margin(Margin::symmetric(24, 22))
+            .inner_margin(Margin::symmetric(16, 12))
             .show(ui, |ui| {
-                let Some(s) = self.sessions.get(self.cur) else {
-                    return;
-                };
-                let on = s.preview_on();
-                let preview = s.preview.clone();
-                let r = self.monitor_rect(ui);
-                screen(ui, r, Stroke::new(3.0, live()));
+                ui.set_min_height(ui.available_height());
+                self.foco_topbar(ui, true);
+                if self.sessions.len() > 1 {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let mut pick = None;
+                        for (i, sess) in self.sessions.iter().enumerate() {
+                            let n = sess.hub.peers().iter().filter(|p| p.connected).count();
+                            let label = format!("Tela {} · {n}", i + 1);
+                            if toggle(ui, i == self.cur, &label, 26.0).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                        if let Some(i) = pick {
+                            self.show_share(i);
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                let r = Rect::from_min_size(
+                    ui.cursor().min,
+                    vec2(ui.available_width(), (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0)),
+                );
+                let _ = ui.allocate_rect(r, Sense::hover());
+                screen(ui, r, Stroke::new(1.0, line_hi()));
                 if on {
                     self.self_view.paint(
                         ui,
@@ -961,53 +976,196 @@ impl App {
                     );
                 } else {
                     ui.painter().text(
-                        r.center() - vec2(0.0, 12.0),
+                        r.center(),
                         Align2::CENTER_CENTER,
-                        gl("\u{E890}"),
-                        FontId::new(30.0, icons()),
-                        dim(),
-                    );
-                    ui.painter().text(
-                        r.center() + vec2(0.0, 22.0),
-                        Align2::CENTER_CENTER,
-                        "Prévia desligada: \"Mostrar prévia\" exibe o que os amigos veem",
+                        "Prévia desligada",
                         FontId::proportional(13.0),
                         dim(),
                     );
                 }
-                screen_tag(ui, r, "AO VIVO", live());
-                ui.add_space(14.0);
-                self.caption(
-                    ui,
-                    "Sua transmissão",
-                    &format!("{}×{} · {}", size.0, size.1, enc),
-                    |app, ui| {
-                        let cur_on = app.cfg.cursor;
-                        if toggle(ui, cur_on, "Cursor", 30.0)
-                            .on_hover_text("Mostrar ou ocultar o cursor do mouse ao vivo")
-                            .clicked()
-                        {
-                            app.cfg.cursor = !cur_on;
-                            app.cfg.save();
-                            if let Some(s) = app.sessions.get(app.cur) {
-                                s.set_cursor(app.cfg.cursor);
-                            }
-                        }
-                        let t = if on {
-                            "\u{ED1A}  Ocultar prévia"
-                        } else {
-                            "\u{E890}  Mostrar prévia"
-                        };
-                        if ghost(ui, t, 30.0).clicked()
-                            && let Some(s) = app.sessions.get(app.cur)
-                        {
-                            let c = ui.ctx().clone();
-                            s.set_preview_repaint(!on, Arc::new(move || c.request_repaint()));
-                        }
-                    },
+                screen_tag(ui, r, "PRÉVIA", Color32::from_rgba_unmultiplied(10, 10, 12, 210));
+                let p2p = match relay {
+                    Some((c, n)) if c > 0 => format!("Direto · P2P · sinal {c}/{n}"),
+                    Some((_, n)) => format!("Direto · P2P · sinalizando 0/{n}"),
+                    None => "Direto · P2P".into(),
+                };
+                ui.painter().text(
+                    r.left_bottom() + vec2(12.0, -18.0),
+                    Align2::LEFT_BOTTOM,
+                    p2p,
+                    FontId::proportional(11.0),
+                    ok(),
                 );
+                ui.add_space(10.0);
+                if let Some(link) = &link {
+                    let copied = self.was_copied(link);
+                    egui::Frame::new()
+                        .fill(s2())
+                        .stroke(Stroke::new(1.0, line()))
+                        .corner_radius(12)
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(redact(link)).monospace().size(11.5).color(mut_()),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let t = if copied { "Copiado" } else { "Copiar" };
+                                        if ghost(ui, t, 28.0).clicked() {
+                                            self.copy(ui, link);
+                                        }
+                                    },
+                                );
+                            });
+                            if let Some(lan) = &lan {
+                                ui.horizontal(|ui| {
+                                    ui.label(muted("Rede local", 11.0));
+                                    if ui.link(RichText::new("copiar").size(11.0)).clicked() {
+                                        self.copy(ui, lan);
+                                    }
+                                });
+                            }
+                        });
+                }
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(s1())
+                    .stroke(Stroke::new(1.0, line()))
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(sb("Entrega", 11.5));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(muted(
+                                    format!("Direto do teu PC · {connected} de {max}"),
+                                    11.0,
+                                ));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let (bar, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 6.0),
+                            Sense::hover(),
+                        );
+                        let n = max.max(1);
+                        let w = (bar.width() - (n.saturating_sub(1) as f32) * 4.0) / n as f32;
+                        for i in 0..n {
+                            let s = Rect::from_min_size(
+                                bar.min + vec2(i as f32 * (w + 4.0), 0.0),
+                                vec2(w, 6.0),
+                            );
+                            ui.painter().rect_filled(
+                                s,
+                                6,
+                                if i < connected { ok() } else { s3() },
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(muted(
+                            format!(
+                                "Até {max} amigos, direto do teu PC. Sem relé nesta versão. {:.0} fps · {:.1} Mbps",
+                                snap.fps_encoded as f32,
+                                snap.target_kbps as f32 / 1000.0
+                            ),
+                            10.0,
+                        ));
+                    });
+                ui.add_space(6.0);
+                self.access(ui);
+                ui.add_space(4.0);
+                if peers.is_empty() {
+                    ui.label(muted("Ninguém ainda. Manda o link para os amigos.", 12.5));
+                }
+                let mut kick = None;
+                for p in &peers {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        avatar(ui, &p.name, 22.0);
+                        ui.label(sb(&p.name, 11.5));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(icon("\u{E711}", 11.0, mut_()))
+                                        .frame(false)
+                                        .min_size(vec2(22.0, 22.0)),
+                                )
+                                .on_hover_text(format!("Expulsar {}", p.name))
+                                .clicked()
+                            {
+                                kick = Some(p.id);
+                            }
+                            let (dot, _) = ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                3.0,
+                                if p.connected { ok() } else { warn() },
+                            );
+                            ui.label(muted(
+                                format!(
+                                    "{} · {}",
+                                    p.rtt_ms.map(|r| format!("{r} ms")).unwrap_or("–".into()),
+                                    if p.connected { p.route.clone() } else { "conectando…".into() }
+                                ),
+                                10.0,
+                            ));
+                        });
+                    });
+                }
+                if let Some(id) = kick
+                    && let Some(cur) = self.sessions.get(self.cur)
+                {
+                    cur.hub.kick(id);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ghost(ui, "Adicionar tela", 32.0).clicked() {
+                        add_screen = true;
+                    }
+                    if ghost(ui, "Novo link", 32.0)
+                        .on_hover_text("Gera um link novo e derruba quem está com o antigo")
+                        .clicked()
+                    {
+                        do_restart = true;
+                    }
+                    let t = if on {
+                        "Ocultar prévia"
+                    } else {
+                        "Mostrar prévia"
+                    };
+                    if ghost(ui, t, 32.0).clicked()
+                        && let Some(s) = self.sessions.get(self.cur)
+                    {
+                        let c = ui.ctx().clone();
+                        s.set_preview_repaint(!on, Arc::new(move || c.request_repaint()));
+                    }
+                });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    if danger(ui, "Parar transmissão", 44.0)
+                        .on_hover_text("Ctrl + Shift + L")
+                        .clicked()
+                    {
+                        do_stop = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        keys_hint(ui, &["Ctrl", "Shift", "L"]);
+                    });
+                });
             });
 
+        if add_screen {
+            let ctx = ui.ctx().clone();
+            self.refresh_sources(&ctx);
+            self.overlay = super::Overlay::Source;
+            self.adding_share = true;
+        }
         if do_stop {
             self.stop();
             ui.ctx().request_repaint();
