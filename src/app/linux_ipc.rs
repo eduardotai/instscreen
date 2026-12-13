@@ -138,13 +138,11 @@ impl App {
                             }
                         }
                         self.hotkey_status = st;
-                        self.hotkey_ok = st[0];
                         l.unavailable = None;
                         l.triggers = list;
                     }
                     PortalEvent::ShortcutsUnavailable(why) => {
                         self.hotkey_status = [false; 5];
-                        self.hotkey_ok = false;
                         l.unavailable = Some(why);
                     }
                 }

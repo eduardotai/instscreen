@@ -24,8 +24,9 @@ pub fn data_dir() -> PathBuf {
     config_dir()
 }
 
-/// Re-downloadable data (downloaded attachments).
+/// Re-downloadable data (downloaded attachments). Leftover from Servidor downloads.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn cache_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(|a| PathBuf::from(a).join("instScreen"))

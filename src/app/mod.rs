@@ -137,7 +137,6 @@ pub struct App {
     toggle_item: MenuItem,
     #[cfg(windows)]
     _hotkeys: Option<GlobalHotKeyManager>,
-    pub(super) hotkey_ok: bool,
     /// Per-hotkey registration status: [L (live), G (game), unused, unused, R (replay)].
     pub(super) hotkey_status: [bool; 5],
     quitting: bool,
@@ -336,7 +335,6 @@ impl App {
         };
         #[cfg(not(windows))]
         let hotkey_status = [false; 5];
-        let hotkey_ok = hotkey_status[0];
 
         let server_link = watch_link.as_deref().is_some_and(is_server_link);
         let cfg = AppConfig::load();
@@ -376,7 +374,6 @@ impl App {
             toggle_item,
             #[cfg(windows)]
             _hotkeys: manager,
-            hotkey_ok,
             hotkey_status,
             quitting: false,
             measuring: None,
