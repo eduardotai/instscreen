@@ -7,6 +7,7 @@ pub mod capture;
 pub mod clip;
 pub mod clipboard_img;
 pub mod decoder;
+pub mod e2ee;
 pub mod encoder;
 #[cfg(target_os = "linux")]
 pub mod frames;

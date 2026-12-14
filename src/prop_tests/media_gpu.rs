@@ -656,6 +656,45 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn prop_sframe_annex_b_roundtrip_and_no_start_code_in_ciphertext(
+        payloads in prop::collection::vec(
+            prop::collection::vec(any::<u8>(), 1..48).prop_filter("no Annex-B start codes", |p| {
+                !p.windows(3).any(|w| w == [0, 0, 0] || w == [0, 0, 1])
+            }),
+            1..5,
+        ),
+        counter in 0u64..10_000,
+        token in "[a-zA-Z0-9]{4,16}",
+    ) {
+        let c = crate::media::e2ee::FrameCryptor::new(&token);
+        let mut au = Vec::new();
+        au.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e]);
+        for p in &payloads {
+            au.extend_from_slice(&[0, 0, 1, 0x65]);
+            au.extend_from_slice(p);
+        }
+        let prot = crate::media::e2ee::protect_annex_b(&c, &au, counter);
+        for (ty, nal) in encoder::nals(&prot) {
+            if ty == 5 {
+                prop_assert!(!nal[1..].windows(3).any(|w| w == [0, 0, 1]));
+            }
+        }
+        let back = crate::media::e2ee::unprotect_annex_b(&c, &prot).expect("decrypt");
+        // Padding zeros before a later start code are not payload; compare NAL bodies.
+        prop_assert_eq!(
+            crate::media::e2ee::annex_b_payloads(&back),
+            crate::media::e2ee::annex_b_payloads(&au)
+        );
+        prop_assert!(crate::media::e2ee::unprotect_annex_b(
+            &crate::media::e2ee::FrameCryptor::new("not-the-token"),
+            &prot
+        )
+        .is_none());
+    }
+}
+
 #[test]
 fn prop_stats_encode_ms_sample_cap_never_exceeded() {
     let s = Stats::default();
