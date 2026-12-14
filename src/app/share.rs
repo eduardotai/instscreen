@@ -745,7 +745,7 @@ impl App {
                                     ),
                                     (
                                         "Sinalização cifrada",
-                                        "Brokers MQTT públicos veem dados cifrados, o IP e o horário de quem conecta.",
+                                        "O servidor próprio vê dados cifrados, o IP e o horário. Brokers MQTT ficam de reserva.",
                                     ),
                                     (
                                         "Vídeo direto (P2P)",

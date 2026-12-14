@@ -22,7 +22,8 @@ use crate::playback::Playback;
 pub enum Link {
     /// `http://ip:port/#t=TOKEN` (served by the host on the LAN).
     Lan { addr: String, token: String },
-    /// `https://pages/#s=ROOM&t=TOKEN` (signaling through the MQTT brokers).
+    /// `https://pages/#s=ROOM&k=KEY` (legacy `#t=` is the same key). Signaling through the
+    /// Worker, with public MQTT brokers as fallback.
     Internet { room: String, token: String },
 }
 
@@ -39,8 +40,9 @@ pub fn parse_link(s: &str) -> Result<Link> {
             .find_map(|p| p.strip_prefix(&format!("{k}=")))
             .map(String::from)
     };
-    let token = kv("t")
+    let token = kv("k")
         .filter(|t| !t.is_empty())
+        .or_else(|| kv("t").filter(|t| !t.is_empty()))
         .context("Link incompleto: falta o código da sala.")?;
     if let Some(room) = kv("s") {
         if room.is_empty() || (!base.starts_with("https://") && !base.starts_with("http://")) {
@@ -96,6 +98,7 @@ impl Watch {
         link: &str,
         name: &str,
         brokers: Vec<String>,
+        signal_url: String,
         volume: f32,
         repaint: Repaint,
     ) -> Result<Self> {
@@ -119,7 +122,7 @@ impl Watch {
         let name = name.to_string();
         let thread = std::thread::Builder::new()
             .name("instscreen-watch".into())
-            .spawn(move || watch_loop(&ctx, &link, &name, &brokers))?;
+            .spawn(move || watch_loop(&ctx, &link, &name, &brokers, &signal_url))?;
         w.thread = Some(thread);
         Ok(w)
     }
@@ -228,13 +231,13 @@ pub(crate) fn step_watch_retry(
     RetryStep::Retry(*retries)
 }
 
-fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String]) {
+fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url: &str) {
     // Network blip: reconnect by ourselves a few times before showing the end screen (CP6).
     let mut retries = 0u64;
     let mut ever_live = false;
     loop {
         match step_watch_retry(
-            session(ctx, link, name, brokers),
+            session(ctx, link, name, brokers, signal_url),
             &mut ever_live,
             &mut retries,
         ) {
@@ -296,50 +299,20 @@ pub(crate) fn signal(
     link: &Link,
     body: serde_json::Value,
     brokers: &[String],
+    signal_url: &str,
 ) -> Result<serde_json::Value> {
     match link {
         Link::Lan { addr, .. } => http_post(addr, "/offer", &body.to_string()),
         Link::Internet { room, token } => {
-            // Same as the web viewer: ask through every broker at once with ONE shared (vid, ts)
-            // so the host deduplicates and never spawns duplicate peers; first reply wins.
-            let (vid, ts) = crate::relay::new_viewer_id();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = channel();
-            for b in brokers {
-                let (tx, b, room, token, body, vid, cancel) = (
-                    tx.clone(),
-                    b.clone(),
-                    room.clone(),
-                    token.clone(),
-                    body.clone(),
-                    vid.clone(),
-                    cancel.clone(),
-                );
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::relay::viewer_request_with_vid(
-                        &b,
-                        &room,
-                        &token,
-                        &vid,
-                        ts,
-                        body,
-                        Duration::from_secs(20),
-                        Some(&cancel),
-                    ));
-                });
-            }
-            drop(tx);
-            let mut last = anyhow!("nenhum servidor de sinalização configurado");
-            for r in rx {
-                match r {
-                    Ok(v) => {
-                        cancel.store(true, Relaxed);
-                        return Ok(v["res"].clone());
-                    }
-                    Err(e) => last = e,
-                }
-            }
-            Err(last)
+            let v = crate::relay::viewer_offer(
+                signal_url,
+                brokers,
+                room,
+                token,
+                body,
+                Duration::from_secs(20),
+            )?;
+            Ok(v.get("res").cloned().unwrap_or(v))
         }
     }
 }
@@ -384,6 +357,7 @@ fn session(
     link: &Link,
     name: &str,
     brokers: &[String],
+    signal_url: &str,
 ) -> std::result::Result<(), (End, bool)> {
     let sig = |e: anyhow::Error| (End::Signal(format!("{e:#}")), false);
     let _timer = crate::prio::HighResTimer::acquire();
@@ -411,7 +385,7 @@ fn session(
         Link::Lan { token, .. } | Link::Internet { token, .. } => token,
     };
     let body = serde_json::json!({ "sdp": offer, "name": name, "t": token });
-    let res = signal(link, body, brokers).map_err(sig)?;
+    let res = signal(link, body, brokers, signal_url).map_err(sig)?;
     if let Some(w) = res["wait"].as_str() {
         return Err((End::Wait(w.chars().take(80).collect()), false));
     }
@@ -791,6 +765,20 @@ mod tests {
             }
         );
         assert!(parse_link("https://example.com").is_err());
+        assert_eq!(
+            parse_link("https://instscreen.com.br/#s=room1&k=tok").unwrap(),
+            Link::Internet {
+                room: "room1".into(),
+                token: "tok".into()
+            }
+        );
+        assert_eq!(
+            parse_link("https://instscreen.com.br/#s=room1&k=novo&t=velho").unwrap(),
+            Link::Internet {
+                room: "room1".into(),
+                token: "novo".into()
+            }
+        );
         assert!(parse_link("https://x/#s=r&t=").is_err());
         assert!(parse_link("javascript:alert(1)#s=r&t=k").is_err());
         assert!(parse_link("https://x/#s=&t=k").is_err());

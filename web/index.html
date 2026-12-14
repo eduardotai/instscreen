@@ -5,7 +5,7 @@
 <script>
 (function () {
   var p = new URLSearchParams(location.hash.slice(1));
-  var landing = !(p.get("t") || p.get("s"));
+  var landing = !(p.get("t") || p.get("k") || p.get("s"));
   document.documentElement.dataset.mode = landing ? "landing" : "viewer";
   if (landing) {
     document.write('<link rel="preload" href="fonts/archivo-var.woff2" as="font" type="font/woff2" crossorigin>');
@@ -635,7 +635,7 @@ if (document.documentElement.dataset.mode === "landing") {
   <section class="screen" id="join">
     <form class="card" id="joinForm">
       <h1>Seu amigo está transmitindo.</h1>
-      <p>O vídeo vai direto do PC de quem transmite para você, cifrado (DTLS-SRTP). A conexão inicial passa por brokers de sinalização públicos, cifrada com a chave que está no link.</p>
+      <p>O vídeo vai direto do PC de quem transmite para você, cifrado (DTLS-SRTP). A conexão inicial passa pelo servidor de sinalização, cifrada com a chave que está no link. O servidor vê o IP e o horário de quem conecta.</p>
       <div class="chips" aria-hidden="true">
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Criptografado</span>
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Direto (P2P)</span>
@@ -718,7 +718,7 @@ if (document.documentElement.dataset.mode === "landing") {
 if (document.documentElement.dataset.mode === "viewer") {
 const $ = id => document.getElementById(id);
 const P = new URLSearchParams(location.hash.slice(1));
-const TOKEN = P.get("t"), ROOM = P.get("s"), CUSTOM_BROKER = P.get("b");
+const TOKEN = P.get("k") || P.get("t"), ROOM = P.get("s"), CUSTOM_BROKER = P.get("b"), SIGNAL_URL = P.get("signal");
 const ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false;
@@ -753,7 +753,7 @@ function cleanup() {
 
 if (!window.isSecureContext) $("broadcastBtn").hidden = true;
 if (!TOKEN) {
-  fail("Link incompleto", "Este link não tem o código da sala. Peça o link de novo para quem transmite (botão Copiar).", [], "hash sem t=");
+  fail("Link incompleto", "Este link não tem o código da sala. Peça o link de novo para quem transmite (botão Copiar).", [], "hash sem k= nem t=");
 } else {
   try { $("name").value = localStorage.getItem("instscreen.name") || ""; } catch {}
   // &n=Nome no link: entra direto (sem clique o navegador só deixa tocar mudo).
@@ -830,7 +830,7 @@ async function connect(name) {
     $("connMsg").textContent = waitMsg || "Falando com quem transmite…";
     const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, t: TOKEN };
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
-    const res = ROOM ? await window.relaySignal(ROOM, TOKEN, body, brokers) : await httpSignal(body);
+    const res = ROOM ? await window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL) : await httpSignal(body);
     // Private stream: wait for the streamer to let us in, asking again every 3 s.
     if (res.wait) { waitMsg = res.wait; cleanup(); $("connMsg").textContent = waitMsg; waitTimer = setTimeout(() => connect(name), 3000); return; }
     waitMsg = "";

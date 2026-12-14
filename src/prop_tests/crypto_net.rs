@@ -420,7 +420,11 @@ proptest! {
         ],
     ) {
         let room = Room { id: room_id.clone(), token: token.clone() };
-        let cfg = RelayConfig { viewer_url: base.clone(), brokers: vec![] };
+        let cfg = RelayConfig {
+            viewer_url: base.clone(),
+            brokers: vec![],
+            signal_url: String::new(),
+        };
         let link = cfg.link(&room);
         prop_assert_eq!(
             parse_link(&link).ok(),

@@ -209,7 +209,7 @@
       const token = window.relayRandomId(22);
       const base = opts.viewerBaseUrl || viewerBaseFromLocation();
       const customBrokers = opts.customBrokers || [];
-      let link = `${base}#s=${room}&t=${token}`;
+      let link = `${base}#s=${room}&k=${token}&t=${token}`;
       if (customBrokers.length === 1) link += `&b=${encodeURIComponent(customBrokers[0])}`;
 
       const peers = new Map(); // id -> { id, name, pc, videoSender, connected, discTimer }

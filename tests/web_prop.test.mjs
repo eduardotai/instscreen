@@ -73,7 +73,7 @@ function loadRelaySandbox(MockWebSocket) {
     clearInterval,
   });
   // Append an internal export hook so we test the REAL file-scoped functions without duplicating them.
-  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal };`;
+  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, SIGNAL_URL, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal, hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, isSignalUrl };`;
   vm.runInContext(instrumented, ctx, { filename: "web/relay.js" });
   return { window: win, ...win.__test };
 }
@@ -246,6 +246,33 @@ test("prop(73fa3d2, 19226c7): web/relay.js unseal guards <28B, binds AAD, and to
   }
 });
 
+test("web/relay.js v3 hex + Worker URL match the Rust protocol", () => {
+  const { hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, SIGNAL_URL, isSignalUrl } =
+    loadRelaySandbox(class {});
+  const rng = makeRng(404n);
+  for (let trial = 0; trial < 40; trial++) {
+    const raw = rng.bytes(rng.int(1, 80));
+    const hex = hexEncode(raw);
+    assert.equal(hex.length, raw.length * 2);
+    assert.deepEqual(hexDecode(hex), raw);
+    assert.equal(hexDecode("0"), null);
+    assert.equal(hexDecode("zz"), null);
+  }
+  assert.equal(aadHostV3("sala"), "instscreen/v3/sala/h");
+  assert.equal(aadViewerV3("sala", "ab"), "instscreen/v3/sala/v/ab");
+  assert.equal(SIGNAL_URL, "wss://sinal.instscreen.com.br");
+  assert.equal(signalWsUrl(SIGNAL_URL, "sala", "host"), "wss://sinal.instscreen.com.br/r/sala?role=host");
+  assert.equal(
+    signalWsUrl("wss://sinal.instscreen.com.br/", "sala", "viewer", "aa"),
+    "wss://sinal.instscreen.com.br/r/sala?role=viewer&vid=aa",
+  );
+  assert.equal(isSignalUrl("wss://sinal.instscreen.com.br"), true);
+  assert.equal(isSignalUrl("ws://127.0.0.1:8788"), true);
+  assert.equal(isSignalUrl("ws://localhost:8788"), true);
+  assert.equal(isSignalUrl("ws://evil.example"), false);
+  assert.equal(isSignalUrl("https://evil"), false);
+});
+
 // =============================================================================
 // 3. web/relay.js: mqttOpen array/string topics, late SUBACK after settle, error handling (4b1cff0, 73fa3d2)
 // =============================================================================
@@ -368,7 +395,7 @@ test("prop(4b1cff0, bbd8f08): web/relay.js relayHost handles v2 AAD, v1 fallback
     const host = await win.relayHost("room1", "tok1234567890", async () => ({ ok: true }), [
       "wss://b1.example/mqtt",
       "wss://b2.example/mqtt",
-    ]);
+    ], "");
     const elapsed = Date.now() - t0;
     assert.equal(host.connectedCount(), 0);
     assert.ok(host.errors().includes("b1.example") && host.errors().includes("b2.example"));
@@ -421,7 +448,7 @@ test("prop(4b1cff0, bbd8f08): web/relay.js relayHost handles v2 AAD, v1 fallback
     const host = await win.relayHost(room, token, async body => {
       offerCalls++;
       return { answer: { type: "answer", sdp: "v=0", echo: body.n } };
-    }, ["wss://mock.broker/mqtt"]);
+    }, ["wss://mock.broker/mqtt"], "");
     assert.equal(host.connectedCount(), 1);
 
     const now = Math.floor(Date.now() / 1000);
@@ -682,7 +709,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   const landingCssWrite = INDEX_HTML.indexOf('document.write(\'<link rel="stylesheet" href="landing.css">\')');
   assert.ok(landingCssWrite !== -1, "landing.css stays landing-only so LAN /#t= never requests it");
   assert.match(INDEX_HTML, /dataset.mode = landing \? "landing" : "viewer"/);
-  assert.match(INDEX_HTML, /p.get\("t"\) \|\| p.get\("s"\)/);
+  assert.match(INDEX_HTML, /p.get\("t"\) \|\| p.get\("k"\) \|\| p.get\("s"\)/);
   assert.equal(INDEX_HTML.includes('href="/instscreen/') || INDEX_HTML.includes('src="/instscreen/'), false);
 
   // Viewer rooms are hash URLs: inject noindex only in the viewer branch, never on the landing.

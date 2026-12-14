@@ -3,3 +3,6 @@ bench/results/*.png
 bench/results/*.log
 bench/results/kick_pid.txt
 /target
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars

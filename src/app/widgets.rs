@@ -592,11 +592,18 @@ pub(super) fn dialog<'a>(
         )
 }
 
-/// A room link without its secret (`t=` and everything after it).
+/// A room link without its secret (`k=` / `t=` and everything after it).
 pub(crate) fn redact(link: &str) -> String {
-    match link.find("t=") {
-        Some(i) => format!("{}t=…", &link[..i]),
-        None => link.to_string(),
+    let k = link.find("k=");
+    let t = link.find("t=");
+    match (k, t) {
+        (Some(i), Some(j)) => {
+            let i = i.min(j);
+            format!("{}{}…", &link[..i], &link[i..i + 2])
+        }
+        (Some(i), None) => format!("{}k=…", &link[..i]),
+        (None, Some(i)) => format!("{}t=…", &link[..i]),
+        (None, None) => link.to_string(),
     }
 }
 

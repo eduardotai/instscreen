@@ -210,6 +210,7 @@ impl App {
             &link,
             &name,
             self.cfg.brokers.clone(),
+            self.cfg.signal_url.clone(),
             initial_vol,
             Arc::new(move || c.request_repaint()),
         ) {
@@ -257,6 +258,7 @@ impl App {
             &link,
             &name,
             self.cfg.brokers.clone(),
+            self.cfg.signal_url.clone(),
             effective,
             Arc::new(move || c.request_repaint()),
         ) {
@@ -414,7 +416,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(dt(msg, 19.0));
                         ui.label(muted(
-                            "Abrindo conexão direta, cifrada. A sinalização passa por brokers públicos.",
+                            "Abrindo conexão direta, cifrada. A sinalização passa pelo servidor, cifrada com a chave do link.",
                             13.0,
                         ));
                         ui.add_space(6.0);
@@ -451,7 +453,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.watch_link)
-                            .hint_text("https://…/#s=…&t=…")
+                            .hint_text("https://…/#s=…&k=…")
                             .font(egui::TextStyle::Monospace)
                             .desired_width(ui.available_width() - 160.0)
                             .margin(vec2(12.0, 13.0)),
@@ -1617,7 +1619,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.watch_link)
-                        .hint_text("https://…/#s=…&t=…")
+                        .hint_text("https://…/#s=…&k=…")
                         .font(egui::TextStyle::Monospace)
                         .desired_width((ui.available_width() - 126.0).max(140.0))
                         .margin(vec2(10.0, 10.0)),

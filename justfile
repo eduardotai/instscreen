@@ -1,7 +1,7 @@
 set dotenv-load := false
 
 # Full local verification (Linux native build; Windows cfg code is checked via `clippy-windows`)
-verify: fmt-check clippy test web-test gtk-guard
+verify: fmt-check clippy test web-test worker-test gtk-guard
 
 fmt-check:
     cargo fmt --check
@@ -21,6 +21,10 @@ test:
 
 web-test:
     node --test tests/web_prop.test.mjs
+
+worker-test:
+    npm --prefix worker ci
+    npm --prefix worker test
 
 # tray-icon must never pull GTK/libappindicator on Linux (ksni backend only)
 gtk-guard:

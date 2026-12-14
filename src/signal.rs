@@ -1,6 +1,7 @@
 //! Signaling: how a viewer's SDP offer reaches the host. Only SDP/ICE travels here, never media.
 //! - LAN: the host serves the viewer page + `POST /offer` itself (HttpServer).
-//! - Internet: encrypted messages through a public MQTT-over-WebSocket broker (Relay, see relay.rs).
+//! - Internet: encrypted messages through the Cloudflare Worker (Durable Object room), with public
+//!   MQTT-over-WebSocket brokers as fallback (Relay, see relay.rs).
 
 use anyhow::{Result, bail};
 use std::net::IpAddr;
@@ -13,7 +14,7 @@ use crate::rtc::Hub;
 
 pub use crate::relay::{Relay, RelayConfig};
 
-/// Dual-mode page: landing when the URL has no `#s=`/`#t=`, viewer when it does.
+/// Dual-mode page: landing when the URL has no `#s=`/`#k=`/`#t=`, viewer when it does.
 /// LAN links (`http://ip:port/#t=`) still hit `/` — the fragment never reaches HTTP.
 pub const VIEWER_HTML: &str = include_str!("../web/index.html");
 pub const RELAY_JS: &str = include_str!("../web/relay.js");
@@ -230,8 +231,8 @@ mod tests {
             "root page must pick landing vs viewer from the hash"
         );
         assert!(
-            html.contains(r#"p.get("t") || p.get("s")"#),
-            "share links (#s= and/or #t=) must open the viewer"
+            html.contains(r#"p.get("t") || p.get("k") || p.get("s")"#),
+            "share links (#s= / #k= / #t=) must open the viewer"
         );
         assert!(html.contains(r#"id="landing""#), "marketing landing");
         assert!(html.contains(r#"id="joinForm""#), "viewer join form");
