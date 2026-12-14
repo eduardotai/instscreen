@@ -163,6 +163,8 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -173,9 +175,32 @@ jobs:
         run: sha256sum instscreen.exe instscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
 
       - name: Create GitHub Release
-        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES=$'Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy\nhttps://instscreen.com.br/#code-signing-policy\n'
-          gh release create "$GITHUB_REF_NAME" instscreen.exe instscreen-linux-x86_64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes --notes "$NOTES"
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          lines = text.splitlines(True)
+          body = []
+          started = False
+          for line in lines:
+              if line.startswith("## "):
+                  if started:
+                      break
+                  started = True
+              if started:
+                  body.append(line)
+          notes = "".join(body).strip() + "\n"
+          if "code-signing-policy" not in notes:
+              notes += (
+                  "\nCode signing policy: https://github.com/eduardotai/instscreen#code-signing-policy\n"
+                  "https://instscreen.com.br/#code-signing-policy\n"
+              )
+          Path("dist/RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
+          PY
+          gh release create "$GITHUB_REF_NAME" \
+            dist/instscreen.exe dist/instscreen-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file dist/RELEASE_NOTES.md

@@ -6,7 +6,7 @@ which stores it as a ZIP archive, so the root element is <zip-file> and the .exe
 Metadata restrictions required by SignPath Foundation terms:
   - product-name = project name (build.rs sets ProductName "instScreen")
   - product-version = same value in each build, checked against the tag via the ${version} parameter
-    (build.rs sets ProductVersion and FileVersion to CARGO_PKG_VERSION, e.g. "0.11.1")
+    (build.rs sets ProductVersion and FileVersion to CARGO_PKG_VERSION, e.g. "0.12.0")
 Paste this as a Custom artifact configuration in the SignPath project (or keep it as the default).
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">

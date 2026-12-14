@@ -27,7 +27,7 @@ Vars em `wrangler.jsonc` (ou no dashboard):
 
 | Nome | O quê |
 |---|---|
-| `REALTIME_APP_ID` | ID público do app Cloudflare Realtime / Calls. Vazio = SFU desligado. |
+| `REALTIME_APP_ID` | ID público do app Cloudflare Realtime / Calls. Produção: `4be4ce8951365cfd93664dfa969ec8e3`. Vazio = SFU desligado. |
 | `REALTIME_API_BASE` | Base da Connection API. Padrão `https://rtc.live.cloudflare.com/v1`. |
 | `BUDGET_GB_LIMIT` | Teto estimado de egresso do relé, em GB/mês. Padrão `900` (free tier é 1 000 GB). |
 
