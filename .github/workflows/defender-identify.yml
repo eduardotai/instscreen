@@ -1,29 +1,19 @@
-# Temporary diagnostic: name the Defender detection on v0.11.0 and a fresh build.
-# Keep independent of the v0.12 signaling work. Remove the push/PR triggers after
-# the detection is identified; workflow_dispatch stays for later re-scans.
+# Optional diagnostic: custom-scan a published exe and/or a fresh Windows
+# release build. The release workflow already fails on threats; this is for
+# naming detections. GitHub Server images have real-time protection off, so
+# consumer ML names (Wacatac!ml) may not reproduce here.
 name: defender-identify
 on:
   workflow_dispatch:
     inputs:
       scan_published:
-        description: Scan the published v0.11.0 instscreen.exe
+        description: Scan the latest published instscreen.exe
         type: boolean
         default: true
       scan_fresh:
         description: Build this ref and scan the resulting instscreen.exe
         type: boolean
         default: true
-  push:
-    branches: [cursor/defender-false-positive-4807]
-  pull_request:
-    paths:
-      - '.github/workflows/defender-identify.yml'
-      - '.github/scripts/defender-scan.ps1'
-      - '.github/workflows/release.yml'
-      - 'packaging/windows/**'
-      - 'build.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
 
 permissions:
   contents: read
@@ -33,22 +23,20 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  scan-v0-11-0:
-    if: github.event_name != 'workflow_dispatch' || inputs.scan_published
+  scan-published:
+    if: inputs.scan_published
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download published v0.11.0 instscreen.exe
+      - name: Download latest published instscreen.exe
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "published"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          $url = "https://github.com/eduardotai/instscreen/releases/download/v0.11.0/instscreen.exe"
-          $dest = Join-Path $out "instscreen-v0.11.0.exe"
+          $url = "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe"
+          $dest = Join-Path $out "instscreen-published.exe"
           Write-Host "GET $url"
-          # BitsTransfer / Invoke-WebRequest can be intercepted by real-time
-          # protection; capture whether the file survives the download.
           try {
             Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
           } catch {
@@ -62,13 +50,13 @@ jobs:
           }
           "PUBLISHED_EXE=$dest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Scan published v0.11.0
+      - name: Scan published exe
         shell: pwsh
         run: |
           & .\.github\scripts\defender-scan.ps1 -Path $env:PUBLISHED_EXE -AllowThreats
 
   scan-fresh:
-    if: github.event_name != 'workflow_dispatch' || inputs.scan_fresh
+    if: inputs.scan_fresh
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

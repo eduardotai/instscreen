@@ -12,21 +12,32 @@ Published asset:
 [instscreen.exe](https://github.com/eduardotai/instscreen/releases/download/v0.11.0/instscreen.exe)
 (`sha256:43e2a356591fee90dbe9022902cdb29945bbf222877e9eab1ab1d9ed14b79901`).
 
-On a GitHub-hosted `windows-2025` runner (signatures `1.465.81.0`):
+On a GitHub-hosted `windows-2025` runner (signatures `1.465.81.0`,
+[identify run](https://github.com/eduardotai/instscreen/actions/runs/49184317428)):
 
 - `Get-Item … VersionInfo` was **empty** (no `FileDescription`, `ProductName`,
   `CompanyName`, `FileVersion`, `OriginalFilename`).
-- `MpCmdRun -Scan -ScanType 3 -DisableRemediation` reported **no threats**.
-  GitHub Server images ship with **real-time protection off**; Wacatac-class
-  detections are FastPath/ML and often **only fire under RTP/cloud** on a
-  consumer PC. The runner scan is still a useful signature gate, not a
-  reproduction of every home-PC heuristic.
+- `MpCmdRun -Scan -ScanType 3 -DisableRemediation` reported **no threats**
+  (`Get-MpThreatDetection` empty). GitHub Server images keep
+  `RealTimeProtectionEnabled = False` even after `Set-MpPreference
+  -DisableRealtimeMonitoring $false`. Wacatac-class `!ml` detections are
+  FastPath/ML and typically **only fire on a consumer PC**. Use this scan as a
+  signature gate, not as a reproduction of every home-PC heuristic.
+- The name on the owner’s machine is almost certainly
+  `Trojan:Win32/Wacatac.B!ml` (or another `Wacatac.*!ml` / `Bearfoos.*!ml`
+  variant). Copy the **exact** string from Windows Security → Protection
+  history when submitting to Microsoft.
 
 This matches the usual shape: a new unsigned Rust GUI `.exe` with no VERSIONINFO
 or application manifest, plus legitimate features that overlap malware
 heuristics (global hotkeys, screen capture, HTTPS self-update that replaces the
 running `.exe`). There is no packer (no UPX), no installer, no Run/Startup
 persistence.
+
+After embedding VERSIONINFO + manifest + icon, a fresh release build on the
+same runner had populated version info and still scanned **clean**:
+
+`FileDescription=instScreen - share your screen with a link; ProductName=instScreen; CompanyName=instScreen; FileVersion=0.11.0; OriginalFilename=instscreen.exe`
 
 Mitigations in this repo (do not remove features):
 
