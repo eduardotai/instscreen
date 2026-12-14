@@ -10,7 +10,7 @@
     "traces": { "enabled": true }
   },
   "vars": {
-    "REALTIME_APP_ID": "",
+    "REALTIME_APP_ID": "4be4ce8951365cfd93664dfa969ec8e3",
     "REALTIME_API_BASE": "https://rtc.live.cloudflare.com/v1",
     "BUDGET_GB_LIMIT": "900"
   },

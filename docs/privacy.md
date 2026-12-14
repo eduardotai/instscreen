@@ -46,7 +46,7 @@ instScreen is a single binary with no installer.
 
 # Privacidade e comunicação em rede (PT-BR)
 
-O instScreen não tem conta, anúncio nem telemetria. A sinalização na internet é cifrada com **AES-256-GCM** (chave depois do `#` do link). O app tenta primeiro o serviço de sinalização do instScreen na Cloudflare (`wss://sinal.instscreen.com.br`). Se esse serviço estiver fora, cai nos **brokers MQTT públicos**. Esses servidores não leem as mensagens, mas veem IP e horário. Vídeo e áudio vão direto entre os PCs.
+O instScreen não tem conta, anúncio nem telemetria. A sinalização na internet é cifrada com **AES-256-GCM** (chave depois do `#` do link). O app tenta primeiro o serviço de sinalização do instScreen na Cloudflare (`wss://sinal.instscreen.com.br`). Se esse serviço estiver fora, cai nos **brokers MQTT públicos**. Esses servidores não leem as mensagens, mas veem IP e horário. Até 3 amigos, vídeo e áudio vão direto entre os PCs (DTLS-SRTP). Do 4º — ou se o P2P falhar — o media passa por um relé da Cloudflare cifrado com SFrame: o relé encaminha mas não vê a imagem, e vê o volume de tráfego.
 
 Ele acessa a rede nestes casos:
 
@@ -54,7 +54,7 @@ Ele acessa a rede nestes casos:
 - **Ao transmitir pela internet ou assistir:** a conexão inicial (sinalização) tenta `wss://sinal.instscreen.com.br` (Worker na Cloudflare) e, se falhar, os brokers MQTT públicos (`broker.emqx.io`, `broker.hivemq.com`, `test.mosquitto.org`). Tudo cifrado com AES-256-GCM com a chave que vem depois do `#` do link. Os servidores não leem as mensagens, mas veem o IP e o horário. Dá pra trocar URL e lista em Configurações → Rede.
 - **Na rede local:** o próprio PC hospeda a página e a sinalização (HTTP, porta 8787). Nada sai da rede local pra conectar.
 - **Ao conectar:** servidores STUN do Google e da Cloudflare (`stun.l.google.com`, `stun1.l.google.com`, `stun.cloudflare.com`) ajudam cada lado a descobrir seu IP público.
-- **Durante a transmissão:** vídeo e áudio vão direto de um PC ao outro, cifrados (DTLS-SRTP). Não há servidor de mídia no v0.11.x.
+- **Durante a transmissão:** até 3 amigos, vídeo e áudio vão direto de um PC ao outro (DTLS-SRTP). Do 4º — ou se o P2P falhar — uma cópia SFrame sobe ao relé da Cloudflare (Realtime SFU): o relé encaminha mas não vê a imagem.
 - **Ao clicar em Medir:** o app envia 8 MiB de dados fixos ao teste de velocidade da Cloudflare (`speed.cloudflare.com`) pra medir o upload.
 
 As configurações ficam em `%APPDATA%\instScreen\config.json` (Windows) ou `~/.config/instscreen/` (Linux). O app também escuta só em `127.0.0.1:17879` pra a página do navegador falar com o app nativo (conexão local, com aprovação na hora). Não existe opção pra desligar a consulta automática de atualização.

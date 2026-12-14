@@ -10,7 +10,8 @@ import vm from "node:vm";
 import { webcrypto, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const WEB_DIR = path.join(ROOT, "web");
 const RELAY_SRC = fs.readFileSync(path.join(WEB_DIR, "relay.js"), "utf8");
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
 const SERVIDOR_HTML = fs.readFileSync(path.join(WEB_DIR, "servidor.html"), "utf8");
@@ -770,6 +771,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.0</);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
@@ -798,7 +800,13 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /brokers MQTT públicos/);
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
+  const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.0/m);
+  assert.match(changelog, /code-signing-policy/);
+  assert.equal(/nada passa por servidor/i.test(changelog), false);
+
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
+  assert.match(privacyHtml, /lp-ver">v0\.12</);
   assert.match(privacyHtml, /<h2>Code signing policy<\/h2>/);
   assert.match(privacyHtml, /Free code signing provided by/);
   assert.match(privacyHtml, /brokers MQTT públicos/);
