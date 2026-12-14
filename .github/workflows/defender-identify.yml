@@ -1,0 +1,89 @@
+# Optional diagnostic: custom-scan a published exe and/or a fresh Windows
+# release build. The release workflow already fails on threats; this is for
+# naming detections. GitHub Server images have real-time protection off, so
+# consumer ML names (Wacatac!ml) may not reproduce here.
+name: defender-identify
+on:
+  workflow_dispatch:
+    inputs:
+      scan_published:
+        description: Scan the latest published instscreen.exe
+        type: boolean
+        default: true
+      scan_fresh:
+        description: Build this ref and scan the resulting instscreen.exe
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  scan-published:
+    if: inputs.scan_published
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download latest published instscreen.exe
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "published"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $url = "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe"
+          $dest = Join-Path $out "instscreen-published.exe"
+          Write-Host "GET $url"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+          } catch {
+            Write-Host "Download threw: $($_.Exception.Message)"
+          }
+          if (Test-Path -LiteralPath $dest) {
+            $h = Get-FileHash -LiteralPath $dest -Algorithm SHA256
+            Write-Host "downloaded sha256=$($h.Hash) size=$((Get-Item $dest).Length) path=$dest"
+          } else {
+            Write-Host "FILE MISSING AFTER DOWNLOAD — likely quarantined during transfer"
+          }
+          "PUBLISHED_EXE=$dest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Scan published exe
+        shell: pwsh
+        run: |
+          & .\.github\scripts\defender-scan.ps1 -Path $env:PUBLISHED_EXE -AllowThreats
+
+  scan-fresh:
+    if: inputs.scan_fresh
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Speed up Windows I/O and linker
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $paths = @($env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:TEMP) | Where-Object { $_ }
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
+
+          $lldDir = Join-Path (rustc --print sysroot) "lib\rustlib\x86_64-pc-windows-msvc\bin\gcc-ld"
+          if (Test-Path (Join-Path $lldDir "lld-link.exe")) {
+            "$lldDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows
+          cache-on-failure: true
+
+      - run: cargo build --release --locked
+
+      - name: Scan fresh release build
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "target\release\instscreen.exe"
+          & .\.github\scripts\defender-scan.ps1 -Path $exe -AllowThreats

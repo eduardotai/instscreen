@@ -7,12 +7,17 @@ on:
     tags: ['v*']
 permissions:
   contents: write
+  id-token: write # Azure Trusted Signing OIDC, unused until secrets exist
+  actions: read   # SignPath reads the unsigned artifact id
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v7
 
@@ -36,6 +41,82 @@ jobs:
           cache-on-failure: true
 
       - run: cargo build --release --locked
+
+      - name: Check VERSIONINFO
+        shell: pwsh
+        run: |
+          $exe = "target\release\instscreen.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          $vi | Format-List FileDescription, ProductName, CompanyName, FileVersion, ProductVersion, OriginalFilename, LegalCopyright | Out-String | Write-Host
+          if (-not $vi.ProductName -or -not $vi.FileDescription -or -not $vi.FileVersion) {
+            throw "VERSIONINFO missing on instscreen.exe (winresource did not embed)"
+          }
+
+      - name: Upload unsigned (SignPath input)
+        if: env.SIGNPATH_API_TOKEN != ''
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: instscreen-windows-unsigned
+          path: target/release/instscreen.exe
+
+      - name: SignPath version parameter
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: |
+          $t = "${{ github.ref_name }}"
+          if ($t.StartsWith('v')) { $t = $t.Substring(1) }
+          "SIGNPATH_VERSION=$t" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Authenticode (SignPath)
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: instscreen
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ env.SIGNPATH_VERSION }}
+
+      - name: Replace exe with SignPath-signed build
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path signed -Filter instscreen.exe -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return instscreen.exe" }
+          Copy-Item -LiteralPath $signed.FullName -Destination target\release\instscreen.exe -Force
+          Write-Host "Replaced target\release\instscreen.exe with signed binary ($($signed.Length) bytes)"
+
+      - name: Authenticode (Azure Trusted Signing)
+        if: env.SIGNPATH_API_TOKEN == '' && env.AZURE_CLIENT_ID != ''
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\target\release
+          files-folder-filter: instscreen.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Authenticode skipped
+        if: env.SIGNPATH_API_TOKEN == '' && env.AZURE_CLIENT_ID == ''
+        shell: pwsh
+        run: |
+          Write-Host "Authenticode skipped: set SIGNPATH_API_TOKEN + SIGNPATH_ORGANIZATION_ID, or AZURE_TRUSTED_SIGNING_* secrets. See docs/windows-defender.md."
+
+      - name: Microsoft Defender scan
+        shell: pwsh
+        run: |
+          & .\.github\scripts\defender-scan.ps1 -Path "target\release\instscreen.exe"
 
       - uses: actions/upload-artifact@v4
         with:

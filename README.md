@@ -99,7 +99,7 @@ cargo build --release
 target\release\instscreen.exe
 ```
 
-O CI (`.github/workflows/ci.yml`) roda `cargo test --release --locked` em `windows-latest`. O release (tag `v*`) roda `cargo build --release --locked` e anexa o `.exe`.
+O CI (`.github/workflows/ci.yml`) roda `cargo test --release --locked` em `windows-latest`. O release (tag `v*`) roda `cargo build --release --locked` e anexa o `.exe`. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
 
 **Atualizações do binário baixado:** ao abrir, o app pergunta ao GitHub se existe versão nova (requisição anônima). O botão **Atualizar para vX** baixa, confere o SHA-256 publicado e troca o `.exe`. Nada é baixado sem o clique.
 
