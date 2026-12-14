@@ -8,15 +8,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Compartilhamento de tela, áudio, texto e voz entre amigos — **grátis, de código aberto**, escrito em Rust para Windows e Linux. Alternativa ao Discord para compartilhar tela.
+Compartilhamento de tela, áudio, texto e voz entre amigos — **grátis, de código aberto**, escrito em Rust para Windows e Linux.
 
 O vídeo sai **do seu PC direto para cada amigo (P2P)**, cifrado, sem servidor de mídia e com custo de infra zero. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
 
 ## Por que existe
 
-Em meados de 2026, as transmissões in-game e a câmera do Discord (Go Live) foram bloqueadas no Brasil. As alternativas que restaram — OBS + câmera virtual, compartilhar tela pelo navegador, outras ferramentas de stream — ou pesam no jogo, ou passam a mídia por um servidor, ou as duas coisas.
-
-O instScreen nasceu para esse recorte: **poucos amigos vendo a tela de quem está jogando**, com o jogo em primeiro lugar. Sem hook, sem injeção, sem encode na CPU no caminho principal, sem copiar o frame da GPU para a RAM.
+O instScreen nasceu para **poucos amigos vendo a tela de quem está jogando**, com o jogo em primeiro lugar. Sem hook, sem injeção, sem encode na CPU no caminho principal, sem copiar o frame da GPU para a RAM. Ferramentas de reunião e de live ou pesam no jogo, ou passam a mídia por um servidor, ou as duas coisas.
 
 Documentação interna do projeto: [PRD.md](PRD.md) (requisitos e decisões) e [METRICS.md](METRICS.md) (metas e medições).
 
@@ -151,6 +149,7 @@ Não há `package.json` nem passo de build. A pasta `web/` é HTML/JS estático:
 |---|---|
 | `web/index.html` | Landing (sem fragmento) e player da transmissão (`#s=` / `#k=` / `#t=`). |
 | `web/transmitir.html` | Compartilhar pelo navegador, ou controlar o app nativo pela página. |
+| `web/privacidade.html` | Política de privacidade (PT-BR); o texto em inglês está em `docs/privacy.md`. |
 | `web/broadcast.js` | Captura e envio pelo navegador, e a ponte com o app nativo. |
 | `web/landing.css` | Estilo da landing; só é pedido quando não há fragmento de sala. |
 | `web/servidor.html` | UI do servidor (texto + voz) para quem não instalou o app. |
@@ -246,6 +245,25 @@ Issues e PRs em [eduardotai/instscreen](https://github.com/eduardotai/instscreen
 5. Backlog conhecido: [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
 Testes unitários vivem nos próprios módulos (`#[cfg(test)]` em `src/*.rs`). O binário é específico de Windows; o CI não roda em Linux/macOS.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Windows releases of instScreen (`instscreen.exe`) are built from this repository by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and signed through SignPath. Every signing request needs manual approval by an approver.
+
+### Team roles
+
+instScreen is maintained by a single person, [Eduardo Tai de Salles Rodrigues (@eduardotai)](https://github.com/eduardotai):
+
+- **Committers and reviewers:** [@eduardotai](https://github.com/eduardotai). Changes from outside contributors arrive as pull requests and are reviewed by @eduardotai before they are merged. Reviews include build scripts and CI workflows.
+- **Approvers:** [@eduardotai](https://github.com/eduardotai). Each signing request is approved manually.
+
+### Privacy policy
+
+See [Privacy and network communication](docs/privacy.md) (English + PT-BR) and the site page [instscreen.com.br/privacidade.html](https://instscreen.com.br/privacidade.html).
+
+instScreen has no accounts, ads or telemetry. It contacts other networked systems only as described in the privacy statement: the instScreen signaling Worker on Cloudflare (`wss://sinal.instscreen.com.br`) with public MQTT brokers as fallback, both carrying AES-256-GCM connection setup; STUN servers (Google, Cloudflare) to discover the public address for the direct connection; Cloudflare's speed-test endpoint when the user clicks **Medir**; and GitHub to check for updates when the app starts and to download an update when the user clicks **Atualizar**. The automatic update check is the only network request the app makes without a user action.
 
 ## Licença
 

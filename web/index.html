@@ -207,6 +207,7 @@ if (document.documentElement.dataset.mode === "landing") {
         <a class="lp-hide-sm" href="#como">Como funciona</a>
         <a class="lp-hide-sm" href="#privacidade">Privacidade</a>
         <a class="lp-hide-sm" href="#baixar">Baixar</a>
+        <a class="lp-hide-sm" href="#code-signing-policy">Assinatura</a>
         <a class="lp-hide-sm" href="#faq">FAQ</a>
         <a class="lp-btn lp-btn-pri lp-btn-sm" href="transmitir.html">Compartilhar</a>
       </nav>
@@ -415,8 +416,9 @@ if (document.documentElement.dataset.mode === "landing") {
           <div class="lp-priv-grid">
             <div class="lp-priv-copy">
               <h2>O que a gente vê: <span class="lp-grad">quase nada.</span></h2>
-              <p>A chave vai depois do # do link e não sai do navegador. O servidor do instScreen vê só dados cifrados, o IP e o horário de quem conecta. O vídeo vai direto do teu PC pra cada amigo, cifrado.</p>
+              <p>A chave vai depois do # do link e não sai do navegador. A sinalização na internet tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário, não o conteúdo. O vídeo vai direto do teu PC pra cada amigo, cifrado.</p>
               <p class="lp-warn"><svg width="13" height="13"><use href="#i-alert"/></svg>Quem tem o link assiste. Trata como senha.</p>
+              <p style="margin-top:14px"><a href="privacidade.html">Política de privacidade</a></p>
             </div>
             <div class="lp-priv-side">
               <div class="lp-flow">
@@ -449,7 +451,7 @@ if (document.documentElement.dataset.mode === "landing") {
                   <tr><th>Quem</th><th>Vê</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td>Servidor de sinalização</td><td>IP, horário, dados cifrados</td></tr>
+                  <tr><td>Sinalização (Worker ou MQTT)</td><td>IP, horário, dados cifrados</td></tr>
                   <tr><td>Vídeo e som</td><td>Só tu e cada amigo (DTLS-SRTP)</td></tr>
                   <tr><td>O link</td><td>Quem recebe: tem a chave</td></tr>
                 </tbody>
@@ -557,6 +559,19 @@ if (document.documentElement.dataset.mode === "landing") {
           </div>
         </div>
       </div>
+      <div class="lp-sign lp-glass" id="code-signing-policy">
+        <div class="lp-lbl">Code signing</div>
+        <h2>Code signing policy</h2>
+        <p class="lp-sign-en">Free code signing provided by <a href="https://signpath.io/" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" rel="noopener">SignPath Foundation</a>.</p>
+        <p>Assinatura de código gratuita pelo SignPath.io, certificado da SignPath Foundation. Os releases Windows (<code>instscreen.exe</code>) são compilados neste repositório pelo GitHub Actions e assinados pelo SignPath. Cada pedido de assinatura precisa de aprovação manual de um approver.</p>
+        <h3>Team roles</h3>
+        <p>O instScreen é mantido por uma pessoa, <a href="https://github.com/eduardotai">Eduardo Tai de Salles Rodrigues (@eduardotai)</a>:</p>
+        <ul>
+          <li><strong>Committers and reviewers:</strong> <a href="https://github.com/eduardotai">@eduardotai</a>. PRs de fora são revisados por @eduardotai antes do merge, inclusive scripts de build e CI.</li>
+          <li><strong>Approvers:</strong> <a href="https://github.com/eduardotai">@eduardotai</a>. Cada pedido de assinatura é aprovado na mão.</li>
+        </ul>
+        <p>Privacy policy: <a href="privacidade.html">Privacidade e comunicação em rede</a> · <a href="https://github.com/eduardotai/instscreen/blob/master/docs/privacy.md">English</a></p>
+      </div>
       <div class="lp-browser-note lp-glass">
         <div style="flex:1 1 260px">
           <h3>Sem instalar nada: compartilha pelo navegador</h3>
@@ -583,7 +598,7 @@ if (document.documentElement.dataset.mode === "landing") {
         </article>
         <article class="lp-faq-item">
           <h3><span>02</span> O vídeo passa por algum servidor?</h3>
-          <p>Não. O vídeo vai direto do teu PC pra quem assiste, cifrado. Só a conexão inicial passa pelo servidor do instScreen, cifrada com a chave que está no link: ele vê só IP e horário.</p>
+          <p>Não. O vídeo vai direto do teu PC pra quem assiste, cifrado. Só a conexão inicial passa pelo Worker do instScreen ou, se ele estiver fora, por brokers MQTT públicos, cifrada com AES-256-GCM e a chave que está no link: eles veem só IP e horário.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>03</span> Quantas pessoas podem assistir?</h3>
@@ -611,6 +626,8 @@ if (document.documentElement.dataset.mode === "landing") {
       <div class="lp-foot-brand">inst<span class="lp-grad">Screen</span></div>
     </div>
     <nav aria-label="Rodapé">
+      <a href="privacidade.html">Privacidade</a>
+      <a href="#code-signing-policy">Code signing policy</a>
       <a href="https://github.com/eduardotai/instscreen" rel="noopener">GitHub</a>
       <a href="https://github.com/eduardotai/instscreen/releases/latest" rel="noopener">Releases</a>
       <a href="https://github.com/eduardotai/instscreen/blob/master/docs/linux.md" rel="noopener">Guia Linux</a>

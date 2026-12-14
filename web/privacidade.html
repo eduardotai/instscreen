@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="pt-BR" data-mode="landing">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacidade — instScreen</title>
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0a0c">
+<meta name="description" content="O que o instScreen envia pela rede: Worker de sinalização na Cloudflare com brokers MQTT de reserva (AES-256-GCM), STUN, teste de upload e consulta de atualização no GitHub.">
+<link rel="canonical" href="https://instscreen.com.br/privacidade.html">
+<link rel="alternate" hreflang="pt-BR" href="https://instscreen.com.br/privacidade.html">
+<link rel="alternate" hreflang="en" href="https://github.com/eduardotai/instscreen/blob/master/docs/privacy.md">
+<link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
+<meta property="og:site_name" content="instScreen">
+<meta property="og:title" content="Privacidade — instScreen">
+<meta property="og:description" content="Sinalização cifrada com AES-256-GCM (Worker na Cloudflare, MQTT de reserva). Vídeo e áudio vão P2P.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://instscreen.com.br/privacidade.html">
+<meta property="og:locale" content="pt_BR">
+<meta property="og:image" content="https://instscreen.com.br/og.png">
+<link rel="stylesheet" href="landing.css">
+<link rel="preload" href="fonts/archivo-var.woff2" as="font" type="font/woff2" crossorigin>
+</head>
+<body>
+<div id="landing">
+  <a class="lp-skip" href="#lp-main">Pular para o conteúdo</a>
+  <div class="lp-aurora" aria-hidden="true"><span class="a"></span><span class="b"></span><span class="c"></span></div>
+
+  <div class="lp-nav-wrap">
+    <header class="lp-nav lp-glass">
+      <a class="lp-brand" href="./">
+        <span class="lp-mark" aria-hidden="true"><i></i></span>
+        instScreen
+      </a>
+      <nav class="lp-nav-links" aria-label="Seções">
+        <a class="lp-hide-sm" href="./">Início</a>
+        <a class="lp-hide-sm" href="./#baixar">Baixar</a>
+        <a class="lp-hide-sm" href="./#code-signing-policy">Assinatura</a>
+        <a class="lp-btn lp-btn-pri lp-btn-sm" href="transmitir.html">Compartilhar</a>
+      </nav>
+    </header>
+  </div>
+
+  <main id="lp-main">
+    <div class="lp-wrap lp-legal">
+      <p class="lp-kicker" style="margin-top:36px">
+        <span class="lp-ver">v0.11</span>
+        <span class="lp-mono" style="color:var(--mut);transform:none">Privacidade · rede · v0.11.x</span>
+      </p>
+      <h1>Privacidade e comunicação em rede</h1>
+      <p class="lp-lead" style="max-width:40em">O instScreen não tem conta, anúncio nem telemetria. A sinalização na internet é cifrada com AES-256-GCM. O app tenta primeiro o Worker do instScreen na Cloudflare (<code>sinal.instscreen.com.br</code>); se falhar, cai nos brokers MQTT públicos. Esses servidores não leem as mensagens, mas veem o IP e o horário. Vídeo e áudio vão direto entre os PCs.</p>
+      <p><a href="https://github.com/eduardotai/instscreen/blob/master/docs/privacy.md">English version (docs/privacy.md)</a></p>
+
+      <section class="lp-legal-block lp-glass" id="code-signing-policy">
+        <h2>Code signing policy</h2>
+        <p>Free code signing provided by <a href="https://signpath.io/" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" rel="noopener">SignPath Foundation</a>.</p>
+        <p>Papel da equipe: <a href="https://github.com/eduardotai">Eduardo Tai de Salles Rodrigues (@eduardotai)</a> é committer, reviewer e approver. <a href="./#code-signing-policy">Política completa no site</a>.</p>
+      </section>
+
+      <h2>O que o app envia pela rede</h2>
+      <p class="lp-cmp-hint">Desliza a tabela pra ver o restante →</p>
+      <div class="lp-legal-table-wrap">
+        <table class="lp-legal-table">
+          <thead>
+            <tr><th>Quando</th><th>Destino</th><th>O que vai / o que o serviço vê</th><th>Quem inicia</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Ao abrir, e a cada 30 minutos</td>
+              <td>GitHub API (<code>api.github.com</code>)</td>
+              <td>Pedido HTTPS anônimo pela versão mais nova. O GitHub vê o IP e a versão do app (<code>User-Agent instScreen/&lt;versão&gt;</code>). Sem identificadores.</td>
+              <td>Automático</td>
+            </tr>
+            <tr>
+              <td>Ao clicar em <strong>Atualizar para vX</strong></td>
+              <td>GitHub Releases</td>
+              <td>Baixa o <code>instscreen.exe</code> por HTTPS, confere tamanho e SHA-256 com o que o GitHub publica, substitui o <code>.exe</code> e reinicia.</td>
+              <td>Usuário</td>
+            </tr>
+            <tr>
+              <td>Ao transmitir pela internet ou assistir</td>
+              <td>Worker <code>sinal.instscreen.com.br</code>; se falhar, MQTT: <code>broker.emqx.io</code>, <code>broker.hivemq.com</code>, <code>test.mosquitto.org</code></td>
+              <td>Só sinalização (SDP/ICE), cifrada com AES-256-GCM com a chave depois do <code>#</code> do link. O Worker vê o id da rota, IP, horário e ciphertext — não a chave. Brokers veem IP, horário e tópico. Dá pra trocar em Configurações → Rede.</td>
+              <td>Usuário</td>
+            </tr>
+            <tr>
+              <td>Na rede local</td>
+              <td>O próprio PC (HTTP, porta 8787)</td>
+              <td>A página e a sinalização ficam na LAN. Nada sai da rede local pra conectar.</td>
+              <td>Usuário</td>
+            </tr>
+            <tr>
+              <td>Ao conectar com um amigo</td>
+              <td>STUN: <code>stun.l.google.com:19302</code>, <code>stun1.l.google.com:19302</code>, <code>stun.cloudflare.com:3478</code></td>
+              <td>Pedido pequeno pra descobrir o IP público. O servidor STUN vê o IP.</td>
+              <td>Usuário</td>
+            </tr>
+            <tr>
+              <td>Durante a transmissão</td>
+              <td>Os outros participantes, direto</td>
+              <td>Vídeo e áudio P2P, cifrados (DTLS-SRTP). Não há servidor de mídia no v0.11.x.</td>
+              <td>Usuário</td>
+            </tr>
+            <tr>
+              <td>Ao clicar em <strong>Medir</strong></td>
+              <td>Cloudflare speed test (<code>speed.cloudflare.com</code>)</td>
+              <td>Envia 8 MiB de bytes fixos pra medir o upload. A Cloudflare vê o IP. O resultado fica no computador.</td>
+              <td>Usuário</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>A página que os amigos abrem em instscreen.com.br é estática no GitHub Pages (o host vê o IP, como qualquer site). Depois ela usa o mesmo Worker / MQTT e os STUN. A landing consulta a API do GitHub pra mostrar o número da versão no botão de baixar.</p>
+
+      <h2>O que fica no computador</h2>
+      <ul>
+        <li>Configurações em <code>%APPDATA%\instScreen\config.json</code> (Windows) ou <code>~/.config/instscreen/</code> (Linux).</li>
+        <li>No navegador, só o nome que a pessoa digitou, no armazenamento local.</li>
+      </ul>
+
+      <h2>Ponte local com o app</h2>
+      <p>O app escuta em <code>127.0.0.1:17879</code> pra a página “compartilhar no navegador” passar a captura pro app nativo. Só aceita conexão local e pede aprovação no app.</p>
+
+      <h2>Como desligar</h2>
+      <ul>
+        <li>O teste de upload só roda no clique em <strong>Medir</strong> ou com <code>instscreen upload-test</code>.</li>
+        <li>URL de sinalização, brokers MQTT, STUN e URL da página dão pra trocar em Configurações → Rede.</li>
+        <li>Não existe opção pra desligar a consulta automática de atualização.</li>
+      </ul>
+
+      <h2>Como remover</h2>
+      <p>Não tem instalador. No Windows: saia pelo ícone da bandeja (<strong>Sair</strong>), apague o <code>instscreen.exe</code> e a pasta <code>%APPDATA%\instScreen</code>. No Linux: feche o app, remova o binário e apague <code>~/.config/instscreen/</code>.</p>
+    </div>
+  </main>
+
+  <footer class="lp-foot lp-wrap">
+    <div>
+      <span class="lp-mark" style="width:30px;height:30px;border-radius:9px" aria-hidden="true"><i></i></span>
+      <div class="lp-foot-brand">inst<span class="lp-grad">Screen</span></div>
+    </div>
+    <nav aria-label="Rodapé">
+      <a href="./">Início</a>
+      <a href="./#code-signing-policy">Code signing policy</a>
+      <a href="https://github.com/eduardotai/instscreen/blob/master/docs/privacy.md" rel="noopener">English</a>
+      <a href="https://github.com/eduardotai/instscreen" rel="noopener">GitHub</a>
+      <span>Feito no Brasil</span>
+    </nav>
+  </footer>
+</div>
+</body>
+</html>

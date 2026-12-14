@@ -157,6 +157,7 @@ html[data-mode="landing"] a:hover {
 #como,
 #privacidade,
 #baixar,
+#code-signing-policy,
 #faq {
   scroll-margin-top: 80px;
 }
@@ -1550,6 +1551,120 @@ html[data-mode="landing"] #landing .lp-foot a:hover {
   color: var(--tx);
 }
 
+/* code signing + privacy legal page */
+.lp-sign {
+  margin-top: 22px;
+  padding: 24px 26px;
+  border-radius: 20px;
+}
+.lp-sign h2,
+.lp-legal h2 {
+  margin: 10px 0 0;
+  font-size: clamp(28px, 3.6vw, 38px);
+  font-weight: 900;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+}
+.lp-sign h3,
+.lp-legal h3 {
+  margin: 18px 0 0;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.lp-sign p,
+.lp-legal p,
+.lp-legal li {
+  margin: 10px 0 0;
+  font-size: 14px;
+  color: var(--mut);
+  line-height: 1.6;
+}
+.lp-sign ul,
+.lp-legal ul {
+  margin: 8px 0 0;
+  padding-left: 1.2em;
+  color: var(--mut);
+}
+.lp-sign .lp-sign-en {
+  color: var(--tx);
+  font-weight: 700;
+}
+.lp-legal {
+  padding-bottom: 64px;
+}
+.lp-legal h1 {
+  margin: 18px 0 0;
+  font-size: clamp(40px, 7vw, 64px);
+  font-weight: 900;
+  letter-spacing: -0.045em;
+  line-height: 0.95;
+}
+.lp-legal-block {
+  margin: 28px 0 0;
+  padding: 22px 24px;
+}
+.lp-legal-block h2 {
+  margin-top: 0;
+}
+.lp-legal-block + h2 {
+  margin-top: 40px;
+}
+.lp-legal-table-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+.lp-legal-table {
+  width: 100%;
+  min-width: 720px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.lp-legal-table th,
+.lp-legal-table td {
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-top: 1px solid var(--line);
+}
+.lp-legal-table th {
+  background: rgba(245, 178, 61, 0.12);
+  color: var(--acc);
+  font-weight: 800;
+  border-top: none;
+}
+.lp-legal-table td {
+  color: var(--mut);
+}
+.lp-legal-table td:first-child {
+  color: var(--tx);
+  font-weight: 700;
+}
+.tx-foot {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-family: var(--lp-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--mut);
+}
+.tx-page .tx-foot a {
+  color: var(--mut);
+  text-decoration: none;
+}
+.tx-page .tx-foot a:hover {
+  color: var(--tx);
+}
+
 /* ---- transmitir.html (shares tokens + font) ---- */
 .tx-page {
   margin: 0;
@@ -1977,6 +2092,10 @@ html[data-mode="landing"] #landing .lp-foot a:hover {
   }
   .lp-cmp-hint {
     display: block;
+  }
+  .lp-legal .lp-cmp-hint {
+    color: var(--mut);
+    margin: 10px 0 0;
   }
   .lp-sticker {
     right: 12px;
