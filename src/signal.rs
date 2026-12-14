@@ -20,6 +20,7 @@ pub const VIEWER_HTML: &str = include_str!("../web/index.html");
 pub const RELAY_JS: &str = include_str!("../web/relay.js");
 pub const E2EE_JS: &str = include_str!("../web/e2ee.js");
 pub const E2EE_TRANSFORM_JS: &str = include_str!("../web/e2ee-transform.js");
+pub const SFU_JS: &str = include_str!("../web/sfu.js");
 
 pub struct HttpServer {
     server: Arc<tiny_http::Server>,
@@ -33,6 +34,9 @@ struct OfferReq {
     #[serde(default)]
     name: String,
     t: String,
+    /// Viewer ICE failed: host should publish to the SFU (if available) and return `{relay:true}`.
+    #[serde(default)]
+    fallback: bool,
 }
 
 /// Constant-time compare so the token can't be guessed byte by byte.
@@ -45,7 +49,17 @@ pub fn token_eq(a: &str, b: &str) -> bool {
 }
 
 /// Handles one signaling request (shared by HTTP and relay). Returns (status, json).
+/// `allow_relay` is true only for internet signaling: LAN stays P2P.
 pub fn handle_offer(hub: &Arc<Hub>, token: &str, body: &str) -> (u16, String) {
+    handle_offer_ex(hub, token, body, false)
+}
+
+pub fn handle_offer_ex(
+    hub: &Arc<Hub>,
+    token: &str,
+    body: &str,
+    allow_relay: bool,
+) -> (u16, String) {
     let req: OfferReq = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(_) => return (400, r#"{"error":"pedido inválido"}"#.into()),
@@ -60,8 +74,21 @@ pub fn handle_offer(hub: &Arc<Hub>, token: &str, body: &str) -> (u16, String) {
     if let Some(wait) = hub.knock(&req.name) {
         return (200, serde_json::json!({ "wait": wait }).to_string());
     }
+    if allow_relay {
+        let n_after = hub.len() + 1;
+        hub.maybe_publish_sfu(n_after, req.fallback);
+        if hub.wants_relay() || (req.fallback && hub.sfu_available()) {
+            hub.note_relay_viewer(&req.name);
+            return (200, r#"{"relay":true}"#.into());
+        }
+    }
     match hub.accept_offer(&req.sdp.to_string(), &req.name) {
-        Ok(answer) => (200, format!(r#"{{"answer":{answer}}}"#)),
+        Ok(answer) => {
+            if allow_relay {
+                hub.maybe_publish_sfu(hub.len(), false);
+            }
+            (200, format!(r#"{{"answer":{answer}}}"#))
+        }
         Err(e) => (
             409,
             serde_json::json!({ "error": e.to_string() }).to_string(),
@@ -130,6 +157,9 @@ impl HttpServer {
                                     E2EE_TRANSFORM_JS.to_string(),
                                     "text/javascript; charset=utf-8",
                                 ),
+                                (tiny_http::Method::Get, "/sfu.js") => {
+                                    (200, SFU_JS.to_string(), "text/javascript; charset=utf-8")
+                                }
                                 (tiny_http::Method::Post, "/offer") => {
                                     let mut body = String::new();
                                     if std::io::Read::read_to_string(
@@ -200,6 +230,29 @@ mod tests {
         assert!(super::token_eq("abc", "abc"));
         assert!(!super::token_eq("abc", "abd"));
         assert!(!super::token_eq("abc", "ab"));
+    }
+
+    #[test]
+    fn internet_offer_can_return_relay_instead_of_p2p() {
+        let hub = crate::rtc::Hub::new(4000, 0, 5, std::sync::Arc::new(|| {}));
+        hub.test_force_relay(true);
+        let body = serde_json::json!({
+            "sdp": {"type":"offer","sdp":"x"},
+            "name": "Ana",
+            "t": "tok"
+        });
+        let (st, r) = super::handle_offer_ex(&hub, "tok", &body.to_string(), true);
+        assert_eq!(st, 200);
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["relay"], true);
+        let peers = hub.peers();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].delivery, "relay");
+        // LAN path never relays even if the SFU is up.
+        let (st, r) = super::handle_offer(&hub, "tok", &body.to_string());
+        assert_ne!(st, 0);
+        let lan: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert!(lan.get("relay").is_none());
     }
 
     #[test]
@@ -334,6 +387,9 @@ mod tests {
         let (st, _, body) = get("/e2ee-transform.js");
         assert_eq!(st, 200);
         assert!(body.contains("onrtctransform"));
+        let (st, _, body) = get("/sfu.js");
+        assert_eq!(st, 200);
+        assert!(body.contains("action"));
         let (st, _, _) = get("/landing.css");
         assert_eq!(
             st, 404,

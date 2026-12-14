@@ -11,6 +11,7 @@
   },
   "vars": {
     "REALTIME_APP_ID": "",
+    "REALTIME_API_BASE": "https://rtc.live.cloudflare.com/v1",
     "BUDGET_GB_LIMIT": "900"
   },
   "durable_objects": {

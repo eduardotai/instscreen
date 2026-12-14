@@ -12,6 +12,7 @@ mod relay;
 mod replay;
 mod rtc;
 mod session;
+mod sfu;
 mod signal;
 mod stats;
 mod stun;

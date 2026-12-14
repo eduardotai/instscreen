@@ -1,0 +1,71 @@
+"use strict";
+// Mint Cloudflare Realtime sessions via the signaling Worker. The App Secret never reaches here.
+// Media on this path is SFrame-encrypted (e2ee.js). P2P stays DTLS-SRTP without this layer.
+
+const DIRECT_SLOTS = 3;
+const SWITCH_ALL_AT = 4;
+const PREPUBLISH_AT = 3;
+
+function signalHttpUrl(ws) {
+  const u = String(ws || "").trim().replace(/\/+$/, "");
+  if (u.startsWith("wss://")) return "https://" + u.slice(6);
+  if (/^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(u)) return "http://" + u.slice(5);
+  return "";
+}
+
+function sfuEndpoint(signalUrl, room) {
+  const http = signalHttpUrl(signalUrl);
+  if (!http || !room) return "";
+  return http + "/r/" + encodeURIComponent(room) + "/sfu";
+}
+
+async function sfuFetch(signalUrl, room, body, timeoutMs) {
+  const url = sfuEndpoint(signalUrl, room);
+  if (!url) throw new Error("servidor de sinalização inválido");
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
+  try {
+    const r = await fetch(url, {
+      method: body ? "POST" : "GET",
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const err = new Error(data.error || ("sfu " + r.status));
+      err.status = r.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function sfuHealth(signalUrl) {
+  const http = signalHttpUrl(signalUrl);
+  if (!http) return { sfu: false, budget_ok: false };
+  try {
+    const r = await fetch(http + "/health", { method: "GET" });
+    const data = await r.json().catch(() => ({}));
+    return { sfu: !!data.sfu, budget_ok: data.budget_ok !== false };
+  } catch {
+    return { sfu: false, budget_ok: false };
+  }
+}
+
+function sfuPlan(n, sfuOk) {
+  if (!sfuOk) return { publish: false, switchNew: false, relay: false };
+  return {
+    publish: n >= PREPUBLISH_AT,
+    switchNew: n >= SWITCH_ALL_AT,
+    relay: n >= SWITCH_ALL_AT,
+  };
+}
+
+window.instscreenSfu = {
+  DIRECT_SLOTS, SWITCH_ALL_AT, PREPUBLISH_AT,
+  signalHttpUrl, sfuEndpoint, sfuFetch, sfuHealth, sfuPlan,
+};

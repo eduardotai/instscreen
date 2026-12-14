@@ -1,5 +1,6 @@
 //! WebRTC fan-out: one str0m `Rtc` per viewer, all fed from the SAME encoded frames (D6).
-//! Media goes P2P (DTLS-SRTP); nothing passes through a server (N7).
+//! Direct viewers use DTLS-SRTP P2P. From the 4th internet viewer (and on ICE fail) the host
+//! publishes once to Cloudflare Realtime; that hop is SFrame-encrypted so the SFU never sees video.
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -11,9 +12,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use str0m::bwe::BweKind;
-use str0m::change::SdpOffer;
+use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::format::Codec;
-use str0m::media::{MediaKind, MediaTime, Mid, Pt};
+use str0m::media::{Direction, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 
@@ -136,8 +137,11 @@ pub struct PeerInfo {
     pub id: u64,
     pub name: String,
     pub connected: bool,
-    /// "IPv6 direto", "IPv4 (hole punch)", "rede local"...
+    /// "IPv6 direto", "IPv4 (hole punch)", "rede local", "relé Cloudflare"...
     pub route: String,
+    /// `"direct"` (P2P) or `"relay"` (SFrame through the SFU).
+    #[serde(default)]
+    pub delivery: String,
     pub rtt_ms: Option<u32>,
     pub bwe_kbps: Option<u32>,
     pub loss_pct: Option<f32>,
@@ -162,6 +166,19 @@ struct Peer {
     info: Arc<Mutex<PeerInfo>>,
     queued_video: Arc<AtomicUsize>,
     needs_kf: Arc<AtomicBool>,
+    /// SFU publisher: frames are SFrame-encrypted before write. Hidden from the viewer list.
+    sframe: bool,
+}
+
+#[derive(Default)]
+struct SfuCtl {
+    signal_url: String,
+    room: String,
+    token: String,
+    ready: bool,
+    publisher_up: bool,
+    starting: bool,
+    switch_new: bool,
 }
 
 /// Callbacks from peers back into the session (keyframe requests).
@@ -187,6 +204,10 @@ pub struct Hub {
     pub preset_kbps: Mutex<u32>,
     on_keyframe: KeyframeFn,
     qpc: QpcClock,
+    sfu: Mutex<SfuCtl>,
+    cryptor: Mutex<Option<crate::media::e2ee::FrameCryptor>>,
+    sframe_ctr: AtomicU64,
+    relay_viewers: Mutex<Vec<PeerInfo>>,
 }
 
 pub(crate) fn has_name(list: &[String], name: &str) -> bool {
@@ -223,20 +244,107 @@ impl Hub {
             preset_kbps: Mutex::new(preset_kbps),
             on_keyframe,
             qpc: QpcClock::new(),
+            sfu: Mutex::new(SfuCtl::default()),
+            cryptor: Mutex::new(None),
+            sframe_ctr: AtomicU64::new(1),
+            relay_viewers: Mutex::new(Vec::new()),
         })
     }
 
+    pub fn configure_sfu(&self, signal_url: String, room: String, token: String) {
+        {
+            let mut g = self.sfu.lock().unwrap();
+            g.signal_url = signal_url;
+            g.room = room;
+            g.token = token.clone();
+        }
+        *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&token));
+    }
+
+    pub fn wants_relay(&self) -> bool {
+        self.sfu.lock().unwrap().switch_new
+    }
+
+    pub fn sfu_available(&self) -> bool {
+        let g = self.sfu.lock().unwrap();
+        g.ready && g.publisher_up
+    }
+
+    pub fn note_relay_viewer(&self, name: &str) {
+        let id = self.next_id.fetch_add(1, Relaxed);
+        self.relay_viewers.lock().unwrap().push(PeerInfo {
+            id,
+            name: clean_name(name),
+            connected: true,
+            route: "relé Cloudflare".into(),
+            delivery: "relay".into(),
+            ..Default::default()
+        });
+    }
+
+    /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe.
+    pub fn maybe_publish_sfu(self: &Arc<Self>, n_after: usize, fallback: bool) {
+        let ready = self.sfu.lock().unwrap().ready;
+        let p = crate::media::hybrid::plan(n_after, ready);
+        if p.switch_new {
+            self.sfu.lock().unwrap().switch_new = true;
+        }
+        if p.publish || (fallback && crate::media::hybrid::ice_fail_relay(ready)) {
+            self.start_sfu_publisher();
+        }
+    }
+
+    pub fn refresh_sfu_health(&self) {
+        let url = self.sfu.lock().unwrap().signal_url.clone();
+        if url.is_empty() {
+            return;
+        }
+        if let Ok((sfu, budget)) = crate::sfu::probe_sfu(&url) {
+            self.sfu.lock().unwrap().ready = sfu && budget;
+        }
+    }
+
+    fn start_sfu_publisher(self: &Arc<Self>) {
+        {
+            let mut g = self.sfu.lock().unwrap();
+            if g.publisher_up || g.starting || !g.ready || g.signal_url.is_empty() {
+                return;
+            }
+            g.starting = true;
+        }
+        let hub = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("instscreen-sfu".into())
+            .spawn(move || {
+                if let Err(e) = run_sfu_publisher(&hub) {
+                    eprintln!("[sfu] publicação: {e:#}");
+                }
+                hub.sfu.lock().unwrap().starting = false;
+            });
+    }
+
     pub fn peers(&self) -> Vec<PeerInfo> {
-        self.peers
+        let mut out: Vec<PeerInfo> = self
+            .peers
             .lock()
             .unwrap()
             .iter()
+            .filter(|p| !p.sframe)
             .map(|p| p.info.lock().unwrap().clone())
-            .collect()
+            .collect();
+        out.extend(self.relay_viewers.lock().unwrap().iter().cloned());
+        out
     }
 
     pub fn len(&self) -> usize {
-        self.peer_count.load(Relaxed)
+        let rtc = self
+            .peers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| !p.sframe)
+            .count();
+        rtc + self.relay_viewers.lock().unwrap().len()
     }
 
     /// Number of connected peers without cloning `PeerInfo` structs.
@@ -255,17 +363,16 @@ impl Hub {
     /// Bitrate the encoder should use now (D6, D8).
     pub fn target_kbps(&self) -> u32 {
         let peers = self.peers();
+        let fanout = self.sfu.lock().unwrap().publisher_up;
         let bwes: Vec<Option<u32>> = peers
             .iter()
-            .filter(|p| p.connected)
+            .filter(|p| p.connected && p.delivery != "relay")
             .map(|p| p.bwe_kbps)
             .collect();
-        target_kbps(
-            *self.preset_kbps.lock().unwrap(),
-            &bwes,
-            *self.upload_kbps.lock().unwrap(),
-            bwes.len(),
-        )
+        let n = if fanout { 1 } else { bwes.len() };
+        let upload =
+            crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
+        target_kbps(*self.preset_kbps.lock().unwrap(), &bwes, upload, n)
     }
 
     #[cfg(test)]
@@ -293,6 +400,14 @@ impl Hub {
             });
             self.peer_count.store(peers.len(), Relaxed);
         }
+        self.relay_viewers.lock().unwrap().retain(|p| {
+            if p.id == id {
+                kicked.push(p.name.clone());
+                false
+            } else {
+                true
+            }
+        });
         if !kicked.is_empty() {
             let mut allowed = self.allowed.lock().unwrap();
             let mut banned = self.banned.lock().unwrap();
@@ -364,22 +479,39 @@ impl Hub {
             let _ = p.tx.send(Msg::Close);
         }
         self.peer_count.store(0, Relaxed);
+        self.relay_viewers.lock().unwrap().clear();
     }
 
     /// Same encoded access unit to every peer: one encode, zero extra copies (D6).
+    /// SFU peers get a SFrame-protected copy; P2P peers get the clear Annex-B (DTLS-SRTP).
     pub fn send_video(&self, data: Arc<[u8]>, capture_time_100ns: i64, keyframe: bool) {
         if self.peer_count.load(Relaxed) == 0 {
             return;
         }
+        let cryptor = self.cryptor.lock().unwrap().clone();
+        let mut sfu_payload: Option<Arc<[u8]>> = None;
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|p| {
             if !keyframe && p.queued_video.load(Relaxed) >= MAX_QUEUED_VIDEO {
                 p.needs_kf.store(true, Relaxed);
                 return true;
             }
+            let payload = if p.sframe {
+                let Some(c) = cryptor.as_ref() else {
+                    return true;
+                };
+                sfu_payload
+                    .get_or_insert_with(|| {
+                        let n = self.sframe_ctr.fetch_add(1, Relaxed);
+                        Arc::from(crate::media::e2ee::protect_annex_b(c, &data, n))
+                    })
+                    .clone()
+            } else {
+                data.clone()
+            };
             p.queued_video.fetch_add(1, Relaxed);
             if p.tx
-                .send(Msg::Video(data.clone(), capture_time_100ns, keyframe))
+                .send(Msg::Video(payload, capture_time_100ns, keyframe))
                 .is_err()
             {
                 p.queued_video.fetch_sub(1, Relaxed);
@@ -402,8 +534,25 @@ impl Hub {
             self.peer_count.store(0, Relaxed);
             return;
         }
+        let cryptor = self.cryptor.lock().unwrap().clone();
         let data: Arc<[u8]> = Arc::from(data);
-        peers.retain(|p| p.tx.send(Msg::Audio(data.clone(), rtp_time)).is_ok());
+        let mut sfu_payload: Option<Arc<[u8]>> = None;
+        peers.retain(|p| {
+            let payload = if p.sframe {
+                let Some(c) = cryptor.as_ref() else {
+                    return true;
+                };
+                sfu_payload
+                    .get_or_insert_with(|| {
+                        let n = self.sframe_ctr.fetch_add(1, Relaxed);
+                        Arc::from(crate::media::e2ee::protect_opus(c, &data, n))
+                    })
+                    .clone()
+            } else {
+                data.clone()
+            };
+            p.tx.send(Msg::Audio(payload, rtp_time)).is_ok()
+        });
         self.peer_count.store(peers.len(), Relaxed);
     }
 
@@ -415,13 +564,14 @@ impl Hub {
         }
         // Atomically reserve a slot before slow STUN gathering so concurrent offers cannot exceed max_peers.
         let mut guard = {
-            let peers = self.peers.lock().unwrap();
-            let active = peers.len() + self.joining.load(Relaxed);
-            if let Some(reason) = admission(
-                active,
-                *self.max_peers.lock().unwrap(),
+            let viewers = self.len();
+            let active = viewers + self.joining.load(Relaxed);
+            let fanout = self.sfu.lock().unwrap().publisher_up;
+            let upload = crate::media::hybrid::admission_upload_kbps(
                 *self.upload_kbps.lock().unwrap(),
-            ) {
+                fanout,
+            );
+            if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
                 bail!(reason);
             }
             self.joining.fetch_add(1, Relaxed);
@@ -448,6 +598,7 @@ impl Hub {
         let info = Arc::new(Mutex::new(PeerInfo {
             id,
             name: clean,
+            delivery: "direct".into(),
             ..Default::default()
         }));
         let queued_video = Arc::new(AtomicUsize::new(0));
@@ -468,6 +619,7 @@ impl Hub {
                 info: info.clone(),
                 queued_video: queued_video.clone(),
                 needs_kf: needs_kf.clone(),
+                sframe: false,
             });
             self.peer_count.store(peers.len(), Relaxed);
             guard.1 = false;
@@ -1016,6 +1168,98 @@ fn run_peer(
                 ((sent_bytes - sent_mark.1) as f64 * 8.0 / 1000.0 / dt) as u32;
             sent_mark = (Instant::now(), sent_bytes);
         }
+    }
+}
+
+fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
+    let (signal_url, room) = {
+        let g = hub.sfu.lock().unwrap();
+        (g.signal_url.clone(), g.room.clone())
+    };
+    let mut rtc = RtcConfig::new()
+        .clear_codecs()
+        .enable_h264(true)
+        .enable_opus(true, false)
+        .enable_bwe(None)
+        .set_stats_interval(Some(Duration::from_secs(1)))
+        .build(Instant::now());
+    let sockets = gather_candidates(&mut rtc)?;
+    let mut api = rtc.sdp_api();
+    let vmid = api.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+    let amid = api.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+    let (offer, pending) = api.apply().ok_or_else(|| anyhow!("oferta SFU vazia"))?;
+    let offer_json = serde_json::to_value(&offer)?;
+    let tracks = [
+        serde_json::json!({"location":"local","mid": vmid.to_string(), "trackName": "video"}),
+        serde_json::json!({"location":"local","mid": amid.to_string(), "trackName": "audio"}),
+    ];
+    let minted = crate::sfu::mint_publish(&signal_url, &room, &offer_json, &tracks)?;
+    let answer: SdpAnswer = serde_json::from_value(minted["sessionDescription"].clone())
+        .context("resposta SFU sem SDP")?;
+    rtc.sdp_api()
+        .accept_answer(pending, answer)
+        .map_err(|e| anyhow!("SDP SFU: {e}"))?;
+
+    let id = hub.next_id.fetch_add(1, Relaxed);
+    let info = Arc::new(Mutex::new(PeerInfo {
+        id,
+        name: "Relé".into(),
+        route: "relé Cloudflare".into(),
+        delivery: "relay".into(),
+        ..Default::default()
+    }));
+    let queued_video = Arc::new(AtomicUsize::new(0));
+    let needs_kf = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel::<Msg>();
+    let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
+    {
+        let tx = tx.clone();
+        spawn_udp_readers(&sockets, move |data, source, dest| {
+            tx.send(Msg::Packet { data, source, dest }).is_ok()
+        })?;
+    }
+    {
+        let mut peers = hub.peers.lock().unwrap();
+        peers.push(Peer {
+            tx,
+            info: info.clone(),
+            queued_video: queued_video.clone(),
+            needs_kf: needs_kf.clone(),
+            sframe: true,
+        });
+        hub.peer_count.store(peers.len(), Relaxed);
+    }
+    {
+        let mut g = hub.sfu.lock().unwrap();
+        g.publisher_up = true;
+        g.starting = false;
+        g.switch_new = crate::media::hybrid::plan(hub.len(), g.ready).switch_new;
+    }
+    (hub.on_keyframe)();
+    let r = run_peer(
+        rtc,
+        sockets,
+        rx,
+        info,
+        hub.on_keyframe.clone(),
+        hub.qpc,
+        queued_video,
+        needs_kf,
+    );
+    hub.sfu.lock().unwrap().publisher_up = false;
+    let mut peers = hub.peers.lock().unwrap();
+    peers.retain(|p| p.info.lock().unwrap().id != id);
+    hub.peer_count.store(peers.len(), Relaxed);
+    r
+}
+
+#[cfg(test)]
+impl Hub {
+    pub fn test_force_relay(&self, on: bool) {
+        let mut g = self.sfu.lock().unwrap();
+        g.ready = on;
+        g.publisher_up = on;
+        g.switch_new = on;
     }
 }
 

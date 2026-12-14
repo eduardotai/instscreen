@@ -1159,11 +1159,12 @@ impl App {
                                 .corner_radius(3)
                                 .inner_margin(Margin::symmetric(8, 3))
                                 .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!("Conexão direta · {}", st.route))
-                                            .size(12.5)
-                                            .color(tx()),
-                                    );
+                                    let label = if st.route.contains("relé") {
+                                        st.route.clone()
+                                    } else {
+                                        format!("Conexão direta · {}", st.route)
+                                    };
+                                    ui.label(RichText::new(label).size(12.5).color(tx()));
                                 });
                         }
                         if mode == CellMode::FocusMain && show_ui {

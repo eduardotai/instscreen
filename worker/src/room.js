@@ -23,6 +23,26 @@ export class Room extends DurableObject {
       if (request.method === "GET" && url.pathname.endsWith("/status")) {
         return Response.json(this.status());
       }
+      if (url.pathname.endsWith("/publisher")) {
+        if (request.method === "GET") {
+          const pub = (await this.ctx.storage.get("publisher")) || {};
+          return Response.json(pub);
+        }
+        if (request.method === "POST") {
+          const body = await request.json().catch(() => ({}));
+          const sessionId = String(body.sessionId || "");
+          if (!sessionId) {
+            return Response.json({ error: "sessionId" }, { status: 400 });
+          }
+          const pub = {
+            sessionId,
+            video: body.video || "video",
+            audio: body.audio || null,
+          };
+          await this.ctx.storage.put("publisher", pub);
+          return Response.json(pub);
+        }
+      }
       return new Response("Upgrade: websocket required", { status: 426 });
     }
 

@@ -163,16 +163,25 @@ impl Session {
             crate::signal::HttpServer::start(cfg.http_port, hub.clone(), room.token.clone())?;
         let lan_links = http.lan_links(&room.token);
         let (relay, internet_link) = match &cfg.relay {
-            Some(rc) => match crate::signal::Relay::start(rc.clone(), &room, {
-                let (hub, token) = (hub.clone(), room.token.clone());
-                Arc::new(move |body: &str| crate::signal::handle_offer(&hub, &token, body))
-            }) {
-                Ok(r) => (Some(r), Some(rc.link(&room))),
-                Err(e) => {
-                    eprintln!("[relay] indisponível: {e:#}");
-                    (None, None)
+            Some(rc) => {
+                hub.configure_sfu(rc.signal_url.clone(), room.id.clone(), room.token.clone());
+                let hub_health = hub.clone();
+                let _ = std::thread::Builder::new()
+                    .name("instscreen-sfu-health".into())
+                    .spawn(move || hub_health.refresh_sfu_health());
+                match crate::signal::Relay::start(rc.clone(), &room, {
+                    let (hub, token) = (hub.clone(), room.token.clone());
+                    Arc::new(move |body: &str| {
+                        crate::signal::handle_offer_ex(&hub, &token, body, true)
+                    })
+                }) {
+                    Ok(r) => (Some(r), Some(rc.link(&room))),
+                    Err(e) => {
+                        eprintln!("[relay] indisponível: {e:#}");
+                        (None, None)
+                    }
                 }
-            },
+            }
             None => (None, None),
         };
 

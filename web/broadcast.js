@@ -214,6 +214,45 @@
 
       const peers = new Map(); // id -> { id, name, pc, videoSender, connected, discTimer }
       let stopped = false;
+      let sfuPc = null;
+      let sfuOk = false;
+      const sigUrl = (typeof window.SIGNAL_URL === "string" && window.SIGNAL_URL) || "wss://sinal.instscreen.com.br";
+      if (window.instscreenSfu) {
+        window.instscreenSfu.sfuHealth(sigUrl).then(h => { sfuOk = !!(h.sfu && h.budget_ok); }).catch(() => {});
+      }
+
+      const canSfu = () => sfuOk && window.instscreenE2ee && window.instscreenE2ee.supportsEncodedTransform && window.instscreenE2ee.supportsEncodedTransform();
+
+      const ensurePublish = async () => {
+        if (stopped || sfuPc || !canSfu() || !window.instscreenSfu) return;
+        try {
+          const worker = window.instscreenE2ee.e2eeWorker(token);
+          sfuPc = new RTCPeerConnection({ iceServers: ICE });
+          const vt = sfuPc.addTransceiver(videoTrack, { direction: "sendonly" });
+          preferH264(vt);
+          window.instscreenE2ee.attachSenderE2ee(vt.sender, worker);
+          if (audioTrack) {
+            const at = sfuPc.addTransceiver(audioTrack, { direction: "sendonly" });
+            window.instscreenE2ee.attachSenderE2ee(at.sender, worker);
+          }
+          await sfuPc.setLocalDescription(await sfuPc.createOffer());
+          await waitGathering(sfuPc, 2500);
+          const tracks = sfuPc.getTransceivers().map(t => ({
+            location: "local",
+            mid: t.mid,
+            trackName: (t.receiver && t.receiver.track && t.receiver.track.kind) === "audio" ? "audio" : "video",
+          }));
+          const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, {
+            action: "publish",
+            sessionDescription: { type: sfuPc.localDescription.type, sdp: sfuPc.localDescription.sdp },
+            tracks,
+          });
+          await sfuPc.setRemoteDescription(minted.sessionDescription);
+        } catch (e) {
+          try { if (sfuPc) sfuPc.close(); } catch {}
+          sfuPc = null;
+        }
+      };
       let statsBusy = false;
       let peerSeq = 0;
       let prevBytes = 0, prevTs = 0;
@@ -271,6 +310,14 @@
         if (peers.size >= maxViewers) {
           return { error: `Sala cheia (máximo ${maxViewers} viewers pelo navegador).` };
         }
+        const incoming = peers.size + 1;
+        const plan = window.instscreenSfu ? window.instscreenSfu.sfuPlan(incoming, canSfu()) : { publish: false, switchNew: false };
+        if (plan.publish || plan.switchNew || body.fallback) {
+          await ensurePublish();
+        }
+        if ((plan.switchNew || body.fallback) && sfuPc) {
+          return { relay: true };
+        }
         const id = ++peerSeq;
         const name = String(body.name || "Amigo").trim().slice(0, 24) || "Amigo";
         const pc = new RTCPeerConnection({ iceServers: ICE });
@@ -287,6 +334,9 @@
               lastStats.viewers = [...peers.values()].filter(x => x.connected).length;
               applyBitrates();
               notify();
+              if (window.instscreenSfu && window.instscreenSfu.sfuPlan(lastStats.viewers, canSfu()).publish) {
+                ensurePublish();
+              }
             }
           } else if (st === "failed" || st === "closed") {
             removePeer(id);
@@ -405,6 +455,8 @@
         try { videoTrack.removeEventListener("ended", stop); } catch {}
         stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
         try { relay.stop(); } catch {}
+        try { if (sfuPc) sfuPc.close(); } catch {}
+        sfuPc = null;
         for (const id of [...peers.keys()]) removePeer(id);
         if (typeof opts.onEnd === "function") {
           try { opts.onEnd(controller); } catch {}

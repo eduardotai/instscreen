@@ -10,7 +10,7 @@ use std::sync::mpsc::{RecvTimeoutError, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use str0m::change::SdpAnswer;
+use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, IceConnectionState, Input, Output, RtcConfig};
@@ -236,11 +236,16 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
     let mut retries = 0u64;
     let mut ever_live = false;
     loop {
-        match step_watch_retry(
-            session(ctx, link, name, brokers, signal_url),
-            &mut ever_live,
-            &mut retries,
-        ) {
+        let attempt = match session(ctx, link, name, brokers, signal_url) {
+            Err((End::Ice { .. }, false)) if matches!(link, Link::Internet { .. }) => {
+                ctx.set(Phase::Connecting(
+                    "Conexão direta falhou. Tentando relé cifrado…".into(),
+                ));
+                sfu_play(ctx, link, signal_url)
+            }
+            other => other,
+        };
+        match step_watch_retry(attempt, &mut ever_live, &mut retries) {
             RetryStep::Stop => return,
             RetryStep::Wait(msg) => {
                 ctx.set(Phase::Connecting(msg));
@@ -392,6 +397,9 @@ fn session(
     if let Some(e) = res["error"].as_str() {
         return Err((End::Refused(e.to_string()), false));
     }
+    if res["relay"].as_bool() == Some(true) {
+        return sfu_play(ctx, link, signal_url);
+    }
     let remote_v6 = res["answer"]["sdp"].as_str().is_some_and(sdp_has_ipv6);
     let answer: SdpAnswer =
         serde_json::from_value(res["answer"].clone()).map_err(|e| sig(e.into()))?;
@@ -402,18 +410,67 @@ fn session(
         return Err((End::Stopped, false));
     }
     ctx.set(Phase::Connecting("Abrindo conexão direta…".into()));
-    run(ctx, rtc, sockets, vmid, amid, local_v6, remote_v6)
+    run(
+        ctx,
+        rtc,
+        sockets,
+        Some(vmid),
+        Some(amid),
+        local_v6,
+        remote_v6,
+        false,
+        token,
+    )
 }
 
+fn sfu_play(ctx: &Ctx, link: &Link, signal_url: &str) -> std::result::Result<(), (End, bool)> {
+    let sig = |e: anyhow::Error| (End::Signal(format!("{e:#}")), false);
+    let Link::Internet { room, token } = link else {
+        return Err((End::Signal("relé só na internet".into()), false));
+    };
+    ctx.set(Phase::Connecting("Abrindo relé cifrado…".into()));
+    let minted = crate::sfu::mint_play(signal_url, room).map_err(sig)?;
+    let offer: SdpOffer =
+        serde_json::from_value(minted["sessionDescription"].clone()).map_err(|e| sig(e.into()))?;
+    let session_id = minted["sessionId"]
+        .as_str()
+        .ok_or_else(|| sig(anyhow!("relé sem sessionId")))?
+        .to_string();
+    let mut rtc = RtcConfig::new()
+        .clear_codecs()
+        .enable_h264(true)
+        .enable_opus(true, false)
+        .set_reordering_size_audio(2)
+        .set_reordering_timeout_audio(Some(Duration::from_millis(40)))
+        .set_reordering_size_video(8)
+        .set_stats_interval(Some(Duration::from_secs(1)))
+        .build(Instant::now());
+    let sockets = crate::rtc::gather_candidates(&mut rtc).map_err(sig)?;
+    let answer = rtc
+        .sdp_api()
+        .accept_offer(offer)
+        .map_err(|e| sig(anyhow!("SDP: {e}")))?;
+    let answer_json = serde_json::to_value(&answer).map_err(|e| sig(e.into()))?;
+    crate::sfu::mint_answer(signal_url, room, &session_id, &answer_json).map_err(sig)?;
+    if ctx.stop.load(Relaxed) {
+        return Err((End::Stopped, false));
+    }
+    run(ctx, rtc, sockets, None, None, false, false, true, token)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run(
     ctx: &Ctx,
     mut rtc: str0m::Rtc,
     sockets: Vec<UdpSocket>,
-    vmid: Mid,
-    amid: Mid,
+    mut vmid: Option<Mid>,
+    mut amid: Option<Mid>,
     local_v6: bool,
     remote_v6: bool,
+    sframe: bool,
+    token: &str,
 ) -> std::result::Result<(), (End, bool)> {
+    let cryptor = sframe.then(|| crate::media::e2ee::FrameCryptor::new(token));
     let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
     let sock_map: Vec<(SocketAddr, Arc<UdpSocket>)> = sockets
         .iter()
@@ -498,13 +555,31 @@ fn run(
                         disconnected_at = None;
                         ctx.set(Phase::Live);
                     }
-                    Event::MediaData(d) if d.mid == vmid => {
+                    Event::MediaAdded(m) => {
+                        if m.kind == MediaKind::Video {
+                            vmid = Some(m.mid);
+                        } else if m.kind == MediaKind::Audio {
+                            amid = Some(m.mid);
+                        }
+                    }
+                    Event::MediaData(d) if vmid == Some(d.mid) => {
                         bytes += d.data.len() as u64;
                         if !d.contiguous && !decoder_dead {
                             need_kf.store(true, Relaxed);
                         }
+                        let payload: Arc<[u8]> = if let Some(c) = cryptor.as_ref() {
+                            match crate::media::e2ee::unprotect_video(c, &d.data) {
+                                Some(p) => Arc::from(p),
+                                None => {
+                                    need_kf.store(true, Relaxed);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            d.data
+                        };
                         if !decoder_dead {
-                            match vtx.try_send(d.data) {
+                            match vtx.try_send(payload) {
                                 Ok(()) => {}
                                 Err(TrySendError::Full(_)) => need_kf.store(true, Relaxed),
                                 Err(TrySendError::Disconnected(_)) => {
@@ -514,26 +589,40 @@ fn run(
                             }
                         }
                     }
-                    Event::MediaData(d) if d.mid == amid => {
+                    Event::MediaData(d) if amid == Some(d.mid) => {
                         bytes += d.data.len() as u64;
+                        let pkt: Arc<[u8]> = if let Some(c) = cryptor.as_ref() {
+                            match crate::media::e2ee::unprotect_opus(c, &d.data) {
+                                Some(p) => Arc::from(p),
+                                None => continue,
+                            }
+                        } else {
+                            d.data
+                        };
                         if let (Some(dec), Some(out)) = (opus.as_mut(), audio.as_ref()) {
                             if !d.contiguous
                                 && let Ok(n) = dec.decode(&[], 960, &mut pcm)
                             {
                                 out.push(&pcm[..n * 2]);
                             }
-                            if let Ok(n) = dec.decode(&d.data, 5760, &mut pcm) {
+                            if let Ok(n) = dec.decode(&pkt, 5760, &mut pcm) {
                                 out.push(&pcm[..n * 2]);
                             }
                         }
                     }
                     Event::PeerStats(s) => {
                         let mut st = ctx.stats.lock().unwrap();
+                        if sframe {
+                            st.route = "relé Cloudflare".into();
+                        }
                         if let Some(pair) = &s.selected_candidate_pair {
                             if let Some(r) = pair.current_round_trip_time {
                                 st.rtt_ms = Some(r.as_millis() as u32);
                             }
-                            st.route = crate::rtc::route_label(pair.local.addr, pair.remote.addr);
+                            if !sframe {
+                                st.route =
+                                    crate::rtc::route_label(pair.local.addr, pair.remote.addr);
+                            }
                         }
                         if let Some(r) = s.rtt {
                             st.rtt_ms = Some(r.as_millis() as u32);
@@ -590,7 +679,8 @@ fn run(
             && !decoder_dead
             && need_kf.load(Relaxed)
             && last_kf.elapsed() > Duration::from_millis(500)
-            && let Some(mut w) = rtc.writer(vmid)
+            && let Some(mid) = vmid
+            && let Some(mut w) = rtc.writer(mid)
             && w.request_keyframe(None, KeyframeRequestKind::Pli).is_ok()
         {
             need_kf.store(false, Relaxed);

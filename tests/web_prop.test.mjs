@@ -578,6 +578,7 @@ test("servidor.html is a sunset page and old share hashes still redirect to the 
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
+  assert.equal(INDEX_HTML.includes("Nesta versão não há relé"), false);
   assert.match(INDEX_HTML, /Toca pra ativar o som/);
   assert.match(INDEX_HTML, /Não deu pra conectar direto/);
 });
@@ -856,5 +857,25 @@ test("web/e2ee.js SFrame-style NAL encrypt keeps headers and roundtrips", async 
   assert.deepEqual(await e.unprotectOpus(key, op), opus);
   assert.match(INDEX_HTML, /e2ee\.js/);
   assert.match(TRANSMITIR_HTML, /e2ee\.js/);
+  assert.match(INDEX_HTML, /sfu\.js/);
+  assert.match(TRANSMITIR_HTML, /sfu\.js/);
+});
+
+test("web/sfu.js plan matches DIRECT_SLOTS=3 / SWITCH_ALL_AT=4", () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, "sfu.js"), "utf8");
+  const ctx = vm.createContext({ window: {}, fetch: async () => ({ ok: false, json: async () => ({}) }) });
+  vm.runInContext(src, ctx);
+  const api = ctx.window.instscreenSfu;
+  assert.equal(api.DIRECT_SLOTS, 3);
+  assert.equal(api.SWITCH_ALL_AT, 4);
+  const p3 = api.sfuPlan(3, true);
+  assert.equal(p3.publish, true);
+  assert.equal(p3.switchNew, false);
+  assert.equal(p3.relay, false);
+  assert.equal(api.sfuPlan(4, true).relay, true);
+  assert.equal(api.sfuPlan(10, false).relay, false);
+  assert.equal(api.signalHttpUrl("wss://sinal.instscreen.com.br"), "https://sinal.instscreen.com.br");
+  assert.equal(api.signalHttpUrl("ws://127.0.0.1:8788"), "http://127.0.0.1:8788");
+  assert.equal(api.signalHttpUrl("ws://evil.example"), "");
 });
 
