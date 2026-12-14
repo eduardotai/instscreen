@@ -18,6 +18,8 @@ pub use crate::relay::{Relay, RelayConfig};
 /// LAN links (`http://ip:port/#t=`) still hit `/` — the fragment never reaches HTTP.
 pub const VIEWER_HTML: &str = include_str!("../web/index.html");
 pub const RELAY_JS: &str = include_str!("../web/relay.js");
+pub const E2EE_JS: &str = include_str!("../web/e2ee.js");
+pub const E2EE_TRANSFORM_JS: &str = include_str!("../web/e2ee-transform.js");
 
 pub struct HttpServer {
     server: Arc<tiny_http::Server>,
@@ -120,6 +122,14 @@ impl HttpServer {
                                 (tiny_http::Method::Get, "/relay.js") => {
                                     (200, RELAY_JS.to_string(), "text/javascript; charset=utf-8")
                                 }
+                                (tiny_http::Method::Get, "/e2ee.js") => {
+                                    (200, E2EE_JS.to_string(), "text/javascript; charset=utf-8")
+                                }
+                                (tiny_http::Method::Get, "/e2ee-transform.js") => (
+                                    200,
+                                    E2EE_TRANSFORM_JS.to_string(),
+                                    "text/javascript; charset=utf-8",
+                                ),
                                 (tiny_http::Method::Post, "/offer") => {
                                     let mut body = String::new();
                                     if std::io::Read::read_to_string(
@@ -318,6 +328,12 @@ mod tests {
         assert_eq!(st, 200);
         assert!(ctype.to_ascii_lowercase().contains("javascript"));
         assert!(body.contains("BROKERS"));
+        let (st, _, body) = get("/e2ee.js");
+        assert_eq!(st, 200);
+        assert!(body.contains("instscreen-sframe-v1"));
+        let (st, _, body) = get("/e2ee-transform.js");
+        assert_eq!(st, 200);
+        assert!(body.contains("onrtctransform"));
         let (st, _, _) = get("/landing.css");
         assert_eq!(
             st, 404,

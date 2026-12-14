@@ -1,0 +1,285 @@
+"use strict";
+// SFrame-style media E2EE (must match src/media/e2ee.rs). Used on the SFU path only.
+// P2P stays DTLS-SRTP without this layer so older browsers still work.
+const te = new TextEncoder();
+const VERSION = 1;
+
+function encryptsNalType(t) { return t >= 1 && t <= 6; }
+
+async function mediaKey(token) {
+  const h = await crypto.subtle.digest("SHA-256", te.encode("instscreen-sframe-v1:" + token));
+  return crypto.subtle.importKey("raw", h, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function epbEncode(src) {
+  const out = [];
+  let zeros = 0;
+  for (let i = 0; i < src.length; i++) {
+    const b = src[i];
+    if (zeros >= 2 && b <= 3) { out.push(0x03); zeros = 0; }
+    out.push(b);
+    zeros = b === 0 ? zeros + 1 : 0;
+  }
+  return new Uint8Array(out);
+}
+
+function epbDecode(src) {
+  const out = [];
+  let zeros = 0;
+  for (let i = 0; i < src.length; i++) {
+    const b = src[i];
+    if (zeros >= 2 && b === 3 && i + 1 < src.length && src[i + 1] <= 3) { zeros = 0; continue; }
+    out.push(b);
+    zeros = b === 0 ? zeros + 1 : 0;
+  }
+  return new Uint8Array(out);
+}
+
+function nonce(counter, nalIdx) {
+  const n = new Uint8Array(12);
+  const v = BigInt(counter);
+  for (let i = 7; i >= 0; i--) n[i] = Number((v >> BigInt((7 - i) * 8)) & 0xffn);
+  n[8] = nalIdx & 0xff;
+  return n;
+}
+
+async function seal(key, n, aad, plain) {
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: n, additionalData: aad, tagLength: 128 }, key, plain));
+  return ct; // ciphertext||tag
+}
+
+async function open(key, n, aad, sealed) {
+  try {
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: n, additionalData: aad, tagLength: 128 }, key, sealed));
+  } catch { return null; }
+}
+
+async function protectPayload(key, header, counter, nalIdx, plain) {
+  const aad = new Uint8Array([VERSION, header]);
+  const sealed = await seal(key, nonce(counter, nalIdx), aad, plain);
+  const inner = new Uint8Array(1 + 8 + sealed.length);
+  inner[0] = VERSION;
+  const v = BigInt(counter);
+  for (let i = 7; i >= 0; i--) inner[1 + i] = Number((v >> BigInt((7 - i) * 8)) & 0xffn);
+  inner.set(sealed, 9);
+  return epbEncode(inner);
+}
+
+async function unprotectPayload(key, header, nalIdx, blob) {
+  const inner = epbDecode(blob);
+  if (inner.length < 1 + 8 + 16 || inner[0] !== VERSION) return null;
+  let counter = 0n;
+  for (let i = 0; i < 8; i++) counter = (counter << 8n) | BigInt(inner[1 + i]);
+  const aad = new Uint8Array([VERSION, header]);
+  return open(key, nonce(counter, nalIdx), aad, inner.subarray(9));
+}
+
+function findStart(data, from) {
+  const len = data.length;
+  let i = from;
+  while (i + 3 <= len) {
+    const b2 = data[i + 2];
+    if (b2 > 1) i += 3;
+    else if (b2 === 1) {
+      if (data[i] === 0 && data[i + 1] === 0) return i;
+      i += 3;
+    } else i += 1;
+  }
+  return -1;
+}
+
+function annexBNals(data) {
+  const out = [];
+  let sc = findStart(data, 0);
+  if (sc < 0) return out;
+  for (;;) {
+    const scLen = sc >= 1 && data[sc - 1] === 0 ? 4 : 3;
+    const scStart = sc + 3 - scLen;
+    const payloadStart = sc + 3;
+    const next = findStart(data, payloadStart);
+    let e = next < 0 ? data.length : next;
+    while (e > payloadStart && data[e - 1] === 0) e--;
+    if (payloadStart < e) out.push({ sc: data.subarray(scStart, payloadStart), nal: data.subarray(payloadStart, e) });
+    if (next < 0) break;
+    sc = next;
+  }
+  return out;
+}
+
+function concat(parts) {
+  let n = 0;
+  for (const p of parts) n += p.length;
+  const o = new Uint8Array(n);
+  let i = 0;
+  for (const p of parts) { o.set(p, i); i += p.length; }
+  return o;
+}
+
+async function protectAnnexB(key, au, counter) {
+  const nals = annexBNals(au);
+  if (!nals.length) return au;
+  const parts = [];
+  let idx = 0;
+  for (const { sc, nal } of nals) {
+    parts.push(sc);
+    if (!nal.length) continue;
+    const header = nal[0], ty = header & 0x1f;
+    if (encryptsNalType(ty) && nal.length > 1) {
+      parts.push(new Uint8Array([header]));
+      parts.push(await protectPayload(key, header, counter, idx, nal.subarray(1)));
+      idx = Math.min(idx + 1, 255);
+    } else parts.push(nal);
+  }
+  return concat(parts);
+}
+
+async function unprotectAnnexB(key, au) {
+  const nals = annexBNals(au);
+  if (!nals.length) return au;
+  const parts = [];
+  let idx = 0;
+  for (const { sc, nal } of nals) {
+    parts.push(sc);
+    if (!nal.length) continue;
+    const header = nal[0], ty = header & 0x1f;
+    if (encryptsNalType(ty) && nal.length > 1) {
+      const plain = await unprotectPayload(key, header, idx, nal.subarray(1));
+      if (!plain) return null;
+      parts.push(new Uint8Array([header]));
+      parts.push(plain);
+      idx = Math.min(idx + 1, 255);
+    } else parts.push(nal);
+  }
+  return concat(parts);
+}
+
+function avccNals(data) {
+  const out = [];
+  let i = 0;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  while (i + 4 <= data.length) {
+    const n = view.getUint32(i);
+    i += 4;
+    if (i + n > data.length) return null;
+    out.push(data.subarray(i, i + n));
+    i += n;
+  }
+  return i === data.length ? out : null;
+}
+
+async function protectAvcc(key, data, counter) {
+  const nals = avccNals(data);
+  if (!nals) return data;
+  const parts = [];
+  let idx = 0;
+  for (const nal of nals) {
+    let body;
+    if (nal.length && encryptsNalType(nal[0] & 0x1f) && nal.length > 1) {
+      const prot = await protectPayload(key, nal[0], counter, idx, nal.subarray(1));
+      body = concat([new Uint8Array([nal[0]]), prot]);
+      idx = Math.min(idx + 1, 255);
+    } else body = nal;
+    const hdr = new Uint8Array(4);
+    new DataView(hdr.buffer).setUint32(0, body.length);
+    parts.push(hdr, body);
+  }
+  return concat(parts);
+}
+
+async function unprotectAvcc(key, data) {
+  const nals = avccNals(data);
+  if (!nals) return null;
+  const parts = [];
+  let idx = 0;
+  for (const nal of nals) {
+    let body;
+    if (nal.length && encryptsNalType(nal[0] & 0x1f) && nal.length > 1) {
+      const plain = await unprotectPayload(key, nal[0], idx, nal.subarray(1));
+      if (!plain) return null;
+      body = concat([new Uint8Array([nal[0]]), plain]);
+      idx = Math.min(idx + 1, 255);
+    } else body = nal;
+    const hdr = new Uint8Array(4);
+    new DataView(hdr.buffer).setUint32(0, body.length);
+    parts.push(hdr, body);
+  }
+  return concat(parts);
+}
+
+function looksAnnexB(data) {
+  return data.length >= 4 && data[0] === 0 && data[1] === 0 && ((data[2] === 0 && data[3] === 1) || data[2] === 1);
+}
+
+async function protectVideo(key, data, counter) {
+  return looksAnnexB(data) ? protectAnnexB(key, data, counter) : protectAvcc(key, data, counter);
+}
+
+async function unprotectVideo(key, data) {
+  return looksAnnexB(data) ? unprotectAnnexB(key, data) : unprotectAvcc(key, data);
+}
+
+async function protectOpus(key, pkt, counter) {
+  const aad = new Uint8Array([VERSION, 0xff]);
+  const sealed = await seal(key, nonce(counter, 0xff), aad, pkt);
+  const out = new Uint8Array(1 + 8 + sealed.length);
+  out[0] = VERSION;
+  const v = BigInt(counter);
+  for (let i = 7; i >= 0; i--) out[1 + i] = Number((v >> BigInt((7 - i) * 8)) & 0xffn);
+  out.set(sealed, 9);
+  return out;
+}
+
+async function unprotectOpus(key, pkt) {
+  if (pkt.length < 1 + 8 + 16 || pkt[0] !== VERSION) return null;
+  let counter = 0n;
+  for (let i = 0; i < 8; i++) counter = (counter << 8n) | BigInt(pkt[1 + i]);
+  const aad = new Uint8Array([VERSION, 0xff]);
+  return open(key, nonce(Number(counter), 0xff), aad, pkt.subarray(9));
+}
+
+function supportsEncodedTransform() {
+  return typeof RTCRtpScriptTransform === "function"
+    || (typeof RTCRtpSender !== "undefined" && RTCRtpSender.prototype && typeof RTCRtpSender.prototype.createEncodedStreams === "function");
+}
+
+function attachSenderE2ee(sender, worker) {
+  if (!sender) return false;
+  if (typeof RTCRtpScriptTransform === "function") {
+    sender.transform = new RTCRtpScriptTransform(worker, { role: "encrypt", kind: (sender.track && sender.track.kind) || "video" });
+    return true;
+  }
+  if (typeof sender.createEncodedStreams === "function") {
+    worker.postMessage({ type: "pipe", role: "encrypt", kind: (sender.track && sender.track.kind) || "video", streams: sender.createEncodedStreams() }, {
+      // Chromium transferable streams
+    });
+    return true;
+  }
+  return false;
+}
+
+function attachReceiverE2ee(receiver, worker) {
+  if (!receiver) return false;
+  if (typeof RTCRtpScriptTransform === "function") {
+    receiver.transform = new RTCRtpScriptTransform(worker, { role: "decrypt", kind: (receiver.track && receiver.track.kind) || "video" });
+    return true;
+  }
+  if (typeof receiver.createEncodedStreams === "function") {
+    worker.postMessage({ type: "pipe", role: "decrypt", kind: (receiver.track && receiver.track.kind) || "video", streams: receiver.createEncodedStreams() });
+    return true;
+  }
+  return false;
+}
+
+function e2eeWorker(token) {
+  const w = new Worker("e2ee-transform.js");
+  w.postMessage({ type: "key", token });
+  return w;
+}
+
+const api = {
+  mediaKey, epbEncode, epbDecode, protectVideo, unprotectVideo, protectOpus, unprotectOpus,
+  protectAnnexB, unprotectAnnexB, encryptsNalType, supportsEncodedTransform, VERSION,
+  attachSenderE2ee, attachReceiverE2ee, e2eeWorker,
+};
+globalThis.instscreenE2ee = api;
+if (typeof window !== "undefined") window.instscreenE2ee = api;

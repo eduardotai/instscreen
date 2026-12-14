@@ -781,3 +781,51 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(landingCss, /--lp-font:/);
 });
 
+test("web/e2ee.js SFrame-style NAL encrypt keeps headers and roundtrips", async () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, "e2ee.js"), "utf8");
+  const ctx = vm.createContext({
+    crypto: webcrypto,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    DataView,
+    BigInt,
+    Number,
+    Math,
+    Worker: class {},
+    RTCRtpScriptTransform: undefined,
+    RTCRtpSender: undefined,
+    window: {},
+    globalThis: {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInContext(src, ctx);
+  const e = ctx.instscreenE2ee;
+  const rng = makeRng(909n);
+  const raw = rng.bytes(40);
+  raw[0] = 0; raw[1] = 0; raw[2] = 1; raw[3] = 2;
+  const enc = e.epbEncode(raw);
+  for (let i = 0; i + 3 <= enc.length; i++) {
+    assert.equal(enc[i] === 0 && enc[i + 1] === 0 && enc[i + 2] <= 1, false);
+  }
+  assert.deepEqual(e.epbDecode(enc), raw);
+
+  const key = await e.mediaKey("tok");
+  const au = new Uint8Array([
+    0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e,
+    0, 0, 1, 0x65, 0x88, 0x80, 0x00, 0x00, 0x01, 0xff,
+  ]);
+  const prot = await e.protectAnnexB(key, au, 7);
+  assert.equal(prot[4], 0x67);
+  const back = await e.unprotectAnnexB(key, prot);
+  assert.deepEqual(back, au);
+  const other = await e.mediaKey("other");
+  assert.equal(await e.unprotectAnnexB(other, prot), null);
+  const opus = new Uint8Array([0xfc, 1, 2, 3]);
+  const op = await e.protectOpus(key, opus, 3);
+  assert.deepEqual(await e.unprotectOpus(key, op), opus);
+  assert.match(INDEX_HTML, /e2ee\.js/);
+  assert.match(TRANSMITIR_HTML, /e2ee\.js/);
+});
+
