@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+SignPath artifact configuration for instScreen (Windows).
+The release workflow uploads target/release/instscreen.exe with actions/upload-artifact,
+which stores it as a ZIP archive, so the root element is <zip-file> and the .exe is inside.
+Metadata restrictions required by SignPath Foundation terms:
+  - product-name = project name (build.rs sets ProductName "instScreen")
+  - product-version = same value in each build, checked against the tag via the ${version} parameter
+    (build.rs sets ProductVersion and FileVersion to CARGO_PKG_VERSION, e.g. "0.11.1")
+Paste this as a Custom artifact configuration in the SignPath project (or keep it as the default).
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="instscreen.exe"
+             product-name="instScreen"
+             product-version="${version}"
+             file-version="${version}"
+             original-filename="instscreen.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

@@ -753,6 +753,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   const sitemap = fs.readFileSync(path.join(WEB_DIR, "sitemap.xml"), "utf8");
   assert.match(sitemap, /<loc>https:\/\/instscreen.com.br\/<\/loc>/);
   assert.match(sitemap, /<loc>https:\/\/instscreen.com.br\/transmitir.html<\/loc>/);
+  assert.match(sitemap, /<loc>https:\/\/instscreen.com.br\/privacidade.html<\/loc>/);
   assert.equal(sitemap.includes("servidor.html"), false);
   assert.equal(sitemap.includes("#s="), false);
 
@@ -776,7 +777,35 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(landingHtml, /Quem tem o link assiste/);
   assert.match(landingHtml, /Trata como senha/);
   assert.match(landingHtml, /O vídeo vai direto do teu PC pra quem assiste, cifrado/);
-  assert.match(landingHtml, /ele vê só IP e horário/);
+  assert.match(landingHtml, /eles veem só IP e horário/);
+  assert.match(landingHtml, /brokers MQTT públicos/);
+  assert.match(landingHtml, /sinal\.instscreen\.com\.br/);
+  assert.match(landingHtml, /AES-256-GCM/);
+  assert.match(landingHtml, /<h2>Code signing policy<\/h2>/);
+  assert.match(
+    landingHtml,
+    /Free code signing provided by <a href="https:\/\/signpath\.io\/"[^>]*>SignPath\.io<\/a>, certificate by <a href="https:\/\/signpath\.org\/"[^>]*>SignPath Foundation<\/a>\./,
+  );
+  assert.match(landingHtml, /@eduardotai/);
+  assert.match(landingHtml, /href="privacidade.html"/);
+  assert.equal(/servidor do instScreen/i.test(INDEX_HTML), false);
+  assert.equal(/servidor do instScreen/i.test(TRANSMITIR_HTML), false);
+  assert.match(TRANSMITIR_HTML, /brokers MQTT públicos/);
+  assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
+
+  const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
+  assert.match(privacyHtml, /<h2>Code signing policy<\/h2>/);
+  assert.match(privacyHtml, /Free code signing provided by/);
+  assert.match(privacyHtml, /brokers MQTT públicos/);
+  assert.match(privacyHtml, /sinal\.instscreen\.com\.br/);
+  assert.match(privacyHtml, /AES-256-GCM/);
+  assert.match(privacyHtml, /speed\.cloudflare\.com/);
+  assert.match(privacyHtml, /api\.github\.com/);
+  assert.match(privacyHtml, /SHA-256/);
+  assert.match(privacyHtml, /stun\.l\.google\.com/);
+  assert.equal(/nada passa por servidor/i.test(privacyHtml), false);
+  assert.match(privacyHtml, /<link rel="canonical" href="https:\/\/instscreen.com.br\/privacidade.html">/);
+
   const landingCss = fs.readFileSync(path.join(WEB_DIR, "landing.css"), "utf8");
   assert.match(landingCss, /--lp-font:/);
 });

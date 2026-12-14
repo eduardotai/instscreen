@@ -73,7 +73,7 @@
         <input type="checkbox" id="browserAudio" checked> Capturar áudio da aba ou sistema
       </label>
       <div class="note" id="browserNote">
-        Funciona sem instalar em Windows, macOS e Linux. O vídeo vai direto do teu navegador pra quem abre o link, cifrado. A conexão inicial passa pelo servidor do instScreen: ele vê só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
+        Funciona sem instalar em Windows, macOS e Linux. O vídeo vai direto do teu navegador pra quem abre o link, cifrado. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
       </div>
       <button class="btn primary" id="startBrowserBtn" type="button">Compartilhar tela e gerar link</button>
     </div>
@@ -148,6 +148,12 @@
     </div>
     <div class="viewers" id="viewerList"></div>
   </section>
+  <nav class="tx-foot" aria-label="Rodapé">
+    <a href="./">Início</a>
+    <a href="privacidade.html">Privacidade</a>
+    <a href="./#code-signing-policy">Code signing policy</a>
+    <a href="https://github.com/eduardotai/instscreen/releases/latest" rel="noopener">Baixar</a>
+  </nav>
 </div>
 
 <script src="relay.js"></script>

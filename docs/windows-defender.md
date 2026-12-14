@@ -54,15 +54,16 @@ secrets and signs in place when they are present; unsigned publish still works.
 
 ### SignPath Foundation (free for OSS)
 
-1. Apply: <https://signpath.org/open-source>
+1. Apply: <https://signpath.org/apply>
 2. Install the SignPath GitHub App on `eduardotai/instscreen`.
 3. Create a project `instscreen` and a `release-signing` policy (product name
    `instScreen`; the binary already carries ProductName/ProductVersion).
+   Artifact configuration: [`.signpath/artifact-configuration.xml`](../.signpath/artifact-configuration.xml).
 4. Repo secrets:
    - `SIGNPATH_API_TOKEN`
    - `SIGNPATH_ORGANIZATION_ID`
-5. Foundation terms also want a short code-signing / privacy note linked from
-   the download page — add that once the app is approved.
+5. Code signing policy and privacy statement are already on the README, the
+   site home/download section, and [docs/privacy.md](privacy.md).
 
 ### Azure Trusted Signing (cheap, Microsoft-issued)
 

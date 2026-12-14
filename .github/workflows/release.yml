@@ -35,11 +35,9 @@ jobs:
             "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-windows
-          cache-on-failure: true
-
+      # No rust-cache here: SignPath origin verification treats caches from
+      # earlier (possibly unsigned) builds as a reproducibility risk. CI jobs
+      # in ci.yml still use Swatinem/rust-cache.
       - run: cargo build --release --locked
 
       - name: Check VERSIONINFO
@@ -55,7 +53,7 @@ jobs:
       - name: Upload unsigned (SignPath input)
         if: env.SIGNPATH_API_TOKEN != ''
         id: unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: instscreen-windows-unsigned
           path: target/release/instscreen.exe
@@ -70,7 +68,7 @@ jobs:
 
       - name: Authenticode (SignPath)
         if: env.SIGNPATH_API_TOKEN != ''
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -78,9 +76,13 @@ jobs:
           signing-policy-slug: release-signing
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
+          # Manual approval is required for every OSS release, so the default
+          # 600 s wait would fail the job before an approver acts. 4 h, under
+          # the 6 h GitHub-hosted job limit.
+          wait-for-completion-timeout-in-seconds: 14400
           output-artifact-directory: signed
           parameters: |
-            version: ${{ env.SIGNPATH_VERSION }}
+            version: ${{ toJSON(env.SIGNPATH_VERSION) }}
 
       - name: Replace exe with SignPath-signed build
         if: env.SIGNPATH_API_TOKEN != ''
@@ -137,11 +139,7 @@ jobs:
           rustup default stable
           rustup show
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-linux
-          cache-on-failure: true
-
+      # No rust-cache: same origin-verification constraint as build-windows.
       - name: Build release binary
         run: cargo build --release --locked
 
@@ -176,6 +174,8 @@ jobs:
 
       - name: Create GitHub Release
         working-directory: dist
-        run: gh release create "$GITHUB_REF_NAME" instscreen.exe instscreen-linux-x86_64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES=$'Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy\nhttps://instscreen.com.br/#code-signing-policy\n'
+          gh release create "$GITHUB_REF_NAME" instscreen.exe instscreen-linux-x86_64.tar.gz SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --generate-notes --notes "$NOTES"
