@@ -389,7 +389,8 @@ mod tests {
         assert!(body.contains("onrtctransform"));
         let (st, _, body) = get("/sfu.js");
         assert_eq!(st, 200);
-        assert!(body.contains("action"));
+        assert!(body.contains("instscreenSfu"));
+        assert!(body.contains("DIRECT_SLOTS"));
         let (st, _, _) = get("/landing.css");
         assert_eq!(
             st, 404,
