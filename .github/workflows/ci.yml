@@ -93,7 +93,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf nodejs wayland libxkbcommon clang libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs
+        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf nodejs npm wayland libxkbcommon clang libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs
 
       - uses: actions/checkout@v7
 
