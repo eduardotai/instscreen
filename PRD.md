@@ -28,10 +28,10 @@ Isso se traduz em três regras técnicas:
 | D1 | Transmitir um **monitor inteiro** ou **uma janela específica**. |
 | D2 | Transmitir **o áudio do sistema** ou **o áudio de um único processo** (só o jogo, sem o Discord e sem a sua voz). |
 | D3 | Os amigos assistem **pelo navegador**, abrindo um link, sem instalar nada. |
-| D4 | Funcionar **pela internet em P2P puro**: o vídeo sai do upload do host e vai direto para cada viewer. Para lidar com o **CGNAT** (comum em operadoras brasileiras), usa **IPv6** quando existir e hole punching por STUN em IPv4. |
+| D4 | Funcionar **pela internet**: os 3 primeiros viewers em **P2P** (IPv6 quando existir, hole punching STUN em IPv4). Do 4º, e se o ICE falhar, o host publica **uma** cópia cifrada (SFrame) no relé Cloudflare Realtime e os amigos puxam de lá. |
 | D5 | Latência ponta a ponta **< 300 ms** em condições normais. |
-| D6 | Até **5 viewers ao mesmo tempo**, com **um único encode** (os mesmos pacotes são copiados para cada peer). O limite real é o upload do host: **bitrate ≈ 70% do upload ÷ nº de viewers**. |
-| D13 | **Custo de infraestrutura R$ 0** e sem cartão de crédito: nenhum servidor pago e nenhum serviço cobrado por uso. |
+| D6 | Até **5 viewers** por padrão (teto 10). **Um único encode**. Nos 3 primeiros o upload do host é **bitrate ≈ 70% do upload ÷ nº de viewers**. A partir do 4º o host sobe **uma** vez ao relé e o upload deixa de crescer. |
+| D13 | **Custo de infraestrutura R$ 0 no uso previsto**: sinalização e relé no plano grátis da Cloudflare. A guarda de orçamento recusa sessão nova de relé perto de 900 GB/mês (o free é 1 000 GB, depois US$ 0,05/GB). Sem cartão na conta, o relé simplesmente para. |
 | D7 | Qualidade configurável: 720p/1080p/1440p, 30/60 fps, e bitrate. |
 | D8 | **Adaptação automática**: com perda de pacotes ou falta de banda, reduz o bitrate sozinho em vez de travar. |
 | D9 | Sala protegida: link com token aleatório; o host vê quem entrou e pode expulsar. |
@@ -62,7 +62,7 @@ Medidas com [PresentMon](https://github.com/GameTechDev/PresentMon) / CapFrameX 
 | N4 | Fazer encode por software (x264 na CPU) como padrão. | Disputa a CPU com o jogo. Fica apenas como fallback explícito, com aviso. |
 | N5 | Transmitir sem indicador visível, ou começar a transmitir sozinho. | Privacidade. |
 | N6 | Alguém entrar na sala sem o link/token, ou ver a lista de salas. | Privacidade. Não existe descoberta pública. |
-| N7 | Vídeo ou áudio passando por qualquer servidor (SFU, TURN próprio, relay). | Custo zero (D13) e privacidade: a mídia é P2P e criptografada ponta a ponta (DTLS-SRTP). O signaling só troca SDP/ICE. |
+| N7 | Relé de mídia **sem** cifra de ponta a ponta (SFrame / RFC 9605). | A Cloudflare encaminha, mas não pode ver o vídeo. P2P continua DTLS-SRTP. O Worker guarda o App Secret; o cliente só recebe SDP. |
 | N11 | Depender de serviço que pede cartão, CNPJ ou cobra por uso. | D13. |
 | N8 | Viewer controlar o PC do host (mouse/teclado). | Está fora do escopo e é um risco de segurança. |
 | N9 | Telemetria ou envio de dados para terceiros. | — |
@@ -70,7 +70,7 @@ Medidas com [PresentMon](https://github.com/GameTechDev/PresentMon) / CapFrameX 
 
 ## 6. Fora do escopo do MVP (pode entrar depois)
 
-Chat de texto ou voz (vocês continuam usando o Discord para voz), gravação local, transmitir webcam, macOS/Linux como host, mais de 5 viewers ou SFU/servidor de mídia, relay TURN, HEVC/AV1, controle remoto, contas de usuário.
+Chat de texto ou voz (vocês continuam usando o Discord para voz), gravação local, transmitir webcam, macOS como host, HEVC/AV1, controle remoto, contas de usuário. Relé TURN próprio (o relé atual é o Cloudflare Realtime SFU com SFrame).
 
 ## 7. Arquitetura proposta
 
@@ -81,7 +81,7 @@ Chat de texto ou voz (vocês continuam usando o Discord para voz), gravação lo
 │        │ (fica na GPU)                    │          │ (H.264 + Opus)  │
 │        ▼                                  │  WebRTC  │                 │
 │ Media Foundation HW MFT (NVENC/AMF/QSV)   │ ───────► │                 │
-│        │ H.264 (NALs)                     │ DTLS-SRTP│                 │
+│        │ H.264 (NALs)                     │ DTLS-SRTP│  ou SFrame+SFU  │
 │ WASAPI loopback (processo) ──► Opus       │          └─────────────────┘
 │        ▼                                  │                  ▲
 │ str0m (WebRTC sans-IO) ── fan-out p/ N    │  P2P     │                 │
@@ -107,9 +107,9 @@ Link da sala: `https://<pages>/#sala=<id>&t=<token>`. O token vai no **fragmento
 | Codec | H.264 baseline/main, low-latency, sem B-frames | É o único codec que todo navegador decodifica em hardware. |
 | Áudio | WASAPI process loopback (`AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`) + `rusty-opus` (Opus em Rust puro) | Padrão: sistema **menos o Discord** (exclui a árvore de processos dele), para não vazar a voz da call. Também há "só um app" e "todo o sistema". `rusty-opus` evita depender de cmake/libopus. |
 | Transporte | `str0m` (WebRTC em Rust, sans-IO) | Permite viewer no navegador, NAT traversal, criptografia, controle de congestionamento (TWCC) e pacotes NACK/PLI. |
-| Signaling | **Rede local:** HTTP do próprio app (`POST /offer`). **Internet:** 3 brokers MQTT públicos via WebSocket (EMQX, HiveMQ, Mosquitto), com mensagens cifradas em AES-256-GCM (chave = SHA-256 do token) | Não precisa de conta nem de deploy (D13, N11). O broker só vê bytes cifrados de alguns KB. Usar 3 brokers dá redundância. Trocar por um mosquitto em VPS própria é só mudar a config. |
+| Signaling | **Rede local:** HTTP do próprio app (`POST /offer`). **Internet:** Cloudflare Worker + Durable Object (`wss://sinal.instscreen.com.br`, só 443), AES-256-GCM com a chave no `#k=` (legado `#t=`). Brokers MQTT públicos de reserva se o Worker estiver fora. | O Worker só vê o id de rota `#s=` e o ciphertext. MQTT fica até o Worker estar no ar (merge-safe). |
 | Página do viewer | HTML/JS estático no GitHub Pages | Grátis. O host atrás de CGNAT não consegue servir HTTP para a internet. |
-| NAT | IPv6 + STUN público, sem TURN | Muitas operadoras brasileiras (Vivo, Claro, TIM) já entregam IPv6, que não tem CGNAT. |
+| NAT / relé | IPv6 + STUN público; relé Cloudflare Realtime SFU (SFrame) do 4º viewer ou se o ICE falhar | Muitas operadoras brasileiras já entregam IPv6. O relé cobre CGNAT nos dois lados sem TURN. |
 | UI | Tray (`tray-icon`) + janela de config pequena (`egui`) | É leve; UI pesada roda junto com o jogo. |
 
 ### 7.1 Preparado para uma VPS futura (ex.: Hostinger, preço fixo)
@@ -142,7 +142,7 @@ Os três cabem em uma VPS de 1 a 2 vCPU com franquia fixa de tráfego. O requisi
 2. Encode H.264 por hardware com zero-copy (regras 1 e 2).
 3. Áudio do sistema ou de um processo, em Opus (D2).
 4. Viewer pelo navegador com um link (D3).
-5. Funcionar pela internet em P2P, com IPv6 e STUN (D4), e custo de infra R$ 0 (D13).
+5. Funcionar pela internet em P2P (até 3) e relé cifrado (do 4º / ICE fail) (D4), com custo de infra R$ 0 no uso previsto (D13).
 6. Até 5 viewers com um só encode, dentro do upload do host (D6).
 7. Presets de qualidade e bitrate adaptativo (D7, D8).
 8. Sala com token + kick (D9).
@@ -198,7 +198,7 @@ Cada checkpoint termina com algo **executável e medido**. Só se passa ao próx
 | Jogo em fullscreen exclusivo não aparecer no WGC. | Capturar o monitor (funciona com flip model/borderless); documentar. Fallback: DXGI Desktop Duplication. |
 | Encoder MF de algum fabricante com latência ruim. | CP0 mede isso; plano B é NVENC/AMF SDK direto. |
 | Upload do host insuficiente para 5 viewers (6 Mbps × 5 = 30 Mbps). | Bitrate dividido automaticamente (D6); preset 720p para upload baixo; recusar viewer quando não couber. |
-| **Sem TURN, alguns pares não conectam** (os dois sem IPv6 e com NAT simétrico/CGNAT restritivo). | IPv6 primeiro; mensagem de erro clara; documentar "ative o IPv6 no roteador". Se for muito comum no CP2, reavaliar um relay. |
+| **Sem IPv6 e com CGNAT nos dois lados, o P2P falha.** | O viewer tenta o relé cifrado. Se o Worker/SFU estiver fora ou o orçamento do mês estourar, a mensagem diz o motivo. |
 | Free plan da Cloudflare mudar ou exigir cartão. | Signaling é pequeno e trocável: plano B com relays públicos (Nostr/trackers). |
 | Navegador não aceitar o perfil H.264. | Fixar `profile-level-id=42e01f` / constrained baseline. |
 
@@ -208,7 +208,8 @@ Cada checkpoint termina com algo **executável e medido**. Só se passa ao próx
 
 ## 12. Decisões tomadas
 
-- **2026-11-28 — Distribuição P2P usando o upload do host, sem servidor de mídia.** Motivo: custo zero. SFU pago ou por uso foi descartado, e a Oracle Free também, porque pede CNPJ. Consequência: o número de viewers e a qualidade dependem do upload de quem transmite, e alguns pares sem IPv6 podem não conectar.
+- **2026-11-28 — Distribuição P2P usando o upload do host, sem servidor de mídia.** Motivo: custo zero. SFU pago ou por uso foi descartado, e a Oracle Free também, porque pede CNPJ. Consequência: o número de viewers e a qualidade dependem do upload de quem transmite, e alguns pares sem IPv6 podem não conectar. **Superado em 2026-12-14 (v0.12).**
+- **2026-12-14 — Relé híbrido cifrado (Cloudflare Realtime SFU + SFrame).** Até 3 viewers P2P; do 4º (e se o ICE falhar) o host publica uma vez, sempre com SFrame. Ingresso do SFU é grátis; guarda de orçamento a 900 GB/mês de egresso. Sinalização no Worker próprio; MQTT só de reserva. Nunca relé em claro.
 - **2026-11-28 — Arquitetura preparada para uma VPS de preço fixo (opcional)**, ver §7.1. Gatilho: M2.1 < 90%.
 - **2026-11-28 — Signaling pela internet via brokers MQTT públicos cifrados, em vez do Cloudflare Worker.** Motivo: funciona sem conta nem deploy. O Cloudflare exigiria conta e login. A página do viewer fica no GitHub Pages.
 - **2026-11-28 — H.264 Baseline por padrão.** É o perfil com mais compatibilidade de decodificação nos navegadores (inclusive Firefox/OpenH264). Testar High depois, porque rende ~10–15% menos bitrate.

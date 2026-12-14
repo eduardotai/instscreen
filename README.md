@@ -10,7 +10,7 @@
 
 Compartilhamento de tela, áudio, texto e voz entre amigos — **grátis, de código aberto**, escrito em Rust para Windows e Linux.
 
-O vídeo sai **do seu PC direto para cada amigo (P2P)**, cifrado, sem servidor de mídia e com custo de infra zero. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
+Até 3 amigos, o vídeo sai **do seu PC direto (P2P)**, cifrado com DTLS-SRTP. Com mais gente, ou se a conexão direta falhar, passa por um **relé da Cloudflare cifrado de ponta a ponta (SFrame)**: o relé encaminha mas não consegue ver a imagem. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
 
 ## Por que existe
 
@@ -22,10 +22,9 @@ Documentação interna do projeto: [PRD.md](PRD.md) (requisitos e decisões) e [
 
 - **Captura sem hook nem injeção** (`Windows.Graphics.Capture`): monitor, janela ou webcam. Seguro com anti-cheat porque não toca no processo do jogo.
 - **Frame na GPU até o encoder de hardware** (AMF, NVENC ou QuickSync via Media Foundation). Conversão BGRA → NV12 e o encode acontecem na VRAM (`VideoProcessorBlt` + `MFCreateDXGISurfaceBuffer`). Zero cópia GPU→CPU no caminho principal.
-- **1 encode para todos os amigos** (até 5 viewers por padrão; o teto da config é 10). Os mesmos NALs H.264 são enviados a cada peer.
+- **1 encode para todos os amigos** (até 5 viewers por padrão; o teto da config é 10). Os mesmos NALs H.264 vão a cada peer P2P; a partir do 4º, uma cópia SFrame sobe ao relé.
 - **Amigos assistem pelo navegador** (só o link) ou **pelo app** (aba Assistir). Mesmo link, mesmo protocolo.
 - **Áudio do sistema sem a voz do Discord**, só os apps que você marcar, ou nenhum. WASAPI loopback → Opus.
-- **Servidor próprio** (aba Servidor): canais de texto e de voz no PC de um dos amigos, cifrado de ponta a ponta, voz em pacotes de 10 ms, transmissão de tela dentro da chamada, importação de canais e histórico do Discord.
 - **Atalhos globais:** `Ctrl+Shift+L` inicia/para a transmissão; `Ctrl+Shift+G` pega o jogo em foco e o áudio dele; `Ctrl+Shift+R` salva o Instant Replay (buffer dos últimos N segundos já encoded, sem re-encode); `Ctrl+Shift+M` / `Ctrl+Shift+D` mutam / ensurdecem na chamada.
 - Um único `.exe`, sem instalador. Atualização opcional pelo GitHub Releases (SHA-256 conferido no download).
 
@@ -54,33 +53,15 @@ Quem tem o `instscreen.exe` cola o link na aba **Assistir**. Tela cheia com **F1
 
 Pelo terminal: `instscreen watch "<link>"`.
 
-### Servidor (texto e voz)
-
-1. Quem hospeda abre a aba **Servidor** e clica em **Abrir meu servidor**. Canais e mensagens ficam em `%APPDATA%\instScreen\servidor.json`; o código de convite não muda entre um dia e outro.
-2. **Convidar amigos** gera o link (`https://…/servidor.html#s=…&t=…`).
-3. Quem tem o app cola o link em **Servidor → Entrar**. Quem não tem abre no navegador (Chrome, Edge, Firefox ou celular): texto e voz, sem instalar. Quem entra recebe o histórico.
-
-Resumo do que o servidor faz (detalhe na interface):
-
-- Texto com reenvio até o host confirmar; reações, edição e exclusão no app.
-- Voz em canal: microfone só abre dentro do canal; mixagem no PC de quem assiste.
-- Transmitir a tela na chamada (qualidade e áudio vêm da aba Transmitir; o áudio da própria chamada é excluído para não haver eco).
-- Mensagens diretas, amigos, bloqueio, perfil (nome, foto até 2 MB, bio, status).
-- Anexos de até 25 MB, cifrados, cota de 2 GB no host (só no app por enquanto).
-- Importar canais e as últimas 1000 mensagens de um servidor do Discord (token usado só na hora, não fica salvo). Passo a passo: [discord.com/developers/applications](https://discord.com/developers/applications) → Bot (Reset Token + Message Content Intent) → OAuth2 com `bot`, View Channels e Read Message History → copiar o ID do servidor com o Modo Desenvolvedor.
-
-Quem hospeda precisa deixar o app aberto (pode ficar na bandeja). Fechando o servidor, todos saem; ao reabrir, tudo volta.
-
-Criptografia de texto: AES-256-GCM com a chave da sala. O `servidor.json` guarda só as caixas cifradas; o token fica protegido pelo DPAPI do Windows. Voz: Opus 10 ms, 64 kbps, FEC, AES-256-GCM no UDP; o host só repassa, não decodifica. Pelo navegador, a página fala WebRTC (DTLS) com o PC de quem hospeda (`src/web_bridge.rs`).
-
-Se ninguém conseguir entrar no servidor, vale o mesmo da seção abaixo. Uma terceira saída é abrir a **porta UDP 47800** no roteador de quem hospeda, apontando para o PC dele (`voice_host::DEFAULT_PORT`).
+A aba **Servidor** (texto/voz no PC de um amigo) saiu na v0.11. Links antigos de `servidor.html` abrem um aviso.
 
 ### O amigo não consegue conectar?
 
-Sem TURN, algumas combinações de rede não se conectam: os dois lados sem IPv6 e atrás de CGNAT restritivo. A página do amigo mostra o motivo. O que costuma resolver:
+Sem IPv6 nos dois lados e com CGNAT, a conexão direta pode falhar. A página tenta o **relé cifrado**. Se o Worker/SFU não estiver no ar ou o orçamento do mês tiver estourado, mostra o motivo. O que costuma resolver:
 
-1. **Ativar o IPv6 no roteador**, de um dos dois lados.
+1. **Ativar o IPv6 no roteador**, de um dos dois lados (fica no P2P, sem gastar o relé).
 2. Testar outra rede (ex.: o roteador do celular).
+3. Esperar o dono publicar o Worker + o app Realtime ([DEPLOY.md](DEPLOY.md)).
 
 ## Compilar o app nativo (Windows)
 
@@ -141,7 +122,7 @@ Há um build nativo para Linux (Wayland, testado no Omarchy com Hyprland): captu
 
 Guia completo (atalhos, regras de janela, áudio, aceleração e solução de problemas): [docs/linux.md](docs/linux.md).
 
-## App web (viewer e servidor no navegador)
+## App web (viewer e quem transmite no navegador)
 
 Não há `package.json` nem passo de build. A pasta `web/` é HTML/JS estático:
 
@@ -152,18 +133,19 @@ Não há `package.json` nem passo de build. A pasta `web/` é HTML/JS estático:
 | `web/privacidade.html` | Política de privacidade (PT-BR); o texto em inglês está em `docs/privacy.md`. |
 | `web/broadcast.js` | Captura e envio pelo navegador, e a ponte com o app nativo. |
 | `web/landing.css` | Estilo da landing; só é pedido quando não há fragmento de sala. |
-| `web/servidor.html` | UI do servidor (texto + voz) para quem não instalou o app. |
+| `web/servidor.html` | Aviso de que a aba Servidor saiu (v0.11); redireciona o viewer. |
 | `web/relay.js` | Sinalização: Worker próprio + MQTT de reserva, a mesma do `src/relay.rs`. |
+| `web/e2ee.js` / `web/sfu.js` | SFrame (RFC 9605) e mint do relé Realtime. |
 | `worker/` | Cloudflare Worker + Durable Object (`wss://sinal.instscreen.com.br`). Ver [DEPLOY.md](DEPLOY.md). |
 
 **Como roda de verdade**
 
 - **Rede local:** o próprio `instscreen.exe` serve `index.html` e `relay.js` por HTTP (`tiny_http`, porta padrão 8787, `src/signal.rs`). O link LAN aponta para o PC de quem transmite.
-- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A mídia **não** passa pelo GitHub: só a página estática. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora; vídeo e áudio vão P2P.
+- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A página estática **não** carrega o vídeo. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora. Vídeo e áudio vão P2P até 3 amigos; do 4º (ou se o ICE falhar) sobem cifrados (SFrame) ao relé Cloudflare Realtime.
 
 Para apontar o link de internet para outro host, troque `viewer_url` em `%APPDATA%\instScreen\config.json` (e, se for o caso, o campo equivalente na página).
 
-O navegador assiste, transmite tela ou câmera (`web/transmitir.html`) e entra no servidor hospedado por alguém com o app aberto. A captura sem hook com encode na GPU continua exclusiva do app para Windows.
+O navegador assiste e transmite tela ou câmera (`web/transmitir.html`). A captura sem hook com encode na GPU continua exclusiva do app nativo.
 
 Sinalização na internet precisa de contexto seguro (`https`): `crypto.subtle` é obrigatório em `web/relay.js`. Abrir o HTML como `file://` na internet não cifra o SDP.
 
@@ -173,26 +155,20 @@ Sinalização na internet precisa de contexto seguro (`https`): `crypto.subtle` 
 Seu PC: WGC → textura D3D11 → conversão NV12 na GPU → encoder H.264 de hardware ─┐
         WASAPI loopback → Opus ──────────────────────────────────────────────────┤
                                                                                  ▼
-                                                              str0m (WebRTC) → N amigos (P2P, DTLS-SRTP)
+                                                              str0m (WebRTC) → até 3 amigos (P2P, DTLS-SRTP)
+                                                              └─ do 4º / ICE fail → SFU (SFrame)
 Sinalização (só SDP/ICE, AES-256-GCM): LAN = HTTP do próprio app;
                                        internet = Worker (Durable Object) + MQTT de reserva.
 Página do viewer: web/index.html (app na LAN, https://instscreen.com.br/ na internet).
-Página do servidor: web/servidor.html. Sinalização compartilhada: web/relay.js.
-Viewer nativo (aba Assistir): mesma sinalização → str0m → decoder H.264 do Windows
-                              (Media Foundation, NV12) → shader na GPU (egui/OpenGL);
-                              Opus → WASAPI, jitter buffer de ~40 ms.
-Voz: mic WASAPI → Opus 10 ms (64 kbps, FEC) → AES-256-GCM → UDP → PC de quem hospeda
-     (só repassa) → cada amigo: um decoder e um buffer de 20 ms por pessoa, mixados.
-     Encontrar o host: STUN + endereços cifrados nos brokers MQTT + furo de NAT.
-Texto: pedidos cifrados no mesmo UDP; o host numera (servidor.json, só caixas cifradas)
-       e cada amigo busca o que falta (sync) e reenvia até aparecer no histórico.
-Navegador no servidor: WebRTC (data channel + 1 trilha Opus) até o host
-                       → um cliente de voz dentro do app (src/web_bridge.rs).
+Sinalização compartilhada: web/relay.js. Relé: worker/ + web/sfu.js + src/media/e2ee.rs.
+Viewer nativo (aba Assistir): mesma sinalização → str0m → decoder H.264
+                              (SFrame unprotect no caminho do relé) → shader na GPU;
+                              Opus → saída de áudio, jitter buffer de ~40 ms.
 ```
 
 - A chave da sala vai no `#k=` (legado `#t=`), que o navegador **não** envia a servidor nenhum. O Worker só vê o id de rota `#s=` e o ciphertext.
 - Quem foi expulso não volta com o mesmo nome durante a transmissão.
-- Brokers, `signal_url`, STUN e URL da página estão em `%APPDATA%\instScreen\config.json` (Linux: XDG). Sem o Worker publicado, o app cai nos brokers MQTT. TURN/SFU ainda não entram neste PR.
+- Brokers, `signal_url`, STUN e URL da página estão em `%APPDATA%\instScreen\config.json` (Linux: XDG). Sem o Worker publicado, o app cai nos brokers MQTT e fica só em P2P. Relé SFU: ver [DEPLOY.md](DEPLOY.md).
 
 Threads de captura, encode, rede e áudio rodam em prioridade `BELOW_NORMAL` (`src/prio.rs`): o jogo fica na frente. Tela estática reenvia o último frame a 5 fps. Fila curta: se o encoder atrasar, o frame cai; a pipeline não espera a rede.
 
@@ -211,7 +187,7 @@ Isso está no código, não só no texto:
 | Sem B-frames, low-latency, Baseline | `src/encoder.rs` | Compatível com Firefox/OpenH264; menos atraso. |
 | 1 encode, fan-out dos mesmos NALs | `src/rtc.rs` | Custo de encode não cresce com o nº de viewers. |
 | Threads abaixo do normal | `src/prio.rs` | MMCSS “Capture” subiria a prioridade e disputaria o jogo. |
-| Sem TURN / sem SFU | `src/relay.rs`, PRD N7 | Mídia P2P; infra R$ 0. |
+| Relé só com SFrame | `src/media/e2ee.rs`, PRD N7 | Cloudflare encaminha, não vê a imagem. |
 
 **Números medidos** (não inventados). PC de desenvolvimento em 2026-11-28, Ryzen 7 5700X3D + RX 9070 XT (AMF / `AMDh264Encoder`), stream 1080p60 6 Mbps. Tabela completa e protocolo A/B em [METRICS.md](METRICS.md). CSVs em `bench/results/`.
 
@@ -240,7 +216,7 @@ Issues e PRs em [eduardotai/instscreen](https://github.com/eduardotai/instscreen
 
 1. Fork e branch a partir de `master`.
 2. App nativo: Windows + `cargo test --release --locked` (é o que o CI roda). `cargo fmt` / `clippy` ainda não estão no workflow.
-3. Páginas web: edite `web/index.html` (landing + viewer), `web/landing.css`, `web/servidor.html` e `web/relay.js`. Worker: `cd worker && npm test`. O `include_str!` em `src/signal.rs` embute o HTML no `.exe` — mude os dois lados se o protocolo de sinalização mudar. Links novos são `…/#s=…&k=…` (`#t=` ainda é aceito); LAN continua `http://ip:porta/#t=`.
+3. Páginas web: edite `web/index.html` (landing + viewer), `web/landing.css` e `web/relay.js`. Worker: `cd worker && npm test`. O `include_str!` em `src/signal.rs` embute o HTML no `.exe` — mude os dois lados se o protocolo de sinalização mudar. Links novos são `…/#s=…&k=…` (`#t=` ainda é aceito); LAN continua `http://ip:porta/#t=`. Nunca escrever “nada passa por servidor”.
 4. Métricas novas: protocolo em METRICS.md; CSVs em `bench/results/`. Não invente números no README.
 5. Backlog conhecido: [IMPROVEMENTS.md](IMPROVEMENTS.md).
 

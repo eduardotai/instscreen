@@ -11,7 +11,7 @@ No dashboard ([Workers & Pages](https://dash.cloudflare.com/)):
 1. Crie um Worker chamado `instscreen-signal` (ou use `npx wrangler deploy` na pasta `worker/`).
 2. A config em `worker/wrangler.jsonc` cria duas classes SQLite (plano Free):
    - `Room` — um Durable Object por `#s=` (WebSocket em hibernação)
-   - `Budget` — uso estimado do relé SFU no mês (PR do relé)
+   - `Budget` — uso estimado do relé SFU no mês
 3. Domínio: DNS CNAME `sinal.instscreen.com.br` → o Worker (Custom Domain no Worker, só porta 443 / WSS).
 4. Segredos e vars:
 
@@ -19,7 +19,7 @@ No dashboard ([Workers & Pages](https://dash.cloudflare.com/)):
 cd worker
 npx wrangler login
 npx wrangler deploy
-# Relé SFU (depois, PR híbrido) — o App Secret NÃO vai no git:
+# Relé SFU — o App Secret NÃO vai no git:
 npx wrangler secret put REALTIME_APP_SECRET
 ```
 

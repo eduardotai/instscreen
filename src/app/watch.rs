@@ -488,7 +488,7 @@ impl App {
                 facts_row(
                     ui,
                     &[
-                        (I_LOCK, "Vídeo direto e cifrado", "DTLS-SRTP entre os PCs"),
+                        (I_LOCK, "Vídeo cifrado", "Direto (DTLS-SRTP) ou relé SFrame"),
                         (
                             "\u{E80A}",
                             "Várias telas juntas",
