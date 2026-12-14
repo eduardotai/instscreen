@@ -168,14 +168,18 @@ fn annex_b_nals(data: &[u8]) -> Vec<(&[u8], &[u8])> {
         None => return out,
     };
     loop {
-        let sc_len = if sc >= 1 && data[sc - 1] == 0 { 4 } else { 3 };
+        // Only the first NAL of an AU may use a 4-byte prefix (`00 00 00 01`). Later
+        // `00` immediately before `00 00 01` is payload (SFrame ciphertext often ends
+        // in 0x00; stealing it as start-code padding breaks GCM).
+        let sc_len = if out.is_empty() && sc >= 1 && data[sc - 1] == 0 {
+            4
+        } else {
+            3
+        };
         let sc_start = sc + 3 - sc_len;
         let payload_start = sc + 3;
         let next = find_sc(data, payload_start);
-        let mut e = next.unwrap_or(data.len());
-        while e > payload_start && data[e - 1] == 0 {
-            e -= 1;
-        }
+        let e = next.unwrap_or(data.len());
         if payload_start < e {
             out.push((&data[sc_start..payload_start], &data[payload_start..e]));
         }
@@ -435,6 +439,21 @@ mod tests {
         let au = sample_au();
         let p = protect_video(&c, &au, 1);
         assert_eq!(unprotect_video(&c, &p).unwrap(), au);
+    }
+
+    #[test]
+    fn annex_b_roundtrip_when_ciphertext_ends_in_zero() {
+        let c = FrameCryptor::new("zero-tail");
+        // Two VCL NALs so a trailing 0x00 on the first encrypted body sits against the
+        // next start code (the case that used to steal a GCM byte).
+        for ctr in 0..64u64 {
+            let mut au = vec![0, 0, 0, 1, 0x65, 0x88];
+            au.extend_from_slice(&[ctr as u8; 24]);
+            au.extend_from_slice(&[0, 0, 1, 0x41, 0x01, 0x02, 0x03]);
+            let prot = protect_annex_b(&c, &au, ctr);
+            let back = unprotect_annex_b(&c, &prot).expect("decrypt with trailing 0x00");
+            assert_eq!(back, au, "ctr={ctr}");
+        }
     }
 
     #[test]
