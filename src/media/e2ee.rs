@@ -152,6 +152,14 @@ fn unprotect_payload(c: &FrameCryptor, header: u8, nal_idx: u8, blob: &[u8]) -> 
     c.open(&nonce(counter, nal_idx), &aad, &inner[9..])
 }
 
+#[cfg(test)]
+pub(crate) fn annex_b_payloads(data: &[u8]) -> Vec<Vec<u8>> {
+    annex_b_nals(data, true)
+        .into_iter()
+        .map(|(_, n)| n.to_vec())
+        .collect()
+}
+
 /// Walk Annex-B. Yields `(start_code, nal_incl_header)`.
 ///
 /// `steal_zero_prefix`: true for clear Annex-B (a `00` before `00 00 01` is a 4-byte start
@@ -188,7 +196,9 @@ fn annex_b_nals(data: &[u8], steal_zero_prefix: bool) -> Vec<(&[u8], &[u8])> {
         let payload_start = sc + 3;
         let next = find_sc(data, payload_start);
         let mut e = next.unwrap_or(data.len());
-        if steal_zero_prefix {
+        // Trailing zeros before the *next* start code are Annex-B padding. Zeros at EOF
+        // are the last NAL's RBSP (a 1-byte `0x00` payload must survive).
+        if steal_zero_prefix && next.is_some() {
             while e > payload_start && data[e - 1] == 0 {
                 e -= 1;
             }
@@ -385,10 +395,7 @@ mod tests {
     use super::*;
 
     fn nal_bodies(au: &[u8]) -> Vec<Vec<u8>> {
-        annex_b_nals(au, true)
-            .into_iter()
-            .map(|(_, n)| n.to_vec())
-            .collect()
+        annex_b_payloads(au)
     }
 
     fn sample_au() -> Vec<u8> {
@@ -468,6 +475,16 @@ mod tests {
         let p = protect_video(&c, &au, 1);
         let back = unprotect_video(&c, &p).unwrap();
         assert_eq!(nal_bodies(&back), nal_bodies(&au));
+    }
+
+    #[test]
+    fn last_nal_trailing_zero_payload_roundtrips() {
+        let c = FrameCryptor::new("A0aa");
+        let au = vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0, 0, 1, 0x65, 0];
+        let prot = protect_annex_b(&c, &au, 0);
+        let back = unprotect_annex_b(&c, &prot).unwrap();
+        assert_eq!(annex_b_payloads(&back), annex_b_payloads(&au));
+        assert_eq!(back, au);
     }
 
     #[test]

@@ -107,7 +107,7 @@ function annexBNals(data, stealZeroPrefix) {
     const payloadStart = sc + 3;
     const next = findStart(data, payloadStart);
     let e = next < 0 ? data.length : next;
-    if (stealZeroPrefix) {
+    if (stealZeroPrefix && next >= 0) {
       while (e > payloadStart && data[e - 1] === 0) e--;
     }
     if (payloadStart < e) out.push({ sc: data.subarray(scStart, payloadStart), nal: data.subarray(payloadStart, e) });

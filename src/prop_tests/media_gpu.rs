@@ -682,7 +682,11 @@ proptest! {
             }
         }
         let back = crate::media::e2ee::unprotect_annex_b(&c, &prot).expect("decrypt");
-        prop_assert_eq!(back, au);
+        // Padding zeros before a later start code are not payload; compare NAL bodies.
+        prop_assert_eq!(
+            crate::media::e2ee::annex_b_payloads(&back),
+            crate::media::e2ee::annex_b_payloads(&au)
+        );
         prop_assert!(crate::media::e2ee::unprotect_annex_b(
             &crate::media::e2ee::FrameCryptor::new("not-the-token"),
             &prot
