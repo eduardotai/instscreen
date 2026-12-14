@@ -4,6 +4,9 @@ export const ROOM_RE = /^[A-Za-z0-9]{4,32}$/;
 export const VID_RE = /^[A-Za-z0-9]{1,32}$/;
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_VIEWERS = 16;
+export const DIRECT_SLOTS = 3;
+export const SWITCH_ALL_AT = 4;
+export const PREPUBLISH_AT = 3;
 
 export function corsHeaders(origin) {
   const allow = origin && origin !== "null" ? origin : "*";
@@ -26,6 +29,13 @@ export function json(data, status = 200, origin) {
 export function parseRoomId(pathname) {
   const m = pathname.match(/^\/r\/([^/]+)$/);
   return m ? m[1] : null;
+}
+
+/** `/r/:id` or `/r/:id/sfu` — the Worker never sees the fragment key. */
+export function parseRoomPath(pathname) {
+  const m = pathname.match(/^\/r\/([^/]+)(?:\/(sfu))?$/);
+  if (!m) return null;
+  return { roomId: m[1], sfu: m[2] === "sfu" };
 }
 
 export function parseRole(url) {

@@ -28,6 +28,7 @@ Vars em `wrangler.jsonc` (ou no dashboard):
 | Nome | O quê |
 |---|---|
 | `REALTIME_APP_ID` | ID público do app Cloudflare Realtime / Calls. Vazio = SFU desligado. |
+| `REALTIME_API_BASE` | Base da Connection API. Padrão `https://rtc.live.cloudflare.com/v1`. |
 | `BUDGET_GB_LIMIT` | Teto estimado de egresso do relé, em GB/mês. Padrão `900` (free tier é 1 000 GB). |
 
 O cliente usa `wss://sinal.instscreen.com.br` por padrão (`relay::DEFAULT_SIGNAL_URL` / `web/relay.js`). Dá para trocar em Configurações → Rede, ou no `config.json` (`signal_url`).
@@ -59,5 +60,6 @@ No app: Configurações → Rede → servidor `ws://127.0.0.1:8788` (só loopbac
 | GET | `/health` | `{ ok, sfu, budget_ok }` |
 | GET | `/budget` | uso estimado do mês |
 | GET | `/r/:roomId?role=host\|viewer&vid=` | Upgrade WebSocket. O Worker só encaminha ciphertext hex. |
+| GET/POST | `/r/:roomId/sfu` | Mint de sessão Cloudflare Realtime (`action=publish\|play\|answer`). O App Secret fica no Worker. Recusa perto do teto de 900 GB/mês. |
 
 A chave (`#k=` / legado `#t=`) **nunca** vai na URL do Worker: só o id de rota `#s=`.

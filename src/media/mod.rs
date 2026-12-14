@@ -14,6 +14,7 @@ pub mod frames;
 pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod h264;
+pub mod hybrid;
 pub mod pipeline;
 pub mod playback;
 #[cfg(target_os = "linux")]

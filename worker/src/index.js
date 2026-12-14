@@ -1,9 +1,10 @@
 import { Room } from "./room.js";
 import { Budget } from "./budget.js";
+import { handleSfu } from "./sfu.js";
 import {
   corsHeaders,
   json,
-  parseRoomId,
+  parseRoomPath,
   parseRole,
   ROOM_RE,
 } from "./protocol.js";
@@ -49,12 +50,20 @@ export default {
       return json(snap, 200, origin);
     }
 
-    const roomId = parseRoomId(url.pathname);
-    if (roomId) {
-      if (!ROOM_RE.test(roomId)) {
+    const path = parseRoomPath(url.pathname);
+    if (path) {
+      if (!ROOM_RE.test(path.roomId)) {
         return json({ error: "sala inválida" }, 400, origin);
       }
-      const stub = env.ROOM.getByName(roomId);
+      if (path.sfu) {
+        try {
+          return await handleSfu(request, env, path.roomId, origin);
+        } catch (e) {
+          const status = e.status && e.status >= 400 ? e.status : 502;
+          return json({ error: e.message || "sfu" }, status, origin);
+        }
+      }
+      const stub = env.ROOM.getByName(path.roomId);
       if (request.headers.get("Upgrade") === "websocket") {
         const role = parseRole(url);
         if (role.error) return json({ error: role.error }, 400, origin);
@@ -69,7 +78,7 @@ export default {
     return json(
       {
         error: "not found",
-        endpoints: ["/health", "/r/:roomId?role=host|viewer"],
+        endpoints: ["/health", "/r/:roomId?role=host|viewer", "/r/:roomId/sfu"],
       },
       404,
       origin,
