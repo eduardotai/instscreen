@@ -79,10 +79,29 @@ if (-not $sigOk) {
     Write-Host "WARNING: signature update did not report success; scanning with current definitions"
 }
 
-# Cloud lookup helps ML detections (Wacatac!ml) fire on GitHub-hosted runners.
+# GitHub Server images ship with real-time protection off. ML detections
+# (Wacatac!ml) often only fire via RTP/cloud, so turn them back on when Tamper
+# Protection allows it (Server 2022/2025: tamper is off).
+Write-Banner "Enable real-time / cloud protection"
 try {
+    Get-MpPreference |
+        Select-Object DisableRealtimeMonitoring, DisableIOAVProtection, DisableTamperProtection,
+            MAPSReporting, SubmitSamplesConsent, CloudBlockLevel, CloudExtendedTimeout |
+        Format-List | Out-String | Write-Host
+} catch {
+    Write-Host "Get-MpPreference failed: $($_.Exception.Message)"
+}
+try {
+    Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop
+    Write-Host "Real-time protection enabled"
+} catch {
+    Write-Host "Could not enable real-time protection: $($_.Exception.Message)"
+}
+try {
+    Set-MpPreference -DisableIOAVProtection $false -ErrorAction SilentlyContinue
     Set-MpPreference -MAPSReporting Advanced -SubmitSamplesConsent SendSafeSamplesConsent -ErrorAction SilentlyContinue
     Set-MpPreference -CloudBlockLevel High -CloudExtendedTimeout 50 -ErrorAction SilentlyContinue
+    Set-MpPreference -DisableBlockAtFirstSeen $false -ErrorAction SilentlyContinue
 } catch {
     Write-Host "Set-MpPreference (cloud) skipped: $($_.Exception.Message)"
 }
@@ -132,6 +151,20 @@ foreach ($raw in $Path) {
 
     $dest = Join-Path $scanRoot $item.Name
     Copy-Item -LiteralPath $item.FullName -Destination $dest -Force
+    # Give real-time protection a moment to inspect the copy (Wacatac!ml is FastPath).
+    Start-Sleep -Seconds 8
+    if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) {
+        Write-Host "FILE REMOVED after copy — real-time protection likely quarantined it"
+        $failed = $true
+        $results += [pscustomobject]@{
+            Path = $item.Name
+            Sha256 = $hash
+            Size = $item.Length
+            Status = "quarantined"
+            ExitCode = $null
+        }
+        continue
+    }
     $copyHash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($copyHash -ne $hash) {
         Write-Host "ERROR: copy hash mismatch ($copyHash)"
@@ -229,7 +262,9 @@ try {
     Get-WinEvent -FilterHashtable @{ LogName = "Microsoft-Windows-Windows Defender/Operational"; StartTime = (Get-Date).AddMinutes(-30) } -ErrorAction SilentlyContinue |
         Select-Object -First 40 TimeCreated, Id, LevelDisplayName, Message |
         ForEach-Object {
-            Write-Host ("[{0}] id={1} {2}" -f $_.TimeCreated.ToUniversalTime().ToString("o"), $_.Id, (($_.Message -replace '\s+', ' ').Substring(0, [Math]::Min(400, $_.Message.Length))))
+            $msg = (($_.Message | Out-String) -replace '\s+', ' ').Trim()
+            if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) }
+            Write-Host ("[{0}] id={1} {2}" -f $_.TimeCreated.ToUniversalTime().ToString("o"), $_.Id, $msg)
         }
 } catch {
     Write-Host "Get-WinEvent failed: $($_.Exception.Message)"

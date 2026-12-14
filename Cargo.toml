@@ -2,6 +2,11 @@
 name = "instscreen"
 version = "0.11.0"
 edition = "2024"
+description = "Share your screen with a link"
+license = "MIT"
+authors = ["Eduardo Tai de Salles Rodrigues"]
+homepage = "https://instscreen.com.br/"
+repository = "https://github.com/eduardotai/instscreen"
 
 [dependencies]
 aes-gcm = "0.11.1"
@@ -89,6 +94,13 @@ symphonia = { version = "0.5", default-features = false, features = ["isomp4", "
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
+# Windows PE resources (VERSIONINFO, manifest, icon). Host-only: Linux CI
+# type-checks cfg(windows) without rc.exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.23", default-features = false }
+
 [profile.release]
 debug = 1
 lto = "thin"
+# Do not strip or pack. Missing VERSIONINFO + UPX-style packing are common
+# Defender ML (Wacatac) triggers on unsigned Rust/Go binaries.
