@@ -73,7 +73,7 @@ Legenda: **G** = gate (bloqueia o CP), T = tendência.
 | M2.6 | Sessões de 30 min concluídas sem queda | 3 de 3 | **G** |
 | M2.7 | Falhas com motivo identificado (não "erro genérico") | 100% | T |
 
-**M2.1 é também o gatilho da VPS:** se ficar abaixo de 90% depois de tentar o IPv6, ativar o TURN (ver PRD §7.1).
+**M2.1 (v0.12):** o relé cifrado (Cloudflare Realtime SFU + SFrame) cobre os pares que o P2P não fecha. TURN próprio continua fora de escopo. Contar sucesso P2P e sucesso via relé em colunas separadas.
 
 ### CP3: Áudio
 

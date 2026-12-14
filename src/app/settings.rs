@@ -192,7 +192,7 @@ impl App {
         ));
         ui.add_space(6.0);
         ui.label(muted(
-            "O vídeo vai direto do teu PC pra quem assiste, cifrado (DTLS-SRTP). A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave que está no link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário de quem conecta.",
+            "Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave do link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.",
             11.5,
         ));
     }

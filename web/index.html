@@ -218,7 +218,7 @@ if (document.documentElement.dataset.mode === "landing") {
     <div class="lp-wrap">
       <section class="lp-hero">
         <p class="lp-kicker">
-          <span class="lp-ver">v0.11</span>
+          <span class="lp-ver">v0.12</span>
           <span class="lp-mono" style="color:var(--mut);transform:none">Compartilhamento de tela · código aberto · sem conta</span>
         </p>
         <h1>Tua tela,<br><span class="lp-grad">num link.</span></h1>
@@ -272,7 +272,7 @@ if (document.documentElement.dataset.mode === "landing") {
                   <div class="lp-entrega">
                     <div class="row">Entrega<span>Direto do teu PC · 3 amigos</span></div>
                     <div class="lp-slots"><i></i><i></i><i></i><i class="off"></i></div>
-                    <p>Cada amigo a mais usa mais upload. O app avisa quando não cabe.</p>
+                    <p>Até 3 direto. Do 4º, relé cifrado — o upload não cresce.</p>
                   </div>
                   <div class="lp-vrow"><span class="lp-av r">R</span>Rafa<span class="meta">21 ms · 1080p60</span><i class="on"></i></div>
                   <div class="lp-vrow"><span class="lp-av b">B</span>Bia<span class="meta">38 ms · 1080p60</span><i class="on"></i></div>
@@ -347,8 +347,8 @@ if (document.documentElement.dataset.mode === "landing") {
           <article class="lp-card lp-glass">
             <span class="glow" style="background:var(--coral)"></span>
             <svg width="22" height="22" style="color:var(--coral)"><use href="#i-users"/></svg>
-            <h3>Direto pra cada amigo</h3>
-            <p>O app mede teu upload e avisa quando não cabe mais um.</p>
+            <h3>Direto, ou relé cifrado</h3>
+            <p>Até 3 amigos no teu upload. Do 4º, o relé encaminha sem ver a imagem.</p>
           </article>
           <article class="lp-card lp-glass">
             <span class="glow" style="background:var(--ok)"></span>
@@ -416,7 +416,7 @@ if (document.documentElement.dataset.mode === "landing") {
           <div class="lp-priv-grid">
             <div class="lp-priv-copy">
               <h2>O que a gente vê: <span class="lp-grad">quase nada.</span></h2>
-              <p>A chave vai depois do # do link e não sai do navegador. A sinalização na internet tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário, não o conteúdo. O vídeo vai direto do teu PC pra cada amigo, cifrado.</p>
+              <p>Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A chave vai depois do # do link e não sai do navegador. A sinalização tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: o servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
               <p class="lp-warn"><svg width="13" height="13"><use href="#i-alert"/></svg>Quem tem o link assiste. Trata como senha.</p>
               <p style="margin-top:14px"><a href="privacidade.html">Política de privacidade</a></p>
             </div>
@@ -452,7 +452,8 @@ if (document.documentElement.dataset.mode === "landing") {
                 </thead>
                 <tbody>
                   <tr><td>Sinalização (Worker ou MQTT)</td><td>IP, horário, dados cifrados</td></tr>
-                  <tr><td>Vídeo e som</td><td>Só tu e cada amigo (DTLS-SRTP)</td></tr>
+                  <tr><td>Relé (do 4º amigo, ou se o P2P falhar)</td><td>Pacotes SFrame: encaminha, não vê a imagem. Vê volume de tráfego.</td></tr>
+                  <tr><td>Vídeo e som (P2P)</td><td>Só tu e cada amigo (DTLS-SRTP)</td></tr>
                   <tr><td>O link</td><td>Quem recebe: tem a chave</td></tr>
                 </tbody>
               </table>
@@ -506,13 +507,13 @@ if (document.documentElement.dataset.mode === "landing") {
             </tr>
             <tr>
               <th scope="row">Vídeo cifrado</th>
-              <td class="is">Sim, direto (DTLS-SRTP)</td>
+              <td class="is">Sim (DTLS-SRTP no P2P; SFrame no relé)</td>
               <td class="other">Depende do app</td>
               <td class="other">Não</td>
             </tr>
             <tr>
               <th scope="row">Servidor no caminho do vídeo</th>
-              <td class="is">Não</td>
+              <td class="is">Só do 4º em diante, e cifrado</td>
               <td class="other">Sim</td>
               <td class="other">Sim</td>
             </tr>
@@ -598,11 +599,11 @@ if (document.documentElement.dataset.mode === "landing") {
         </article>
         <article class="lp-faq-item">
           <h3><span>02</span> O vídeo passa por algum servidor?</h3>
-          <p>Não. O vídeo vai direto do teu PC pra quem assiste, cifrado. Só a conexão inicial passa pelo Worker do instScreen ou, se ele estiver fora, por brokers MQTT públicos, cifrada com AES-256-GCM e a chave que está no link: eles veem só IP e horário.</p>
+          <p>Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial tenta o Worker do instScreen ou, se ele estiver fora, brokers MQTT públicos, cifrada com AES-256-GCM: ele vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>03</span> Quantas pessoas podem assistir?</h3>
-          <p>Até 5 amigos (teto 10 nas configurações), conforme o teu upload. O app avisa quando não cabe mais um.</p>
+          <p>Até 10, sem depender do teu upload a partir do 4º. Os três primeiros vão direto do teu PC.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>04</span> Quem tem o link consegue assistir?</h3>
@@ -614,7 +615,7 @@ if (document.documentElement.dataset.mode === "landing") {
         </article>
         <article class="lp-faq-item">
           <h3><span>06</span> E se não conectar?</h3>
-          <p>Algumas redes (sem IPv6 e com CGNAT nos dois lados) bloqueiam conexão direta. Tenta outra rede, como o 4G do celular.</p>
+          <p>Se a conexão direta falhar, dá pra tentar pelo relé cifrado. Se o relé também não abrir (servidor fora, orçamento do mês, ou o navegador não decifra SFrame), tenta outra rede, como o 4G do celular.</p>
         </article>
       </div>
     </div>
@@ -652,10 +653,10 @@ if (document.documentElement.dataset.mode === "landing") {
   <section class="screen" id="join">
     <form class="card" id="joinForm">
       <h1>Seu amigo está transmitindo.</h1>
-      <p>O vídeo vai direto do PC de quem transmite para você, cifrado (DTLS-SRTP). A conexão inicial passa pelo servidor de sinalização, cifrada com a chave que está no link. O servidor vê o IP e o horário de quem conecta.</p>
+      <p>Até 3 amigos, o vídeo vai direto do PC de quem transmite, cifrado (DTLS-SRTP). Com mais gente, ou se a conexão direta falhar, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial passa pelo servidor de sinalização, cifrada com a chave do link. O servidor vê o IP e o horário; no relé, também o volume de tráfego.</p>
       <div class="chips" aria-hidden="true">
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Criptografado</span>
-        <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Direto (P2P)</span>
+        <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Direto ou relé cifrado</span>
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 6 9 17l-5-5"/></svg>Sem instalar nada</span>
       </div>
       <div class="field">

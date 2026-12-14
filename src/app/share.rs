@@ -12,6 +12,47 @@ use crate::capture::Source;
 use crate::config::{AudioChoice, SourceChoice};
 use crate::pipeline::Preset;
 
+/// Live-room copy for the preview badge. `signal` is Worker/MQTT broker health, not the SFU.
+fn live_route_badge(relay_viewers: usize, signal: Option<(usize, usize)>) -> String {
+    let base = if relay_viewers > 0 {
+        "Relé cifrado · SFrame"
+    } else {
+        "Direto · P2P"
+    };
+    match signal {
+        Some((c, n)) if c > 0 => format!("{base} · sinal {c}/{n}"),
+        Some((_, n)) => format!("{base} · sinalizando 0/{n}"),
+        None => base.into(),
+    }
+}
+
+fn live_entrega_caption(
+    connected: usize,
+    relay_viewers: usize,
+    max: usize,
+    fps: f32,
+    mbps: f32,
+) -> String {
+    if relay_viewers > 0 {
+        let direct = connected.saturating_sub(relay_viewers);
+        format!(
+            "Até {max} amigos. {direct} direto, {relay_viewers} no relé cifrado. {fps:.0} fps · {mbps:.1} Mbps"
+        )
+    } else {
+        format!(
+            "Até {max} amigos, direto do teu PC. A partir do 4º, relé cifrado. {fps:.0} fps · {mbps:.1} Mbps"
+        )
+    }
+}
+
+fn live_privacy_head(n: usize, relay_viewers: usize) -> String {
+    if relay_viewers > 0 {
+        format!("Esta transmissão · {n} amigos ({relay_viewers} no relé)")
+    } else {
+        format!("Esta transmissão · {n} amigos, direto")
+    }
+}
+
 impl App {
     /// True while the portal screen picker is open for a share (Linux only).
     fn share_pending(&self) -> bool {
@@ -731,10 +772,18 @@ impl App {
                                             .get(self.cur)
                                             .map(|s| s.hub.peers().len())
                                             .unwrap_or(0);
-                                        ui.label(muted(
-                                            format!("Esta transmissão · {n} amigos, direto"),
-                                            10.5,
-                                        ));
+                                        let relay_n = self
+                                            .sessions
+                                            .get(self.cur)
+                                            .map(|s| {
+                                                s.hub
+                                                    .peers()
+                                                    .iter()
+                                                    .filter(|p| p.connected && p.delivery == "relay")
+                                                    .count()
+                                            })
+                                            .unwrap_or(0);
+                                        ui.label(muted(live_privacy_head(n, relay_n), 10.5));
                                     });
                                 });
                                 ui.add_space(10.0);
@@ -748,8 +797,8 @@ impl App {
                                         "O servidor próprio vê dados cifrados, o IP e o horário. Brokers MQTT ficam de reserva.",
                                     ),
                                     (
-                                        "Vídeo direto (P2P)",
-                                        "Do teu PC pra cada amigo, com DTLS-SRTP. Sem relé nesta versão.",
+                                        "Vídeo direto ou relé cifrado",
+                                        "Até 3 amigos, P2P com DTLS-SRTP. Com mais gente (ou se a conexão direta falhar), passa por um relé da Cloudflare: ele encaminha mas não vê a imagem (SFrame).",
                                     ),
                                 ] {
                                     ui.label(sb(title, 11.5));
@@ -934,7 +983,7 @@ impl App {
         let snap = s.last.lock().unwrap().clone();
         let max = *s.hub.max_peers.lock().unwrap();
         let relay = s.relay_status();
-        let connected = s.hub.connected_count();
+        let connected = peers.iter().filter(|p| p.connected).count();
         let size = s.out_size;
         let preview = s.preview.clone();
         let on = s.preview_on();
@@ -964,7 +1013,10 @@ impl App {
                 ui.add_space(8.0);
                 let r = Rect::from_min_size(
                     ui.cursor().min,
-                    vec2(ui.available_width(), (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0)),
+                    vec2(
+                        ui.available_width(),
+                        (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0),
+                    ),
                 );
                 let _ = ui.allocate_rect(r, Sense::hover());
                 screen(ui, r, Stroke::new(1.0, line_hi()));
@@ -983,12 +1035,17 @@ impl App {
                         dim(),
                     );
                 }
-                screen_tag(ui, r, "PRÉVIA", Color32::from_rgba_unmultiplied(10, 10, 12, 210));
-                let p2p = match relay {
-                    Some((c, n)) if c > 0 => format!("Direto · P2P · sinal {c}/{n}"),
-                    Some((_, n)) => format!("Direto · P2P · sinalizando 0/{n}"),
-                    None => "Direto · P2P".into(),
-                };
+                screen_tag(
+                    ui,
+                    r,
+                    "PRÉVIA",
+                    Color32::from_rgba_unmultiplied(10, 10, 12, 210),
+                );
+                let relay_n = peers
+                    .iter()
+                    .filter(|p| p.connected && p.delivery == "relay")
+                    .count();
+                let p2p = live_route_badge(relay_n, relay);
                 ui.painter().text(
                     r.left_bottom() + vec2(12.0, -18.0),
                     Align2::LEFT_BOTTOM,
@@ -1008,7 +1065,10 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(redact(link)).monospace().size(11.5).color(mut_()),
+                                        RichText::new(redact(link))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(mut_()),
                                     )
                                     .truncate(),
                                 );
@@ -1041,18 +1101,26 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(sb("Entrega", 11.5));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(muted(
-                                    format!("Direto do teu PC · {connected} de {max}"),
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(muted(
+                                    if relay_n > 0 {
+                                        format!(
+                                            "{relay_n} no relé · {} direto · {connected} de {max}",
+                                            connected.saturating_sub(relay_n)
+                                        )
+                                    } else {
+                                        format!("Direto do teu PC · {connected} de {max}")
+                                    },
                                     11.0,
                                 ));
-                            });
+                                },
+                            );
                         });
                         ui.add_space(6.0);
-                        let (bar, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), 6.0),
-                            Sense::hover(),
-                        );
+                        let (bar, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
                         let n = max.max(1);
                         let w = (bar.width() - (n.saturating_sub(1) as f32) * 4.0) / n as f32;
                         for i in 0..n {
@@ -1060,18 +1128,17 @@ impl App {
                                 bar.min + vec2(i as f32 * (w + 4.0), 0.0),
                                 vec2(w, 6.0),
                             );
-                            ui.painter().rect_filled(
-                                s,
-                                6,
-                                if i < connected { ok() } else { s3() },
-                            );
+                            ui.painter()
+                                .rect_filled(s, 6, if i < connected { ok() } else { s3() });
                         }
                         ui.add_space(4.0);
                         ui.label(muted(
-                            format!(
-                                "Até {max} amigos, direto do teu PC. Sem relé nesta versão. {:.0} fps · {:.1} Mbps",
+                            live_entrega_caption(
+                                connected,
+                                relay_n,
+                                max,
                                 snap.fps_encoded as f32,
-                                snap.target_kbps as f32 / 1000.0
+                                snap.target_kbps as f32 / 1000.0,
                             ),
                             10.0,
                         ));
@@ -1111,7 +1178,11 @@ impl App {
                                 format!(
                                     "{} · {}",
                                     p.rtt_ms.map(|r| format!("{r} ms")).unwrap_or("–".into()),
-                                    if p.connected { p.route.clone() } else { "conectando…".into() }
+                                    if p.connected {
+                                        p.route.clone()
+                                    } else {
+                                        "conectando…".into()
+                                    }
                                 ),
                                 10.0,
                             ));
@@ -1173,5 +1244,31 @@ impl App {
             self.restart_current();
             ui.ctx().request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn live_copy_names_relay_and_never_claims_no_server() {
+        let samples = [
+            live_route_badge(0, None),
+            live_route_badge(2, Some((2, 3))),
+            live_entrega_caption(2, 0, 5, 60.0, 6.0),
+            live_entrega_caption(4, 1, 5, 60.0, 6.0),
+            live_privacy_head(3, 0),
+            live_privacy_head(4, 1),
+        ];
+        for s in &samples {
+            let low = s.to_lowercase();
+            assert!(!low.contains("nada passa"), "{s}");
+            assert!(!low.contains("sem relé"), "{s}");
+        }
+        assert_eq!(live_route_badge(0, None), "Direto · P2P");
+        assert!(live_route_badge(1, None).contains("Relé cifrado"));
+        assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 no relé cifrado"));
+        assert!(live_privacy_head(4, 1).contains("no relé"));
     }
 }

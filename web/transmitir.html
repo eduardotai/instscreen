@@ -73,7 +73,7 @@
         <input type="checkbox" id="browserAudio" checked> Capturar áudio da aba ou sistema
       </label>
       <div class="note" id="browserNote">
-        Funciona sem instalar em Windows, macOS e Linux. O vídeo vai direto do teu navegador pra quem abre o link, cifrado. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
+        Funciona sem instalar em Windows, macOS e Linux. Até 3 amigos o vídeo vai direto do teu navegador, cifrado. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não vê a imagem. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
       </div>
       <button class="btn primary" id="startBrowserBtn" type="button">Compartilhar tela e gerar link</button>
     </div>

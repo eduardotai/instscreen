@@ -347,19 +347,6 @@ impl Hub {
         rtc + self.relay_viewers.lock().unwrap().len()
     }
 
-    /// Number of connected peers without cloning `PeerInfo` structs.
-    pub fn connected_count(&self) -> usize {
-        if self.peer_count.load(Relaxed) == 0 {
-            return 0;
-        }
-        self.peers
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| p.info.lock().unwrap().connected)
-            .count()
-    }
-
     /// Bitrate the encoder should use now (D6, D8).
     pub fn target_kbps(&self) -> u32 {
         let peers = self.peers();

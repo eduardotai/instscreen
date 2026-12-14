@@ -777,8 +777,12 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/não usa servidor intermediário/i.test(landingHtml), false);
   assert.match(landingHtml, /Quem tem o link assiste/);
   assert.match(landingHtml, /Trata como senha/);
-  assert.match(landingHtml, /O vídeo vai direto do teu PC pra quem assiste, cifrado/);
-  assert.match(landingHtml, /eles veem só IP e horário/);
+  assert.match(landingHtml, /Até 3 amigos, direto do teu PC/);
+  assert.match(landingHtml, /relé da Cloudflare cifrado de ponta a ponta/);
+  assert.match(landingHtml, /o relé encaminha mas não consegue ver a imagem/);
+  assert.match(landingHtml, /volume de tráfego/);
+  assert.equal(/O vídeo passa por algum servidor\?[\s\S]{0,40}Não\./.test(landingHtml), false);
+  assert.match(landingHtml, /o IP e o horário/);
   assert.match(landingHtml, /brokers MQTT públicos/);
   assert.match(landingHtml, /sinal\.instscreen\.com\.br/);
   assert.match(landingHtml, /AES-256-GCM/);
