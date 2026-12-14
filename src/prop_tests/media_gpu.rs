@@ -659,7 +659,12 @@ proptest! {
 proptest! {
     #[test]
     fn prop_sframe_annex_b_roundtrip_and_no_start_code_in_ciphertext(
-        payloads in prop::collection::vec(prop::collection::vec(any::<u8>(), 1..48), 1..5),
+        payloads in prop::collection::vec(
+            prop::collection::vec(any::<u8>(), 1..48).prop_filter("no Annex-B start codes", |p| {
+                !p.windows(3).any(|w| w == [0, 0, 0] || w == [0, 0, 1])
+            }),
+            1..5,
+        ),
         counter in 0u64..10_000,
         token in "[a-zA-Z0-9]{4,16}",
     ) {

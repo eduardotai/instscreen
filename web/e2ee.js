@@ -62,11 +62,18 @@ async function protectPayload(key, header, counter, nalIdx, plain) {
   const v = BigInt(counter);
   for (let i = 7; i >= 0; i--) inner[1 + i] = Number((v >> BigInt((7 - i) * 8)) & 0xffn);
   inner.set(sealed, 9);
-  return epbEncode(inner);
+  const blob = epbEncode(inner);
+  const out = new Uint8Array(blob.length + 1);
+  out.set(blob);
+  out[blob.length] = 0x80; // RBSP stop so Annex-B padding strip cannot eat GCM zeros
+  return out;
 }
 
 async function unprotectPayload(key, header, nalIdx, blob) {
-  const inner = epbDecode(blob);
+  let end = blob.length;
+  while (end > 0 && blob[end - 1] === 0) end--;
+  if (end < 1 || blob[end - 1] !== 0x80) return null;
+  const inner = epbDecode(blob.subarray(0, end - 1));
   if (inner.length < 1 + 8 + 16 || inner[0] !== VERSION) return null;
   let counter = 0n;
   for (let i = 0; i < 8; i++) counter = (counter << 8n) | BigInt(inner[1 + i]);
@@ -88,17 +95,21 @@ function findStart(data, from) {
   return -1;
 }
 
-function annexBNals(data) {
+/** stealZeroPrefix: true for clear Annex-B; false for SFrame ciphertext (do not steal a trailing 0x00). */
+function annexBNals(data, stealZeroPrefix) {
   const out = [];
   let sc = findStart(data, 0);
   if (sc < 0) return out;
   for (;;) {
-    const scLen = sc >= 1 && data[sc - 1] === 0 ? 4 : 3;
+    const four = (stealZeroPrefix || out.length === 0) && sc >= 1 && data[sc - 1] === 0;
+    const scLen = four ? 4 : 3;
     const scStart = sc + 3 - scLen;
     const payloadStart = sc + 3;
     const next = findStart(data, payloadStart);
     let e = next < 0 ? data.length : next;
-    while (e > payloadStart && data[e - 1] === 0) e--;
+    if (stealZeroPrefix) {
+      while (e > payloadStart && data[e - 1] === 0) e--;
+    }
     if (payloadStart < e) out.push({ sc: data.subarray(scStart, payloadStart), nal: data.subarray(payloadStart, e) });
     if (next < 0) break;
     sc = next;
@@ -116,12 +127,14 @@ function concat(parts) {
 }
 
 async function protectAnnexB(key, au, counter) {
-  const nals = annexBNals(au);
+  const nals = annexBNals(au, true);
   if (!nals.length) return au;
   const parts = [];
   let idx = 0;
+  let first = true;
   for (const { sc, nal } of nals) {
-    parts.push(sc);
+    parts.push(first ? sc : new Uint8Array([0, 0, 1]));
+    first = false;
     if (!nal.length) continue;
     const header = nal[0], ty = header & 0x1f;
     if (encryptsNalType(ty) && nal.length > 1) {
@@ -134,7 +147,7 @@ async function protectAnnexB(key, au, counter) {
 }
 
 async function unprotectAnnexB(key, au) {
-  const nals = annexBNals(au);
+  const nals = annexBNals(au, false);
   if (!nals.length) return au;
   const parts = [];
   let idx = 0;

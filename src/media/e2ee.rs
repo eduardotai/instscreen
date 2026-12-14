@@ -124,11 +124,21 @@ fn protect_payload(
     inner.push(VERSION);
     inner.extend_from_slice(&counter.to_be_bytes());
     inner.extend_from_slice(&sealed);
-    epb_encode(&inner)
+    // RBSP stop bit so Annex-B packetizers that strip trailing zeros cannot eat GCM `0x00`.
+    let mut blob = epb_encode(&inner);
+    blob.push(0x80);
+    blob
 }
 
 fn unprotect_payload(c: &FrameCryptor, header: u8, nal_idx: u8, blob: &[u8]) -> Option<Vec<u8>> {
-    let inner = epb_decode(blob);
+    let mut blob = blob.to_vec();
+    while blob.last() == Some(&0) {
+        blob.pop();
+    }
+    if blob.pop() != Some(0x80) {
+        return None;
+    }
+    let inner = epb_decode(&blob);
     if inner.len() < 1 + 8 + 16 {
         return None;
     }
@@ -142,8 +152,12 @@ fn unprotect_payload(c: &FrameCryptor, header: u8, nal_idx: u8, blob: &[u8]) -> 
     c.open(&nonce(counter, nal_idx), &aad, &inner[9..])
 }
 
-/// Walk Annex-B, preserving 3- or 4-byte start codes. Yields `(start_code, nal_incl_header)`.
-fn annex_b_nals(data: &[u8]) -> Vec<(&[u8], &[u8])> {
+/// Walk Annex-B. Yields `(start_code, nal_incl_header)`.
+///
+/// `steal_zero_prefix`: true for clear Annex-B (a `00` before `00 00 01` is a 4-byte start
+/// code; trailing zeros before the next start code are padding). False for SFrame output:
+/// after the first NAL, a trailing `00` is ciphertext and must not be stolen.
+fn annex_b_nals(data: &[u8], steal_zero_prefix: bool) -> Vec<(&[u8], &[u8])> {
     let find_sc = |slice: &[u8], from: usize| -> Option<usize> {
         let len = slice.len();
         let mut i = from;
@@ -168,18 +182,17 @@ fn annex_b_nals(data: &[u8]) -> Vec<(&[u8], &[u8])> {
         None => return out,
     };
     loop {
-        // Only the first NAL of an AU may use a 4-byte prefix (`00 00 00 01`). Later
-        // `00` immediately before `00 00 01` is payload (SFrame ciphertext often ends
-        // in 0x00; stealing it as start-code padding breaks GCM).
-        let sc_len = if out.is_empty() && sc >= 1 && data[sc - 1] == 0 {
-            4
-        } else {
-            3
-        };
+        let four = (steal_zero_prefix || out.is_empty()) && sc >= 1 && data[sc - 1] == 0;
+        let sc_len = if four { 4 } else { 3 };
         let sc_start = sc + 3 - sc_len;
         let payload_start = sc + 3;
         let next = find_sc(data, payload_start);
-        let e = next.unwrap_or(data.len());
+        let mut e = next.unwrap_or(data.len());
+        if steal_zero_prefix {
+            while e > payload_start && data[e - 1] == 0 {
+                e -= 1;
+            }
+        }
         if payload_start < e {
             out.push((&data[sc_start..payload_start], &data[payload_start..e]));
         }
@@ -192,15 +205,23 @@ fn annex_b_nals(data: &[u8]) -> Vec<(&[u8], &[u8])> {
 }
 
 /// Encrypt VCL/SEI NAL payloads of an Annex-B access unit. Start codes + NAL headers stay clear.
+/// Subsequent start codes are always 3-byte so a ciphertext that ends in `0x00` is not parsed
+/// as the next `00 00 00 01`.
 pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Vec<u8> {
-    let nals = annex_b_nals(au);
+    let nals = annex_b_nals(au, true);
     if nals.is_empty() {
         return au.to_vec();
     }
     let mut out = Vec::with_capacity(au.len() + nals.len() * 48);
     let mut idx = 0u8;
+    let mut first = true;
     for (sc, nal) in nals {
-        out.extend_from_slice(sc);
+        if first {
+            out.extend_from_slice(sc);
+            first = false;
+        } else {
+            out.extend_from_slice(&[0, 0, 1]);
+        }
         if nal.is_empty() {
             continue;
         }
@@ -218,7 +239,7 @@ pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Vec<u8> {
 }
 
 pub fn unprotect_annex_b(c: &FrameCryptor, au: &[u8]) -> Option<Vec<u8>> {
-    let nals = annex_b_nals(au);
+    let nals = annex_b_nals(au, false);
     if nals.is_empty() {
         return Some(au.to_vec());
     }
@@ -363,6 +384,13 @@ pub fn unprotect_opus(c: &FrameCryptor, pkt: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn nal_bodies(au: &[u8]) -> Vec<Vec<u8>> {
+        annex_b_nals(au, true)
+            .into_iter()
+            .map(|(_, n)| n.to_vec())
+            .collect()
+    }
+
     fn sample_au() -> Vec<u8> {
         // SPS + PPS + IDR slice with bytes that need EPB after encryption.
         let mut v = vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e];
@@ -395,18 +423,18 @@ mod tests {
                 .any(|w| w == [0, 0, 0, 1] || w[..3] == [0, 0, 1])
         );
         // SPS payload stays (0x67 ... 0x42).
-        let sps = annex_b_nals(&prot)
+        let sps = annex_b_nals(&prot, false)
             .into_iter()
             .find(|(_, n)| n.first().copied().unwrap_or(0) & 0x1f == 7)
             .unwrap();
         assert_eq!(sps.1, &[0x67, 0x42, 0xc0, 0x1e]);
-        let idr = annex_b_nals(&prot)
+        let idr = annex_b_nals(&prot, false)
             .into_iter()
             .find(|(_, n)| n.first().copied().unwrap_or(0) & 0x1f == 5)
             .unwrap();
         assert_ne!(&idr.1[1..], &au[au.len() - 9..]);
         let back = unprotect_annex_b(&c, &prot).unwrap();
-        assert_eq!(back, au);
+        assert_eq!(nal_bodies(&back), nal_bodies(&au));
         assert!(unprotect_annex_b(&FrameCryptor::new("other"), &prot).is_none());
     }
 
@@ -438,7 +466,8 @@ mod tests {
         let c = FrameCryptor::new("det");
         let au = sample_au();
         let p = protect_video(&c, &au, 1);
-        assert_eq!(unprotect_video(&c, &p).unwrap(), au);
+        let back = unprotect_video(&c, &p).unwrap();
+        assert_eq!(nal_bodies(&back), nal_bodies(&au));
     }
 
     #[test]
@@ -448,7 +477,7 @@ mod tests {
         // next start code (the case that used to steal a GCM byte).
         for ctr in 0..64u64 {
             let mut au = vec![0, 0, 0, 1, 0x65, 0x88];
-            au.extend_from_slice(&[ctr as u8; 24]);
+            au.extend_from_slice(&[ctr as u8 | 1; 24]);
             au.extend_from_slice(&[0, 0, 1, 0x41, 0x01, 0x02, 0x03]);
             let prot = protect_annex_b(&c, &au, ctr);
             let back = unprotect_annex_b(&c, &prot).expect("decrypt with trailing 0x00");
@@ -464,7 +493,7 @@ mod tests {
             let mut au = vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65];
             au.extend_from_slice(&[ctr as u8; 64]);
             let prot = protect_annex_b(&c, &au, ctr);
-            let vcl = annex_b_nals(&prot)
+            let vcl = annex_b_nals(&prot, false)
                 .into_iter()
                 .find(|(_, n)| n.first().copied().unwrap_or(0) & 0x1f == 5)
                 .unwrap();
@@ -472,6 +501,24 @@ mod tests {
                 !vcl.1[1..].windows(3).any(|w| w == [0, 0, 1]),
                 "start code leaked in VCL ciphertext at ctr={ctr}"
             );
+        }
+    }
+
+    #[test]
+    fn packetizer_trailing_zero_strip_still_decrypts() {
+        let c = FrameCryptor::new("pkt");
+        for ctr in 0..64u64 {
+            let mut au = vec![0, 0, 0, 1, 0x65, 0x88];
+            au.extend_from_slice(&[ctr as u8 | 1; 24]);
+            au.extend_from_slice(&[0, 0, 1, 0x41, 0x01, 0x02, 0x03]);
+            let prot = protect_annex_b(&c, &au, ctr);
+            let mut rebuilt = Vec::new();
+            for (_, nal) in crate::media::encoder::nals(&prot) {
+                rebuilt.extend_from_slice(&[0, 0, 1]);
+                rebuilt.extend_from_slice(nal);
+            }
+            let back = unprotect_annex_b(&c, &rebuilt).expect("decrypt after nals() strip");
+            assert_eq!(nal_bodies(&back), nal_bodies(&au), "ctr={ctr}");
         }
     }
 }
