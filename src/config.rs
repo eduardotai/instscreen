@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub max_viewers: usize,
     pub viewer_url: String,
     pub brokers: Vec<String>,
+    /// Own signaling Worker (`wss://…`). Empty skips it; default is `relay::DEFAULT_SIGNAL_URL`.
+    pub signal_url: String,
     /// Optional custom STUN servers (`host:port`); empty uses `stun::SERVERS`.
     pub stun_servers: Vec<String>,
     pub http_port: u16,
@@ -73,6 +75,7 @@ impl Default for AppConfig {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            signal_url: crate::relay::DEFAULT_SIGNAL_URL.into(),
             stun_servers: vec![],
             http_port: 8787,
             viewer_name: String::new(),
@@ -183,6 +186,10 @@ impl AppConfig {
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
+        }
+        c.signal_url = c.signal_url.trim().to_string();
+        if c.signal_url.is_empty() {
+            c.signal_url = crate::relay::DEFAULT_SIGNAL_URL.into();
         }
         if let AudioChoice::App(a) = &c.audio {
             c.audio = AudioChoice::Apps(vec![a.clone()]);
@@ -330,5 +337,15 @@ mod tests {
         let (c, migrated) = AppConfig::parse_with_migration("{}").unwrap();
         assert!(!migrated);
         assert_eq!(c.viewer_url, crate::relay::DEFAULT_VIEWER_URL);
+    }
+
+    #[test]
+    fn signal_url_defaults_and_roundtrips() {
+        let old = AppConfig::parse(r#"{"preset":1}"#).unwrap();
+        assert_eq!(old.signal_url, crate::relay::DEFAULT_SIGNAL_URL);
+        let custom = AppConfig::parse(r#"{"signal_url":"wss://sinal.example/"}"#).unwrap();
+        assert_eq!(custom.signal_url, "wss://sinal.example/");
+        let empty = AppConfig::parse(r#"{"signal_url":"  "}"#).unwrap();
+        assert_eq!(empty.signal_url, crate::relay::DEFAULT_SIGNAL_URL);
     }
 }

@@ -18,6 +18,7 @@ on:
       - 'web/relay.js'
       - 'web/servidor.html'
       - 'web/transmitir.html'
+      - 'worker/**'
       - '.github/workflows/ci.yml'
       - 'justfile'
       - 'rust-toolchain.toml'
@@ -37,6 +38,7 @@ on:
       - 'web/relay.js'
       - 'web/servidor.html'
       - 'web/transmitir.html'
+      - 'worker/**'
       - '.github/workflows/ci.yml'
       - 'justfile'
       - 'rust-toolchain.toml'
@@ -85,12 +87,17 @@ jobs:
       - name: Web property tests
         run: node --test tests/web_prop.test.mjs
 
+      - name: Signaling Worker tests
+        run: |
+          npm --prefix worker ci
+          npm --prefix worker test
+
   linux:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf nodejs wayland libxkbcommon clang libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs
+        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf nodejs npm wayland libxkbcommon clang libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs
 
       - uses: actions/checkout@v7
 
@@ -122,3 +129,8 @@ jobs:
 
       - name: Web property tests
         run: node --test tests/web_prop.test.mjs
+
+      - name: Signaling Worker tests
+        run: |
+          npm --prefix worker ci
+          npm --prefix worker test

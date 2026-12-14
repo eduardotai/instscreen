@@ -4,6 +4,7 @@
 // Uses v2 daily-rotating opaque topics with topic-bound AEAD AAD, falling back to legacy v1 after 4 s
 // if the host is still running an older build.
 const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt"];
+const SIGNAL_URL = "wss://sinal.instscreen.com.br";
 const te = new TextEncoder(), td = new TextDecoder();
 const cat = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
 function mStr(s) { const b = te.encode(s); return cat(new Uint8Array([b.length >> 8, b.length & 255]), b); }
@@ -80,10 +81,89 @@ async function unseal(key, data, aad) {
   try { return new Uint8Array(await crypto.subtle.decrypt(alg, key, data.slice(12))); }
   catch { return null; }
 }
-window.relaySignal = async (room, token, body, customBrokers) => {
+function hexEncode(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, "0");
+  return s;
+}
+function hexDecode(s) {
+  if (!s || s.length < 2 || s.length % 2) return null;
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const n = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(n)) return null;
+    out[i] = n;
+  }
+  return out;
+}
+function aadHostV3(room) { return `instscreen/v3/${room}/h`; }
+function aadViewerV3(room, vid) { return `instscreen/v3/${room}/v/${vid}`; }
+function signalWsUrl(base, room, role, vid) {
+  const b = String(base || SIGNAL_URL).replace(/\/+$/, "");
+  return vid ? `${b}/r/${room}?role=${role}&vid=${vid}` : `${b}/r/${room}?role=${role}`;
+}
+function isSignalUrl(u) {
+  if (typeof u !== "string") return false;
+  const s = u.trim();
+  if (/^wss:\/\/\S+$/.test(s)) return true;
+  return /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/i.test(s);
+}
+function resolveSignalUrl(signalUrl) {
+  if (signalUrl === undefined || signalUrl === null) return SIGNAL_URL;
+  const u = String(signalUrl).trim();
+  return isSignalUrl(u) ? u : "";
+}
+
+function workerOpen(url) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const ws = new WebSocket(url);
+    const t = setTimeout(() => { if (!settled) { settled = true; try { ws.close(); } catch {} reject(new Error("timeout " + url)); } }, 7000);
+    ws.onopen = () => { if (!settled) { settled = true; clearTimeout(t); resolve(ws); } };
+    ws.onerror = () => { if (!settled) { settled = true; clearTimeout(t); try { ws.close(); } catch {} reject(new Error("ws " + url)); } };
+  });
+}
+
+async function workerRequest(signalUrl, room, token, vid, ts, body, timeoutMs, cancel) {
+  if (cancel && cancel.stopped) throw new Error("cancelado");
+  const key = await relayKey(token);
+  const ws = await workerOpen(signalWsUrl(signalUrl, room, "viewer", vid));
+  try {
+    if (cancel && cancel.stopped) throw new Error("cancelado");
+    const env = te.encode(JSON.stringify({ v: vid, ts, body }));
+    const sealed = await seal(key, env, aadHostV3(room));
+    ws.send(JSON.stringify({ v: vid, p: hexEncode(sealed) }));
+    return await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("sem resposta de quem transmite")), timeoutMs);
+      ws.onmessage = async ev => {
+        if (cancel && cancel.stopped) return;
+        const text = typeof ev.data === "string" ? ev.data : td.decode(ev.data);
+        if (text === "ping" || text === "pong") return;
+        let obj;
+        try { obj = JSON.parse(text); } catch { return; }
+        if (obj && obj.error) { clearTimeout(t); reject(new Error(obj.error)); return; }
+        if (!obj || typeof obj.p !== "string") return;
+        const raw = hexDecode(obj.p);
+        const plain = raw && await unseal(key, raw, aadViewerV3(room, vid));
+        if (!plain) return;
+        try {
+          const parsed = JSON.parse(td.decode(plain));
+          if (parsed && parsed.res !== undefined) { clearTimeout(t); resolve(parsed.res); }
+        } catch {}
+      };
+      ws.onclose = () => { clearTimeout(t); reject(new Error("sinalização fechou")); };
+      ws.onerror = () => { clearTimeout(t); reject(new Error("sinalização")); };
+    });
+  } finally {
+    try { ws.close(); } catch {}
+  }
+}
+
+window.relaySignal = async (room, token, body, customBrokers, signalUrl) => {
   if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
   const list = extra.length ? extra : BROKERS;
+  const own = resolveSignalUrl(signalUrl);
   const key = await relayKey(token);
   const vid = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, "0")).join("");
   const ts = Math.floor(Date.now() / 1000);
@@ -95,18 +175,25 @@ window.relaySignal = async (room, token, body, customBrokers) => {
   const sealedV2 = await seal(key, raw, tH2);
   const sealedV1 = await seal(key, raw, null);
   return new Promise((resolve, reject) => {
-    let done = false, fails = 0; const conns = [];
+    let done = false, fails = 0, workerFailed = !isSignalUrl(own); const conns = [];
+    const cancel = { stopped: false };
     const finish = (v, err) => {
-      if (done) return; done = true; clearTimeout(timer); clearTimeout(fbTimer);
+      if (done) return; done = true; cancel.stopped = true; clearTimeout(timer); clearTimeout(fbTimer);
       conns.forEach(c => { try { c.ws.close(); } catch {} });
       err ? reject(err) : resolve(v);
     };
+    const allDown = () => fails === list.length && workerFailed;
     const timer = setTimeout(() => finish(null, new Error("sem resposta de quem transmite")), 20000);
     // Fallback to legacy v1 only if no v2 host answered within 4 s.
     const fbTimer = setTimeout(() => {
       if (done) return;
       for (const c of conns) { try { c.ws.send(mPub(tH1, sealedV1)); } catch {} }
     }, 4000);
+    if (!workerFailed) {
+      workerRequest(own, room, token, vid, ts, body, 20000, cancel)
+        .then(res => finish(res))
+        .catch(() => { workerFailed = true; if (!done && allDown()) finish(null, new Error("nenhum servidor de sinalização respondeu")); });
+    }
     for (const url of list) {
       mqttOpen(url, [tV2, tV1]).then(c => {
         conns.push(c);
@@ -123,7 +210,7 @@ window.relaySignal = async (room, token, body, customBrokers) => {
           } catch {}
         };
         c.ws.send(mPub(tH2, sealedV2));
-      }).catch(() => { if (++fails === list.length) finish(null, new Error("nenhum servidor de sinalização respondeu")); });
+      }).catch(() => { if (++fails === list.length && workerFailed) finish(null, new Error("nenhum servidor de sinalização respondeu")); });
     }
   });
 };
@@ -135,10 +222,11 @@ window.relayRandomId = n => {
   return Array.from(crypto.getRandomValues(new Uint8Array(n)), b => A[b % A.length]).join("");
 };
 
-window.relayHost = async (room, token, onOffer, customBrokers) => {
+window.relayHost = async (room, token, onOffer, customBrokers, signalUrl) => {
   if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
   const list = extra.length ? extra : BROKERS;
+  const own = resolveSignalUrl(signalUrl);
   const key = await relayKey(token);
   const tH1 = `instscreen/v1/${room}/h`;
   const utcDay = () => Math.floor(Date.now() / 1000 / 86400);
@@ -221,12 +309,73 @@ window.relayHost = async (room, token, onOffer, customBrokers) => {
     loop();
   };
 
+  const startWorker = () => {
+    if (!isSignalUrl(own)) return;
+    let backoff = 1000;
+    const loop = async () => {
+      while (!state.stopped) {
+        let ws = null, ping = null;
+        try {
+          ws = await workerOpen(signalWsUrl(own, room, "host"));
+          if (state.stopped) { try { ws.close(); } catch {} return; }
+          const openedAt = Date.now();
+          state.conns.set("worker", { ws });
+          ping = setInterval(() => { if (ws.readyState === 1) try { ws.send("ping"); } catch {} }, 20000);
+          ws.onmessage = async ev => {
+            if (state.stopped) return;
+            const text = typeof ev.data === "string" ? ev.data : td.decode(ev.data);
+            if (text === "ping" || text === "pong") return;
+            let obj;
+            try { obj = JSON.parse(text); } catch { return; }
+            if (!obj || typeof obj.p !== "string" || typeof obj.v !== "string") return;
+            const raw = hexDecode(obj.p);
+            const plain = raw && await unseal(key, raw, aadHostV3(room));
+            if (!plain) return;
+            let env;
+            try { env = JSON.parse(td.decode(plain)); } catch { return; }
+            const now = Math.floor(Date.now() / 1000);
+            if (!env || typeof env.v !== "string" || !/^[A-Za-z0-9]{1,32}$/.test(env.v)) return;
+            if (typeof env.ts !== "number" || Math.abs(now - env.ts) > 120) return;
+            const dedupe = `${env.v}:${env.ts}`;
+            if (seen.includes(dedupe)) return;
+            seen.push(dedupe);
+            if (seen.length > 256) seen.shift();
+            let res;
+            try { res = await onOffer(env.body || {}); }
+            catch (e) { res = { error: (e && e.message) || "Erro ao aceitar viewer." }; }
+            if (state.stopped) return;
+            const reply = { ts: Math.floor(Date.now() / 1000), status: res && res.error ? 409 : 200, res };
+            const sealed = await seal(key, te.encode(JSON.stringify(reply)), aadViewerV3(room, env.v));
+            if (ws.readyState === 1) try { ws.send(JSON.stringify({ v: env.v, p: hexEncode(sealed) })); } catch {}
+          };
+          await new Promise(resolve => {
+            ws.addEventListener("close", resolve, { once: true });
+            ws.addEventListener("error", resolve, { once: true });
+          });
+          if (Date.now() - openedAt > 15000) backoff = 1000;
+        } catch (e) { state.errs.set("worker", (e && e.message) || "erro"); }
+        if (ping) clearInterval(ping);
+        state.conns.delete("worker");
+        if (ws) try { ws.close(); } catch {}
+        if (state.stopped) return;
+        await new Promise(r => {
+          const t = setTimeout(r, backoff);
+          state.timers.push(t);
+        });
+        backoff = Math.min(backoff * 2, 30000);
+      }
+    };
+    loop();
+  };
+
+  startWorker();
   list.forEach(startBroker);
-  // Wait for one broker to subscribe, or for every broker to fail once (mqttOpen times out at 7s).
+  const targets = list.length + (isSignalUrl(own) ? 1 : 0);
+  // Wait for one path to connect, or for every path to fail once.
   await new Promise(resolve => {
     const start = Date.now();
     const poll = setInterval(() => {
-      if (state.stopped || state.conns.size > 0 || state.errs.size >= list.length || Date.now() - start > 9000) {
+      if (state.stopped || state.conns.size > 0 || state.errs.size >= targets || Date.now() - start > 9000) {
         clearInterval(poll);
         resolve();
       }

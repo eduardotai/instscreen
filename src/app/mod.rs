@@ -176,6 +176,7 @@ pub struct App {
     /// Editable drafts for Network settings.
     pub(super) net_brokers_draft: String,
     pub(super) net_stun_draft: String,
+    pub(super) net_signal_draft: String,
     pub(super) net_dirty: bool,
     /// A newer release found at startup (button in Configurações), and the install in progress.
     update: Arc<Mutex<Option<crate::update::Release>>>,
@@ -340,6 +341,7 @@ impl App {
         let cfg = AppConfig::load();
         let net_brokers_draft = cfg.brokers.join("\n");
         let net_stun_draft = cfg.stun_servers.join("\n");
+        let net_signal_draft = cfg.signal_url.clone();
         let companion = crate::companion::CompanionServer::start(&cfg.viewer_url, move |req| {
             let _ = t4.send(Cmd::Companion(req));
             c4.request_repaint();
@@ -411,6 +413,7 @@ impl App {
             devices: None,
             net_brokers_draft,
             net_stun_draft,
+            net_signal_draft,
             net_dirty: false,
             update: Arc::default(),
             updating: None,
@@ -467,6 +470,7 @@ impl App {
         if !self.net_dirty {
             self.net_brokers_draft = self.cfg.brokers.join("\n");
             self.net_stun_draft = self.cfg.stun_servers.join("\n");
+            self.net_signal_draft = self.cfg.signal_url.clone();
         }
     }
 
@@ -613,6 +617,7 @@ impl App {
             relay: Some(RelayConfig {
                 brokers: self.cfg.brokers.clone(),
                 viewer_url: self.cfg.viewer_url.clone(),
+                signal_url: self.cfg.signal_url.clone(),
             }),
             stats_csv: std::env::var("INSTSCREEN_STATS_CSV").ok(),
             cursor: self.cfg.cursor,
@@ -1169,6 +1174,10 @@ mod tests {
     fn logs_never_carry_the_token() {
         let l = redact("https://x.github.io/instscreen/#s=abc&t=SEGREDO123&n=2");
         assert_eq!(l, "https://x.github.io/instscreen/#s=abc&t=…");
+        assert_eq!(
+            redact("https://instscreen.com.br/#s=abc&k=SEGREDO&t=SEGREDO"),
+            "https://instscreen.com.br/#s=abc&k=…"
+        );
         assert_eq!(
             redact("http://192.168.0.2:8787/"),
             "http://192.168.0.2:8787/"

@@ -1,7 +1,8 @@
-//! Internet signaling through public MQTT-over-WebSocket brokers (no account, R$ 0 — D13/N11).
-//! Every message is AES-256-GCM encrypted with a key derived from the room token, so the broker
-//! only sees opaque bytes; only SDP/ICE ever travels here, never media (N7).
-//! The broker list is configurable: a future fixed-price VPS can run its own mosquitto (PRD §7.1).
+//! Internet signaling: Cloudflare Worker + Durable Object (preferred) with public MQTT-over-WebSocket
+//! brokers as fallback until the Worker is deployed.
+//! Every message is AES-256-GCM encrypted with a key derived from the link fragment (`#k=` / legacy
+//! `#t=`), so the server only sees a route id (`#s=`), IP, timestamps, and ciphertext.
+//! Only SDP/ICE travels here, never media.
 
 use aes_gcm::aead::{Aead, AeadInOut, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit};
@@ -28,11 +29,15 @@ pub const DEFAULT_BROKERS: [&str; 3] = [
     "wss://test.mosquitto.org:8081/mqtt",
 ];
 pub const DEFAULT_VIEWER_URL: &str = "https://instscreen.com.br/";
+/// Own signaling Worker (WSS on 443). Empty `signal_url` skips it; a down Worker falls back to MQTT.
+pub const DEFAULT_SIGNAL_URL: &str = "wss://sinal.instscreen.com.br";
 
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub brokers: Vec<String>,
     pub viewer_url: String,
+    /// `wss://host` of the signaling Worker. Empty disables the Worker path.
+    pub signal_url: String,
 }
 
 impl Default for RelayConfig {
@@ -40,14 +45,82 @@ impl Default for RelayConfig {
         Self {
             brokers: DEFAULT_BROKERS.iter().map(|s| s.to_string()).collect(),
             viewer_url: DEFAULT_VIEWER_URL.into(),
+            signal_url: DEFAULT_SIGNAL_URL.into(),
         }
     }
 }
 
 impl RelayConfig {
+    /// New links put the encryption key in `#k=`. `#t=` is duplicated for one version so v0.11
+    /// viewers still parse the fragment; the Worker never sees either value.
     pub fn link(&self, room: &Room) -> String {
-        format!("{}#s={}&t={}", self.viewer_url, room.id, room.token)
+        format!(
+            "{}#s={}&k={}&t={}",
+            self.viewer_url, room.id, room.token, room.token
+        )
     }
+}
+
+/// v3 AEAD AAD: bound to the route id the Worker already sees, so ciphertext cannot be replayed
+/// across rooms. The key still never leaves the fragment.
+pub fn aad_host_v3(room: &str) -> String {
+    format!("instscreen/v3/{room}/h")
+}
+
+pub fn aad_viewer_v3(room: &str, vid: &str) -> String {
+    format!("instscreen/v3/{room}/v/{vid}")
+}
+
+/// Own signaling Worker URL. Production is `wss://` on 443; `ws://` is only for loopback
+/// (`wrangler dev`).
+pub fn is_own_signal_url(u: &str) -> bool {
+    let u = u.trim();
+    if u.starts_with("wss://") {
+        return u.len() > "wss://".len();
+    }
+    u.starts_with("ws://127.0.0.1")
+        || u.starts_with("ws://localhost")
+        || u.starts_with("ws://[::1]")
+}
+
+pub fn signal_ws_url(base: &str, room: &str, role: &str, vid: Option<&str>) -> String {
+    let base = base.trim().trim_end_matches('/');
+    match vid {
+        Some(v) => format!("{base}/r/{room}?role={role}&vid={v}"),
+        None => format!("{base}/r/{room}?role={role}"),
+    }
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0xf) as usize] as char);
+    }
+    s
+}
+
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || s.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let bytes = s.as_bytes();
+    let nibble = |c: u8| -> Option<u8> {
+        Some(match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => return None,
+        })
+    };
+    let mut i = 0;
+    while i < bytes.len() {
+        out.push((nibble(bytes[i])? << 4) | nibble(bytes[i + 1])?);
+        i += 2;
+    }
+    Some(out)
 }
 
 pub fn utc_day(secs: u64) -> u64 {
@@ -293,6 +366,81 @@ pub fn mqtt_parse_publish(flags: u8, body: &[u8]) -> Option<(String, Vec<u8>)> {
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
 
+/// Opaque Worker envelope: `p` is hex(nonce||ciphertext||tag). The server copies it blindly.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Wire {
+    v: String,
+    p: String,
+}
+
+fn connect_wss(url: &str, subprotocol: Option<&str>, timeout: Duration) -> Result<Ws> {
+    let mut req = tungstenite::client::IntoClientRequest::into_client_request(url)?;
+    if let Some(proto) = subprotocol {
+        req.headers_mut()
+            .insert("Sec-WebSocket-Protocol", proto.parse()?);
+    }
+    let uri = req.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| anyhow!("URL sem host: {url}"))?
+        .to_string();
+    let is_tls = uri
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("wss"));
+    if !is_tls && subprotocol.is_none() {
+        let loopback =
+            host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "::1";
+        if !loopback {
+            bail!("sinalização só em wss:// (porta 443)");
+        }
+    }
+    let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+    let addrs: Vec<_> = (host.as_str(), port)
+        .to_socket_addrs()
+        .with_context(|| format!("resolver {host}:{port}"))?
+        .collect();
+    let mut tcp = None;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        last_err
+            .map(anyhow::Error::from)
+            .unwrap_or_else(|| anyhow!("sem endereço para {host}:{port}"))
+    })?;
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
+    let (ws, _) = tungstenite::client_tls(req, tcp).map_err(|e| anyhow!("conectar {url}: {e}"))?;
+    set_timeout(&ws, Some(timeout));
+    Ok(ws)
+}
+
+fn read_ws_text(ws: &mut Ws) -> Result<Option<String>> {
+    match ws.read() {
+        Ok(Message::Text(t)) => Ok(Some(t.to_string())),
+        Ok(Message::Binary(b)) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Ok(Message::Ping(p)) => {
+            let _ = ws.send(Message::Pong(p));
+            Ok(None)
+        }
+        Ok(Message::Pong(_) | Message::Frame(_)) => Ok(None),
+        Ok(Message::Close(_)) => bail!("conexão fechada"),
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 struct Conn {
     ws: Ws,
     buf: Vec<u8>,
@@ -300,42 +448,7 @@ struct Conn {
 
 impl Conn {
     fn open(url: &str, topics: &[String]) -> Result<Self> {
-        let mut req = tungstenite::client::IntoClientRequest::into_client_request(url)?;
-        req.headers_mut()
-            .insert("Sec-WebSocket-Protocol", "mqtt".parse()?);
-        let uri = req.uri();
-        let host = uri
-            .host()
-            .ok_or_else(|| anyhow!("URL de broker sem host: {url}"))?;
-        let is_tls = uri
-            .scheme_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case("wss"));
-        let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
-        let addrs: Vec<_> = (host, port)
-            .to_socket_addrs()
-            .with_context(|| format!("resolver {host}:{port}"))?
-            .collect();
-        let mut tcp = None;
-        let mut last_err = None;
-        for addr in addrs {
-            match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
-                Ok(s) => {
-                    tcp = Some(s);
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-        let tcp = tcp.ok_or_else(|| {
-            last_err
-                .map(anyhow::Error::from)
-                .unwrap_or_else(|| anyhow!("sem endereço para {host}:{port}"))
-        })?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
-        let (mut ws, _) =
-            tungstenite::client_tls(req, tcp).map_err(|e| anyhow!("conectar {url}: {e}"))?;
-        set_timeout(&ws, Some(Duration::from_secs(5)));
+        let mut ws = connect_wss(url, Some("mqtt"), Duration::from_secs(5))?;
         let id = format!("is-{:016x}", rand::random::<u64>());
         ws.send(Message::binary(mqtt_connect(&id, 30)))?;
         let mut c = Conn {
@@ -418,19 +531,82 @@ pub struct Relay {
     pub connected: Arc<Mutex<Vec<bool>>>,
 }
 
+fn spawn_host_loop(
+    name: &str,
+    stop: &Arc<AtomicBool>,
+    connected: &Arc<Mutex<Vec<bool>>>,
+    idx: usize,
+    mut run: impl FnMut(&dyn Fn(bool)) -> Result<()> + Send + 'static,
+) -> Result<JoinHandle<()>> {
+    let stop = stop.clone();
+    let connected = connected.clone();
+    let name = name.to_string();
+    Ok(std::thread::Builder::new()
+        .name(name.clone())
+        .spawn(move || {
+            let mut backoff = Duration::from_secs(1);
+            while !stop.load(Relaxed) {
+                let started = Instant::now();
+                let was_ok = AtomicBool::new(false);
+                let r = run(&|ok| {
+                    if ok {
+                        was_ok.store(true, Relaxed);
+                    }
+                    connected.lock().unwrap()[idx] = ok;
+                });
+                connected.lock().unwrap()[idx] = false;
+                if was_ok.load(Relaxed) && started.elapsed() > Duration::from_secs(15) {
+                    backoff = Duration::from_secs(1);
+                }
+                if let Err(e) = r {
+                    eprintln!("[relay] {name}: {e:#}");
+                }
+                let until = Instant::now() + backoff;
+                while Instant::now() < until && !stop.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        })?)
+}
+
 impl Relay {
     pub fn start(cfg: RelayConfig, room: &Room, handler: Handler) -> Result<Self> {
-        if cfg.brokers.is_empty() {
-            bail!("nenhum broker configurado");
+        let has_worker = is_own_signal_url(&cfg.signal_url);
+        if !has_worker && cfg.brokers.is_empty() {
+            bail!("nenhum servidor de sinalização configurado");
         }
         let stop = Arc::new(AtomicBool::new(false));
         let key = key_for(&room.token);
-        let connected = Arc::new(Mutex::new(vec![false; cfg.brokers.len()]));
-        // Offers can arrive through several brokers at once; answer each viewer only once.
+        let n = cfg.brokers.len() + usize::from(has_worker);
+        let connected = Arc::new(Mutex::new(vec![false; n]));
+        // Offers can arrive through the Worker and several brokers at once; answer each viewer once.
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut threads = Vec::new();
-        for (i, url) in cfg.brokers.iter().enumerate() {
-            let (url, stop, handler, connected, seen) = (
+        let mut idx = 0usize;
+        if has_worker {
+            let (url, stop_run, handler, connected2, seen, room_id) = (
+                cfg.signal_url.clone(),
+                stop.clone(),
+                handler.clone(),
+                connected.clone(),
+                seen.clone(),
+                room.id.clone(),
+            );
+            let i = idx;
+            idx += 1;
+            threads.push(spawn_host_loop(
+                "instscreen-signal",
+                &stop,
+                &connected2,
+                i,
+                move |set_ok| {
+                    host_loop_worker(&url, &room_id, &key, &handler, &stop_run, &seen, set_ok)
+                },
+            )?);
+        }
+        for url in cfg.brokers.iter() {
+            let (url, stop_run, handler, connected2, seen) = (
                 url.clone(),
                 stop.clone(),
                 handler.clone(),
@@ -439,45 +615,21 @@ impl Relay {
             );
             let room_id = room.id.clone();
             let token = room.token.clone();
-            threads.push(
-                std::thread::Builder::new()
-                    .name("instscreen-relay".into())
-                    .spawn(move || {
-                        let mut backoff = Duration::from_secs(1);
-                        while !stop.load(Relaxed) {
-                            let started = Instant::now();
-                            let was_ok = AtomicBool::new(false);
-                            let r = host_loop(
-                                &url,
-                                &room_id,
-                                &token,
-                                &key,
-                                &handler,
-                                &stop,
-                                &seen,
-                                &|ok| {
-                                    if ok {
-                                        was_ok.store(true, Relaxed);
-                                    }
-                                    connected.lock().unwrap()[i] = ok
-                                },
-                            );
-                            connected.lock().unwrap()[i] = false;
-                            if was_ok.load(Relaxed) && started.elapsed() > Duration::from_secs(15) {
-                                backoff = Duration::from_secs(1);
-                            }
-                            if let Err(e) = r {
-                                eprintln!("[relay] {url}: {e:#}");
-                            }
-                            let until = Instant::now() + backoff;
-                            while Instant::now() < until && !stop.load(Relaxed) {
-                                std::thread::sleep(Duration::from_millis(100));
-                            }
-                            backoff = (backoff * 2).min(Duration::from_secs(30));
-                        }
-                    })?,
-            );
+            let i = idx;
+            idx += 1;
+            threads.push(spawn_host_loop(
+                "instscreen-relay",
+                &stop,
+                &connected2,
+                i,
+                move |set_ok| {
+                    host_loop(
+                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, set_ok,
+                    )
+                },
+            )?);
         }
+        let _ = idx;
         Ok(Self {
             stop,
             threads,
@@ -606,6 +758,89 @@ fn host_loop(
     Ok(())
 }
 
+fn accept_envelope(
+    key: &[u8; 32],
+    aad: &[u8],
+    sealed: &[u8],
+    seen: &Mutex<Vec<String>>,
+) -> Option<Envelope> {
+    let plain = open_aad(key, aad, sealed)?;
+    let env: Envelope = serde_json::from_slice(&plain).ok()?;
+    if now_secs().abs_diff(env.ts) > 120
+        || env.v.is_empty()
+        || env.v.len() > 32
+        || !env.v.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let mut s = seen.lock().unwrap();
+    let dedupe = format!("{}:{}", env.v, env.ts);
+    if s.contains(&dedupe) {
+        return None;
+    }
+    s.push(dedupe);
+    if s.len() > 256 {
+        s.remove(0);
+    }
+    Some(env)
+}
+
+fn host_loop_worker(
+    base: &str,
+    room: &str,
+    key: &[u8; 32],
+    handler: &Handler,
+    stop: &AtomicBool,
+    seen: &Mutex<Vec<String>>,
+    set_connected: &dyn Fn(bool),
+) -> Result<()> {
+    let url = signal_ws_url(base, room, "host", None);
+    let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
+    set_timeout(&ws, Some(Duration::from_millis(250)));
+    set_connected(true);
+    let aad_h = aad_host_v3(room);
+    let (reply_tx, reply_rx): (Sender<(String, String)>, Receiver<_>) = channel();
+    let mut last_ping = Instant::now();
+    while !stop.load(Relaxed) {
+        while let Ok((vid, payload)) = reply_rx.try_recv() {
+            let wire = Wire { v: vid, p: payload };
+            ws.send(Message::Text(serde_json::to_string(&wire)?.into()))?;
+        }
+        if last_ping.elapsed() > Duration::from_secs(20) {
+            let _ = ws.send(Message::Text("ping".into()));
+            last_ping = Instant::now();
+        }
+        let Some(text) = read_ws_text(&mut ws)? else {
+            continue;
+        };
+        if text == "ping" || text == "pong" {
+            continue;
+        }
+        let Ok(wire) = serde_json::from_str::<Wire>(&text) else {
+            continue;
+        };
+        let Some(raw) = hex_decode(&wire.p) else {
+            continue;
+        };
+        let Some(env) = accept_envelope(key, aad_h.as_bytes(), &raw, seen) else {
+            continue;
+        };
+        let (handler, key, tx, room) = (handler.clone(), *key, reply_tx.clone(), room.to_string());
+        std::thread::spawn(move || {
+            let (status, json) = handler(&env.body.to_string());
+            let resp = serde_json::json!({
+                "ts": now_secs(),
+                "status": status,
+                "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default()
+            });
+            let aad = aad_viewer_v3(&room, &env.v);
+            let sealed = seal_aad(&key, aad.as_bytes(), resp.to_string().as_bytes());
+            let _ = tx.send((env.v, hex_encode(&sealed)));
+        });
+    }
+    Ok(())
+}
+
 /// Generates a viewer id + timestamp pair so multiple brokers share one deduplication key.
 pub fn new_viewer_id() -> (String, u64) {
     (
@@ -699,6 +934,149 @@ pub fn viewer_request(
     viewer_request_with_vid(url, room, token, &vid, ts, body, timeout, None)
 }
 
+/// Viewer → Worker: one encrypted offer, wait for the host's encrypted answer.
+#[allow(clippy::too_many_arguments)]
+pub fn viewer_request_worker(
+    signal_url: &str,
+    room: &str,
+    token: &str,
+    vid: &str,
+    ts: u64,
+    body: serde_json::Value,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<serde_json::Value> {
+    if cancel.is_some_and(|c| c.load(Relaxed)) {
+        bail!("cancelado");
+    }
+    if signal_url.trim().is_empty() {
+        bail!("sem servidor próprio");
+    }
+    let key = key_for(token);
+    let url = signal_ws_url(signal_url, room, "viewer", Some(vid));
+    let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
+    set_timeout(&ws, Some(Duration::from_millis(250)));
+    if cancel.is_some_and(|c| c.load(Relaxed)) {
+        bail!("cancelado");
+    }
+    let env = Envelope {
+        v: vid.to_string(),
+        ts,
+        body,
+    };
+    let env_bytes = serde_json::to_vec(&env)?;
+    let aad_h = aad_host_v3(room);
+    let aad_v = aad_viewer_v3(room, vid);
+    let sealed = seal_aad(&key, aad_h.as_bytes(), &env_bytes);
+    let wire = Wire {
+        v: vid.to_string(),
+        p: hex_encode(&sealed),
+    };
+    ws.send(Message::Text(serde_json::to_string(&wire)?.into()))?;
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if cancel.is_some_and(|c| c.load(Relaxed)) {
+            bail!("cancelado");
+        }
+        let Some(text) = read_ws_text(&mut ws)? else {
+            continue;
+        };
+        if text == "ping" || text == "pong" {
+            continue;
+        }
+        if let Ok(err) = serde_json::from_str::<serde_json::Value>(&text)
+            && err.get("error").is_some()
+        {
+            bail!("{}", err["error"].as_str().unwrap_or("sinalização"));
+        }
+        let Ok(reply) = serde_json::from_str::<Wire>(&text) else {
+            continue;
+        };
+        let Some(raw) = hex_decode(&reply.p) else {
+            continue;
+        };
+        if let Some(plain) = open_aad(&key, aad_v.as_bytes(), &raw)
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&plain)
+            && v.get("res").is_some()
+        {
+            return Ok(v);
+        }
+    }
+    Err(anyhow!("sem resposta do host"))
+}
+
+/// Ask the Worker and the MQTT brokers in parallel. First encrypted answer wins.
+pub fn viewer_offer(
+    signal_url: &str,
+    brokers: &[String],
+    room: &str,
+    token: &str,
+    body: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value> {
+    let (vid, ts) = new_viewer_id();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel();
+    if is_own_signal_url(signal_url) {
+        let (tx, signal_url, room, token, body, vid, cancel) = (
+            tx.clone(),
+            signal_url.to_string(),
+            room.to_string(),
+            token.to_string(),
+            body.clone(),
+            vid.clone(),
+            cancel.clone(),
+        );
+        std::thread::spawn(move || {
+            let _ = tx.send(viewer_request_worker(
+                &signal_url,
+                &room,
+                &token,
+                &vid,
+                ts,
+                body,
+                timeout,
+                Some(&cancel),
+            ));
+        });
+    }
+    for b in brokers {
+        let (tx, b, room, token, body, vid, cancel) = (
+            tx.clone(),
+            b.clone(),
+            room.to_string(),
+            token.to_string(),
+            body.clone(),
+            vid.clone(),
+            cancel.clone(),
+        );
+        std::thread::spawn(move || {
+            let _ = tx.send(viewer_request_with_vid(
+                &b,
+                &room,
+                &token,
+                &vid,
+                ts,
+                body,
+                timeout,
+                Some(&cancel),
+            ));
+        });
+    }
+    drop(tx);
+    let mut last = anyhow!("nenhum servidor de sinalização configurado");
+    for r in rx {
+        match r {
+            Ok(v) => {
+                cancel.store(true, Relaxed);
+                return Ok(v);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,7 +1163,46 @@ mod tests {
         };
         assert_eq!(
             cfg.link(&room),
-            "https://instscreen.com.br/#s=sala&t=segredo"
+            "https://instscreen.com.br/#s=sala&k=segredo&t=segredo"
         );
+        assert_eq!(cfg.signal_url, DEFAULT_SIGNAL_URL);
+    }
+
+    #[test]
+    fn v3_hex_and_aad() {
+        let raw = [0u8, 1, 0xaa, 0xff];
+        assert_eq!(hex_encode(&raw), "0001aaff");
+        assert_eq!(hex_decode("0001aaff").as_deref(), Some(&raw[..]));
+        assert_eq!(hex_decode("0001AAFF").as_deref(), Some(&raw[..]));
+        assert!(hex_decode("0").is_none());
+        assert!(hex_decode("zz").is_none());
+        assert_eq!(aad_host_v3("sala"), "instscreen/v3/sala/h");
+        assert_eq!(aad_viewer_v3("sala", "ab"), "instscreen/v3/sala/v/ab");
+        assert_eq!(
+            signal_ws_url(DEFAULT_SIGNAL_URL, "sala", "host", None),
+            "wss://sinal.instscreen.com.br/r/sala?role=host"
+        );
+        assert_eq!(
+            signal_ws_url(
+                "wss://sinal.instscreen.com.br/",
+                "sala",
+                "viewer",
+                Some("aa")
+            ),
+            "wss://sinal.instscreen.com.br/r/sala?role=viewer&vid=aa"
+        );
+        assert!(is_own_signal_url("wss://sinal.instscreen.com.br"));
+        assert!(is_own_signal_url("ws://127.0.0.1:8788"));
+        assert!(is_own_signal_url("ws://localhost:8788"));
+        assert!(!is_own_signal_url("ws://evil.example"));
+        assert!(!is_own_signal_url("https://sinal.instscreen.com.br"));
+        let k = key_for("segredo");
+        let aad = aad_host_v3("sala");
+        let sealed = seal_aad(&k, aad.as_bytes(), b"offer");
+        assert_eq!(
+            open_aad(&k, aad.as_bytes(), &sealed).as_deref(),
+            Some(&b"offer"[..])
+        );
+        assert!(open_aad(&k, aad_host_v3("outra").as_bytes(), &sealed).is_none());
     }
 }

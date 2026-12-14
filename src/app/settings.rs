@@ -192,7 +192,7 @@ impl App {
         ));
         ui.add_space(6.0);
         ui.label(muted(
-            "O vídeo vai direto do teu PC pra quem assiste, cifrado (DTLS-SRTP). A conexão inicial passa por servidores de sinalização, cifrada com a chave que está no link. Esses servidores veem dados cifrados, o IP e o horário de quem conecta.",
+            "O vídeo vai direto do teu PC pra quem assiste, cifrado (DTLS-SRTP). A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave que está no link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário de quem conecta.",
             11.5,
         ));
     }
@@ -232,7 +232,7 @@ impl App {
     fn settings_network(&mut self, ui: &mut egui::Ui) {
         ui.label(sb("REDE", 11.0).color(dim()));
         ui.label(muted(
-            "Sinalização: brokers MQTT públicos. Só veem dados cifrados, o IP e o horário.",
+            "Sinalização: Worker próprio (wss://, porta 443) com brokers MQTT de reserva. Só veem dados cifrados, o IP e o horário.",
             11.5,
         ));
         ui.horizontal(|ui| {
@@ -251,7 +251,24 @@ impl App {
         if url_r.changed() {
             self.net_dirty = true;
         }
-        ui.label(muted("Brokers MQTT (um por linha, wss://…)", 12.5));
+        ui.label(muted(
+            "Servidor de sinalização (wss://…, vazio = padrão)",
+            12.5,
+        ));
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut self.net_signal_draft)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            self.net_dirty = true;
+        }
+        ui.label(muted(
+            "Brokers MQTT de reserva (um por linha, wss://…)",
+            12.5,
+        ));
         if ui
             .add(
                 egui::TextEdit::multiline(&mut self.net_brokers_draft)
@@ -301,8 +318,15 @@ impl App {
                 if self.cfg.viewer_url.is_empty() {
                     self.cfg.viewer_url = crate::relay::DEFAULT_VIEWER_URL.into();
                 }
+                let signal = self.net_signal_draft.trim().to_string();
+                self.cfg.signal_url = if signal.is_empty() {
+                    crate::relay::DEFAULT_SIGNAL_URL.into()
+                } else {
+                    signal
+                };
                 self.net_brokers_draft = self.cfg.brokers.join("\n");
                 self.net_stun_draft = self.cfg.stun_servers.join("\n");
+                self.net_signal_draft = self.cfg.signal_url.clone();
                 self.net_dirty = false;
                 crate::stun::set_servers(self.cfg.stun_servers.clone());
                 self.cfg.save();
@@ -316,9 +340,11 @@ impl App {
                     .iter()
                     .map(|s| s.to_string())
                     .collect();
+                self.cfg.signal_url = crate::relay::DEFAULT_SIGNAL_URL.into();
                 self.cfg.stun_servers.clear();
                 self.net_brokers_draft = self.cfg.brokers.join("\n");
                 self.net_stun_draft.clear();
+                self.net_signal_draft = self.cfg.signal_url.clone();
                 self.net_dirty = false;
                 crate::stun::set_servers(vec![]);
                 self.cfg.save();

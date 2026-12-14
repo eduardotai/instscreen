@@ -308,6 +308,7 @@ fn serve(a: &Args) -> Result<()> {
                     .get("--viewer-url")
                     .unwrap_or(&app_cfg.viewer_url)
                     .to_string(),
+                signal_url: app_cfg.signal_url,
             })
         },
         stats_csv: a.get("--stats-csv").map(String::from),
@@ -406,6 +407,7 @@ fn watch_test(a: &Args) -> Result<()> {
         link,
         a.get("--name").unwrap_or("watch-cli"),
         cfg.brokers,
+        cfg.signal_url,
         1.0,
         Arc::new(|| {}),
     )?;
@@ -565,7 +567,34 @@ fn main() -> Result<()> {
                     .find_map(|p| p.strip_prefix(&format!("{k}=")))
                     .map(String::from)
             };
-            let (room, token) = (kv("s").context("sem s=")?, kv("t").context("sem t=")?);
+            let (room, token) = (
+                kv("s").context("sem s=")?,
+                kv("k")
+                    .or_else(|| kv("t"))
+                    .context("sem k= (nem t= legado)")?,
+            );
+            if !cfg.signal_url.trim().is_empty() {
+                let t = Instant::now();
+                let body = serde_json::json!({"sdp": {"type": "offer", "sdp": "v=0"}, "name": "relay-test", "t": token});
+                match relay::viewer_request_worker(
+                    &cfg.signal_url,
+                    &room,
+                    &token,
+                    "relaytest0001",
+                    0,
+                    body,
+                    Duration::from_secs(8),
+                    None,
+                ) {
+                    Ok(v) => println!(
+                        "{}: resposta em {:?}: status {}",
+                        cfg.signal_url,
+                        t.elapsed(),
+                        v["status"]
+                    ),
+                    Err(e) => println!("{}: FALHOU {e:#}", cfg.signal_url),
+                }
+            }
             for b in &cfg.brokers {
                 let t = Instant::now();
                 let body = serde_json::json!({"sdp": {"type": "offer", "sdp": "v=0"}, "name": "relay-test", "t": token});
