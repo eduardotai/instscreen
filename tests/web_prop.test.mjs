@@ -5,8 +5,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { execFileSync } from "node:child_process";
 import { webcrypto, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -771,7 +773,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.4</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.5</);
   assert.match(
     INDEX_HTML,
     /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
@@ -784,6 +786,12 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
     INDEX_HTML,
     /data-dl-portable href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen\.exe"/,
   );
+  assert.match(
+    INDEX_HTML,
+    /href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-linux-x86_64\.tar\.gz"/,
+  );
+  assert.match(INDEX_HTML, /a\.name === "instscreen-setup\.exe"/);
+  assert.match(INDEX_HTML, /a\.name === "instscreen\.exe"/);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
@@ -819,12 +827,13 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-  assert.match(changelog, /^## v0\.12\.4/m);
+  assert.match(changelog, /^## v0\.12\.5/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
   assert.match(changelog, /^## v0\.12\.0/m);
   assert.match(changelog, /code-signing-policy/);
   assert.match(changelog, /instscreen-setup\.exe/);
+  assert.match(changelog, /SHA256SUMS\.txt/);
   assert.match(changelog, /Parar transmissão/);
   assert.match(changelog, /relé cifrado/);
   assert.match(changelog, /VERSIONINFO/);
@@ -842,7 +851,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(iss, /OutputBaseFilename=instscreen-setup/);
   assert.match(iss, /\{localappdata\}\\instScreen/);
   assert.match(iss, /SetupIconFile=instscreen\.ico/);
-  assert.match(iss, /MyAppVersion "0\.12\.4"/);
+  assert.match(iss, /MyAppVersion "0\.12\.5"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);
@@ -944,5 +953,74 @@ test("browser viewer consumes host-minted play SDP and never depends on Worker /
   assert.match(fs.readFileSync(path.join(WEB_DIR, "broadcast.js"), "utf8"), /sessionDescription: minted\.sessionDescription/);
   const e2ee = fs.readFileSync(path.join(WEB_DIR, "e2ee.js"), "utf8");
   assert.match(e2ee, /\[streams\.readable,\s*streams\.writable\]/);
+});
+
+const RELEASE_FILES = [
+  "instscreen.exe",
+  "instscreen-setup.exe",
+  "instscreen-linux-x86_64.tar.gz",
+  "SHA256SUMS.txt",
+];
+
+test("release workflow stages a flat dist/ matching landing download names", () => {
+  const yml = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
+  const windows = yml.slice(0, yml.indexOf("build-linux:"));
+  const publish = yml.slice(yml.indexOf("publish:"));
+
+  assert.match(windows, /name: Stage Windows release files/);
+  assert.match(windows, /Destination dist\\instscreen\.exe/);
+  assert.match(windows, /Destination dist\\instscreen-setup\.exe/);
+  assert.match(windows, /name: dist-windows\s+path: dist\//);
+  assert.equal(
+    /path:\s*\|\s*\n\s+target\/release\/instscreen\.exe\s*\n\s+target\/inno-setup\/instscreen-setup\.exe/.test(windows),
+    false,
+    "do not upload Windows binaries from two folders; that preserves release/ and inno-setup/",
+  );
+
+  assert.match(publish, /name: Flatten release files/);
+  assert.match(
+    publish,
+    /sha256sum instscreen\.exe instscreen-setup\.exe instscreen-linux-x86_64\.tar\.gz > SHA256SUMS\.txt/,
+  );
+  for (const name of RELEASE_FILES) {
+    assert.match(publish, new RegExp(`dist/${name.replaceAll(".", "\\.")}`));
+  }
+
+  const landingHrefs = [
+    "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe",
+    "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe",
+    "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz",
+  ];
+  for (const href of landingHrefs) {
+    assert.equal(INDEX_HTML.includes(href), true, href);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "instscreen-dist-"));
+  try {
+    const nested = path.join(tmp, "dist");
+    fs.mkdirSync(path.join(nested, "release"), { recursive: true });
+    fs.mkdirSync(path.join(nested, "inno-setup"), { recursive: true });
+    fs.writeFileSync(path.join(nested, "release", "instscreen.exe"), "exe\n");
+    fs.writeFileSync(path.join(nested, "inno-setup", "instscreen-setup.exe"), "setup\n");
+    fs.writeFileSync(path.join(nested, "instscreen-linux-x86_64.tar.gz"), "linux\n");
+    assert.equal(fs.existsSync(path.join(nested, "instscreen.exe")), false);
+
+    const script = publish.match(/name: Flatten release files[\s\S]*?run: \|\n([\s\S]*?)\n\n {6}- name: Compute checksums/)[1]
+      .split("\n")
+      .map((line) => line.replace(/^ {10}/, ""))
+      .join("\n");
+    execFileSync("bash", ["-c", script], { cwd: nested, stdio: "pipe" });
+    const sums = execFileSync(
+      "sha256sum",
+      ["instscreen.exe", "instscreen-setup.exe", "instscreen-linux-x86_64.tar.gz"],
+      { cwd: nested, encoding: "utf8" },
+    );
+    fs.writeFileSync(path.join(nested, "SHA256SUMS.txt"), sums);
+    for (const name of RELEASE_FILES) {
+      assert.equal(fs.existsSync(path.join(nested, name)), true, name);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 

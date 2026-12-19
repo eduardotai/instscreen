@@ -24,6 +24,7 @@ on:
       - 'web/privacidade.html'
       - 'worker/**'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
       - '.github/scripts/**'
       - 'justfile'
       - 'rust-toolchain.toml'
@@ -49,6 +50,7 @@ on:
       - 'web/privacidade.html'
       - 'worker/**'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
       - '.github/scripts/**'
       - 'justfile'
       - 'rust-toolchain.toml'
@@ -149,3 +151,73 @@ jobs:
         run: |
           npm --prefix worker ci
           npm --prefix worker test
+
+  # Exercises the real upload-artifact / download-artifact layout that broke
+  # v0.12.4: two files from different folders keep their parent dirs, so
+  # merge-multiple into dist/ is not flat. Staging into dist/ first is.
+  release-layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare dummy binaries
+        run: |
+          mkdir -p target/release target/inno-setup dist
+          printf 'exe\n' > target/release/instscreen.exe
+          printf 'setup\n' > target/inno-setup/instscreen-setup.exe
+          printf 'linux\n' > instscreen-linux-x86_64.tar.gz
+          cp target/release/instscreen.exe dist/instscreen.exe
+          cp target/inno-setup/instscreen-setup.exe dist/instscreen-setup.exe
+
+      - name: Upload nested (repro of v0.12.4)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nested-windows
+          path: |
+            target/release/instscreen.exe
+            target/inno-setup/instscreen-setup.exe
+
+      - name: Upload flat Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/
+          if-no-files-found: error
+
+      - name: Upload Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: instscreen-linux-x86_64.tar.gz
+
+      - name: Download nested into nested-dist
+        uses: actions/download-artifact@v4
+        with:
+          name: nested-windows
+          path: nested-dist
+
+      - name: Nested layout must not be flat
+        run: |
+          find nested-dist -type f | sort
+          test ! -f nested-dist/instscreen.exe
+          test ! -f nested-dist/instscreen-setup.exe
+          test -f nested-dist/release/instscreen.exe
+          test -f nested-dist/inno-setup/instscreen-setup.exe
+
+      - name: Download flat artifacts as publish does
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: published
+          merge-multiple: true
+
+      - name: Flat layout checksums
+        working-directory: published
+        run: |
+          find . -type f | sort
+          sha256sum instscreen.exe instscreen-setup.exe instscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
+          test -f instscreen.exe
+          test -f instscreen-setup.exe
+          test -f instscreen-linux-x86_64.tar.gz
+          test -f SHA256SUMS.txt
+          cat SHA256SUMS.txt

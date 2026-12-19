@@ -178,12 +178,29 @@ jobs:
         run: |
           & .\.github\scripts\defender-scan.ps1 -Path "target\release\instscreen.exe","target\inno-setup\instscreen-setup.exe"
 
+      # upload-artifact keeps the path relative to the longest common parent.
+      # Uploading target/release/instscreen.exe + target/inno-setup/instscreen-setup.exe
+      # therefore stored release/ and inno-setup/ prefixes (v0.12.4 publish failed:
+      # sha256sum looked for dist/instscreen.exe after merge-multiple). Stage both
+      # files into one folder so the artifact — and download-artifact — stay flat.
+      - name: Stage Windows release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath target\release\instscreen.exe -Destination dist\instscreen.exe
+          Copy-Item -LiteralPath target\inno-setup\instscreen-setup.exe -Destination dist\instscreen-setup.exe
+          Get-ChildItem -LiteralPath dist | Format-Table Name, Length -AutoSize
+          foreach ($name in @("instscreen.exe", "instscreen-setup.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path "dist" $name))) {
+              throw "missing dist\$name after staging"
+            }
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows
-          path: |
-            target/release/instscreen.exe
-            target/inno-setup/instscreen-setup.exe
+          path: dist/
+          if-no-files-found: error
 
   build-linux:
     runs-on: ubuntu-latest
@@ -229,6 +246,31 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Flatten release files
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          echo "downloaded tree:"
+          find . -type f | sort
+          for name in instscreen.exe instscreen-setup.exe instscreen-linux-x86_64.tar.gz; do
+            if [ -f "$name" ]; then
+              continue
+            fi
+            found=$(find . -type f -name "$name" | head -n 1)
+            if [ -z "$found" ]; then
+              echo "missing $name after download-artifact" >&2
+              exit 1
+            fi
+            echo "flattening $found -> ./$name"
+            mv "$found" "./$name"
+          done
+          extra=$(find . -type f \( -name 'instscreen.exe' -o -name 'instscreen-setup.exe' -o -name 'instscreen-linux-x86_64.tar.gz' \) ! -path "./instscreen.exe" ! -path "./instscreen-setup.exe" ! -path "./instscreen-linux-x86_64.tar.gz" || true)
+          if [ -n "$extra" ]; then
+            echo "unexpected nested copies:" >&2
+            printf '%s\n' "$extra" >&2
+            exit 1
+          fi
 
       - name: Compute checksums
         working-directory: dist

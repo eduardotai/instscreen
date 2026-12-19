@@ -1,18 +1,23 @@
 # Changelog
 
-## v0.12.4
+## v0.12.5
 
 Windows installer (Inno Setup, per-user, Brazilian Portuguese), a live-room
 layout fix so the hotkey chips and **Parar transmissão** no longer paint on
 top of the empty-peers line and the action row, host-minted SFU play SDP so
-Opera viewers can join the encrypted relay, and a VERSIONINFO trim so the
-installer ProductName check survives Inno Setup's trailing-space padding.
+Opera viewers can join the encrypted relay, a VERSIONINFO trim so the
+installer ProductName check survives Inno Setup's trailing-space padding,
+and a release-workflow fix so GitHub Actions publishes those files at all.
 
 **What is true in this release**
 
 - GitHub Releases publish `instscreen-setup.exe` (stable name for
-  `releases/latest/download/…`) alongside the portable `instscreen.exe` and
-  `instscreen-linux-x86_64.tar.gz`. The installer is per-user
+  `releases/latest/download/…`) alongside the portable `instscreen.exe`,
+  `instscreen-linux-x86_64.tar.gz`, and `SHA256SUMS.txt`. The Windows
+  artifact stages both `.exe` files into one `dist/` folder before upload
+  so `download-artifact` with `merge-multiple` keeps them flat (v0.12.4
+  stored `release/` and `inno-setup/` prefixes and checksums failed). Tags
+  `v0.12.3` and `v0.12.4` are left as-is. The installer is per-user
   (`PrivilegesRequired=lowest`, `{localappdata}\instScreen`), with a Start
   Menu shortcut, optional Desktop shortcut, Add/Remove Programs uninstaller,
   and a launch-after-install option. A stable `AppId` GUID upgrades in place.
@@ -56,6 +61,7 @@ both `instscreen.exe` and `instscreen-setup.exe` can be approved.
 - #70 Windows Inno Setup installer, landing/README primary download, live-room overlap fix
 - #71 host-minted SFU play SDP so Opera viewers can join the relay
 - #72 trim Inno Setup VERSIONINFO padding; ship as 0.12.4
+- (this release) flatten Windows release artifacts; ship as 0.12.5
 
 ## v0.12.2
 
