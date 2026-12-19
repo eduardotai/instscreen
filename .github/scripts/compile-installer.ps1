@@ -65,10 +65,15 @@ try {
     $vi | Format-List ProductName, FileDescription, FileVersion, ProductVersion, OriginalFilename, LegalCopyright |
         Out-String | Write-Host
     if ($RequireVersionInfo) {
-        if ($vi.ProductName -ne "instScreen") {
-            throw "installer ProductName is '$($vi.ProductName)', expected instScreen (SignPath)"
+        # Inno Setup pads fixed-width VERSIONINFO string fields with trailing
+        # spaces (e.g. ProductName = 'instScreen' + 50 spaces). Compare trimmed.
+        $productName = ([string]$vi.ProductName).Trim()
+        $fileVersion = ([string]$vi.FileVersion).Trim()
+        $productVersion = ([string]$vi.ProductVersion).Trim()
+        if (-not $productName -or $productName -ne "instScreen") {
+            throw "installer ProductName is '$productName', expected instScreen (SignPath)"
         }
-        if (-not $vi.FileVersion -or -not $vi.ProductVersion) {
+        if (-not $fileVersion -or -not $productVersion) {
             throw "installer VERSIONINFO missing FileVersion/ProductVersion"
         }
     }
