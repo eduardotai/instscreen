@@ -771,7 +771,19 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.2</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.3</);
+  assert.match(
+    INDEX_HTML,
+    /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
+  );
+  assert.match(
+    INDEX_HTML,
+    /data-dl-nav href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
+  );
+  assert.match(
+    INDEX_HTML,
+    /data-dl-portable href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen\.exe"/,
+  );
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
@@ -805,11 +817,28 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.3/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
   assert.match(changelog, /^## v0\.12\.0/m);
   assert.match(changelog, /code-signing-policy/);
+  assert.match(changelog, /instscreen-setup\.exe/);
+  assert.match(changelog, /Parar transmissão/);
   assert.equal(/nada passa por servidor/i.test(changelog), false);
+
+  const iss = fs.readFileSync(path.join(ROOT, "packaging/windows/instscreen.iss"), "utf8");
+  assert.match(iss, /PrivilegesRequired=lowest/);
+  assert.match(iss, /MessagesFile: "compiler:Languages\\BrazilianPortuguese\.isl"/);
+  assert.equal(
+    /MessagesFile: "compiler:Languages\\Portuguese\.isl"/.test(iss),
+    false,
+    "do not use European Portuguese.isl",
+  );
+  assert.match(iss, /AppId=\{\{13DEE6F1-7D5B-4B40-8250-3C57A002A33E\}/);
+  assert.match(iss, /OutputBaseFilename=instscreen-setup/);
+  assert.match(iss, /\{localappdata\}\\instScreen/);
+  assert.match(iss, /SetupIconFile=instscreen\.ico/);
+  assert.match(iss, /MyAppVersion "0\.12\.3"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);
@@ -821,6 +850,8 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(privacyHtml, /speed\.cloudflare\.com/);
   assert.match(privacyHtml, /api\.github\.com/);
   assert.match(privacyHtml, /SHA-256/);
+  assert.equal(privacyHtml.includes("Não tem instalador"), false);
+  assert.match(privacyHtml, /instscreen-setup\.exe/);
   assert.match(privacyHtml, /stun\.l\.google\.com/);
   assert.equal(/nada passa por servidor/i.test(privacyHtml), false);
   assert.match(privacyHtml, /<link rel="canonical" href="https:\/\/instscreen.com.br\/privacidade.html">/);

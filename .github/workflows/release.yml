@@ -1,5 +1,7 @@
-# Builds instscreen.exe (Windows) and instscreen-linux-x86_64.tar.gz (Linux)
-# and attaches both + SHA256SUMS.txt to a GitHub Release.
+# Builds instscreen.exe + instscreen-setup.exe (Windows) and
+# instscreen-linux-x86_64.tar.gz (Linux) and attaches them + SHA256SUMS.txt
+# to a GitHub Release. The installer filename is versionless so
+# releases/latest/download/instscreen-setup.exe stays stable.
 # Usage: git tag v0.10.0 && git push origin v0.10.0
 name: release
 on:
@@ -115,15 +117,70 @@ jobs:
         run: |
           Write-Host "Authenticode skipped: set SIGNPATH_API_TOKEN + SIGNPATH_ORGANIZATION_ID, or AZURE_TRUSTED_SIGNING_* secrets. See docs/windows-defender.md."
 
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          & .\.github\scripts\compile-installer.ps1 -RequireVersionInfo
+
+      - name: Upload unsigned installer (SignPath input)
+        if: env.SIGNPATH_API_TOKEN != ''
+        id: unsigned-setup
+        uses: actions/upload-artifact@v7
+        with:
+          name: instscreen-windows-setup-unsigned
+          path: target/inno-setup/instscreen-setup.exe
+
+      - name: Authenticode installer (SignPath)
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: instscreen
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: signed-setup
+          parameters: |
+            version: ${{ toJSON(env.SIGNPATH_VERSION) }}
+
+      - name: Replace installer with SignPath-signed build
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path signed-setup -Filter instscreen-setup.exe -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return instscreen-setup.exe" }
+          Copy-Item -LiteralPath $signed.FullName -Destination target\inno-setup\instscreen-setup.exe -Force
+          Write-Host "Replaced target\inno-setup\instscreen-setup.exe with signed installer ($($signed.Length) bytes)"
+
+      - name: Authenticode installer (Azure Trusted Signing)
+        if: env.SIGNPATH_API_TOKEN == '' && env.AZURE_CLIENT_ID != ''
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\target\inno-setup
+          files-folder-filter: instscreen-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Microsoft Defender scan
         shell: pwsh
         run: |
-          & .\.github\scripts\defender-scan.ps1 -Path "target\release\instscreen.exe"
+          & .\.github\scripts\defender-scan.ps1 -Path "target\release\instscreen.exe","target\inno-setup\instscreen-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows
-          path: target/release/instscreen.exe
+          path: |
+            target/release/instscreen.exe
+            target/inno-setup/instscreen-setup.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -172,7 +229,7 @@ jobs:
 
       - name: Compute checksums
         working-directory: dist
-        run: sha256sum instscreen.exe instscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
+        run: sha256sum instscreen.exe instscreen-setup.exe instscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
@@ -200,7 +257,7 @@ jobs:
           Path("dist/RELEASE_NOTES.md").write_text(notes, encoding="utf-8")
           PY
           gh release create "$GITHUB_REF_NAME" \
-            dist/instscreen.exe dist/instscreen-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
+            dist/instscreen.exe dist/instscreen-setup.exe dist/instscreen-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --notes-file dist/RELEASE_NOTES.md

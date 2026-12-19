@@ -24,6 +24,7 @@ on:
       - 'web/privacidade.html'
       - 'worker/**'
       - '.github/workflows/ci.yml'
+      - '.github/scripts/**'
       - 'justfile'
       - 'rust-toolchain.toml'
   pull_request:
@@ -48,6 +49,7 @@ on:
       - 'web/privacidade.html'
       - 'worker/**'
       - '.github/workflows/ci.yml'
+      - '.github/scripts/**'
       - 'justfile'
       - 'rust-toolchain.toml'
 
@@ -99,6 +101,11 @@ jobs:
         run: |
           npm --prefix worker ci
           npm --prefix worker test
+
+      - name: Compile Inno Setup installer (stub)
+        shell: pwsh
+        run: |
+          & .\.github\scripts\compile-installer.ps1 -Stub
 
   linux:
     runs-on: ubuntu-latest

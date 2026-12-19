@@ -37,9 +37,8 @@ The app listens on `127.0.0.1:17879` so that the "share in the browser" page can
 
 ## Removing instScreen
 
-instScreen is a single binary with no installer.
-
-- **Windows:** quit from the tray icon (**Sair**), delete `instscreen.exe`, and delete the settings folder `%APPDATA%\instScreen`.
+- **Windows (installer):** quit from the tray icon (**Sair**), uninstall from Settings → Apps, and optionally delete the settings folder `%APPDATA%\instScreen`.
+- **Windows (portable `instscreen.exe`):** quit from the tray, delete `instscreen.exe`, and delete `%APPDATA%\instScreen`.
 - **Linux:** quit the app, remove the binary (and the desktop entry if you installed one), and delete `~/.config/instscreen/`.
 
 ---
@@ -59,4 +58,4 @@ Ele acessa a rede nestes casos:
 
 As configurações ficam em `%APPDATA%\instScreen\config.json` (Windows) ou `~/.config/instscreen/` (Linux). O app também escuta só em `127.0.0.1:17879` pra a página do navegador falar com o app nativo (conexão local, com aprovação na hora). Não existe opção pra desligar a consulta automática de atualização.
 
-Pra remover o app no Windows: feche pelo ícone da bandeja (**Sair**), apague o `instscreen.exe` e a pasta `%APPDATA%\instScreen`. No Linux: feche o app, remova o binário e apague `~/.config/instscreen/`.
+Pra remover o app no Windows: se instalou pelo `instscreen-setup.exe`, feche pela bandeja (**Sair**), desinstale em Configurações → Aplicativos e, se quiser, apague `%APPDATA%\instScreen`. Se usou o `.exe` portátil: feche pela bandeja, apague o `instscreen.exe` e a mesma pasta. No Linux: feche o app, remova o binário e apague `~/.config/instscreen/`.

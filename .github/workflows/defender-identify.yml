@@ -29,31 +29,37 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download latest published instscreen.exe
+      - name: Download latest published Windows binaries
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "published"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          $url = "https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe"
-          $dest = Join-Path $out "instscreen-published.exe"
-          Write-Host "GET $url"
-          try {
-            Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
-          } catch {
-            Write-Host "Download threw: $($_.Exception.Message)"
+          $paths = @()
+          foreach ($name in @("instscreen.exe", "instscreen-setup.exe")) {
+            $url = "https://github.com/eduardotai/instscreen/releases/latest/download/$name"
+            $dest = Join-Path $out $name
+            Write-Host "GET $url"
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+            } catch {
+              Write-Host "Download threw: $($_.Exception.Message)"
+            }
+            if (Test-Path -LiteralPath $dest) {
+              $h = Get-FileHash -LiteralPath $dest -Algorithm SHA256
+              Write-Host "downloaded sha256=$($h.Hash) size=$((Get-Item $dest).Length) path=$dest"
+              $paths += $dest
+            } else {
+              Write-Host "FILE MISSING AFTER DOWNLOAD — likely quarantined during transfer: $name"
+            }
           }
-          if (Test-Path -LiteralPath $dest) {
-            $h = Get-FileHash -LiteralPath $dest -Algorithm SHA256
-            Write-Host "downloaded sha256=$($h.Hash) size=$((Get-Item $dest).Length) path=$dest"
-          } else {
-            Write-Host "FILE MISSING AFTER DOWNLOAD — likely quarantined during transfer"
-          }
-          "PUBLISHED_EXE=$dest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PUBLISHED_BINS=$($paths -join ',')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Scan published exe
+      - name: Scan published binaries
         shell: pwsh
         run: |
-          & .\.github\scripts\defender-scan.ps1 -Path $env:PUBLISHED_EXE -AllowThreats
+          $bins = @($env:PUBLISHED_BINS -split ',' | Where-Object { $_ })
+          if ($bins.Count -eq 0) { throw "no published Windows binaries downloaded" }
+          & .\.github\scripts\defender-scan.ps1 -Path $bins -AllowThreats
 
   scan-fresh:
     if: inputs.scan_fresh
