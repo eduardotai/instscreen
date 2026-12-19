@@ -1,0 +1,124 @@
+# instscreen-sfu
+
+Self-hosted WebRTC SFU that implements Cloudflare's Realtime **Connection API**, so the existing signaling Worker (`worker/src/sfu.js`) can point `REALTIME_API_BASE` at this process with **zero changes** to v0.12.0 / v0.12.1 Rust and browser clients.
+
+Media is **raw RTP passthrough** (`TrackLocalStaticRTP.Write`). H.264 NALUs and Opus frames — including SFrame E2EE ciphertext — are never depacketized or decoded. RTCP PLI/FIR from viewers is forwarded to the publisher, and a PLI is sent as soon as a new subscriber attaches.
+
+## Worker wiring
+
+The Worker already calls:
+
+```
+POST {REALTIME_API_BASE}/apps/{REALTIME_APP_ID}/sessions/new
+POST {REALTIME_API_BASE}/apps/{REALTIME_APP_ID}/sessions/{sessionId}/tracks/new
+PUT  {REALTIME_API_BASE}/apps/{REALTIME_APP_ID}/sessions/{sessionId}/renegotiate
+Authorization: Bearer {REALTIME_APP_SECRET}
+```
+
+Set these Worker secrets/vars (keep the same App ID if you want; only the base URL has to change):
+
+| Worker var | Value on Eduardo's VPS |
+|---|---|
+| `REALTIME_API_BASE` | `https://rele.instscreen.com.br/v1` |
+| `REALTIME_APP_ID` | same string as `SFU_APP_ID` below |
+| `REALTIME_APP_SECRET` | same string as `SFU_APP_SECRET` below |
+
+Do **not** put a trailing slash on `REALTIME_API_BASE`. The Worker appends `/apps/{id}/...`.
+
+## Build
+
+Go 1.22+. Static Linux binary:
+
+```bash
+cd sfu
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(git describe --always --dirty)" \
+  -o instscreen-sfu ./cmd/instscreen-sfu
+sudo install -m 755 instscreen-sfu /usr/local/bin/instscreen-sfu
+```
+
+Tests:
+
+```bash
+go test -race ./...
+```
+
+## Run (behind Caddy on 443)
+
+Listen on loopback; Caddy terminates HTTPS for `rele.instscreen.com.br`.
+
+`/etc/instscreen-sfu.env`:
+
+```
+SFU_APP_ID=4be4ce8951365cfd93664dfa969ec8e3
+SFU_APP_SECRET=<same value as the Worker REALTIME_APP_SECRET>
+LISTEN_ADDR=127.0.0.1:8080
+PUBLIC_IP=189.24.45.48
+ICE_LITE=true
+UDP_PORT_MIN=50000
+UDP_PORT_MAX=50999
+# Alternatively, one UDP port instead of the range:
+# UDP_MUX_PORT=50000
+IDLE_TIMEOUT=60s
+SESSION_TTL=30m
+```
+
+systemd:
+
+```bash
+sudo cp instscreen-sfu.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now instscreen-sfu
+```
+
+Caddy site (443 → loopback HTTP):
+
+```
+rele.instscreen.com.br {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Open **UDP 50000–50999** (or `UDP_MUX_PORT`) on the VPS firewall / Hostinger panel toward `0.0.0.0/0`. HTTPS 443 is only for the API.
+
+Health (no auth): `GET https://rele.instscreen.com.br/health` → `{"ok":true,"sessions":N,"tracks":M}`.
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SFU_APP_ID` or `REALTIME_APP_ID` | required | Path `/v1/apps/{appId}/...` must match |
+| `SFU_APP_SECRET` or `REALTIME_APP_SECRET` | required | `Authorization: Bearer` |
+| `LISTEN_ADDR` | `127.0.0.1:8080` | HTTP bind (API only) |
+| `PUBLIC_IP` | empty | ICE host rewrite (`NAT1To1IPs`) for 1:1 NAT |
+| `UDP_PORT_MIN` / `UDP_PORT_MAX` | `50000` / `50999` | Ephemeral ICE UDP range |
+| `UDP_MUX_PORT` | unset | If set, all ICE shares this one UDP port |
+| `ICE_LITE` | `true` | ICE-Lite (clients do full ICE) |
+| `INCLUDE_LOOPBACK` | `false` | Advertise `127.0.0.1` (tests only) |
+| `IDLE_TIMEOUT` | `60s` | Close after ICE disconnected |
+| `SESSION_TTL` | `30m` | Hard cap per session |
+| `GATHER_TIMEOUT` | `5s` | ICE gather wait before returning SDP |
+
+`REALTIME_*` aliases exist so the same names as the Worker can be copied into the env file.
+
+## HTTP API (Cloudflare-compatible)
+
+Base: `/v1`. Auth on `/v1/apps/{appId}/...`: Bearer secret + matching app id.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/health` | `{"ok":true,"sessions":N,"tracks":M}` — no auth |
+| `POST` | `/v1/apps/{appId}/sessions/new` | **201** `{sessionId}` |
+| `POST` | `/v1/apps/{appId}/sessions/{id}/tracks/new` | local (+ offer) → answer; remote → offer + `requiresImmediateRenegotiation: true` |
+| `PUT` | `/v1/apps/{appId}/sessions/{id}/renegotiate` | viewer answer |
+| `GET` | `/v1/apps/{appId}/sessions/{id}` | tracks + byte counters |
+| `PUT` | `/v1/apps/{appId}/sessions/{id}/tracks/close` | `force: true` or with SDP |
+
+Errors use `{errorCode, errorDescription, error}` so `worker/src/sfu.js` (`errorDescription \|\| error`) keeps working.
+
+Byte accounting: the Worker **estimates** play-session egress itself (`playReserveBytes`) and does not query this process. `GET /sessions/{id}` still reports `bytesReceived` / `bytesSent` for ops.
+
+## VPS notes (Hostinger São Paulo)
+
+- Advertise `PUBLIC_IP=189.24.45.48`. If the public address is already on the NIC (typical VPS), pion still uses it as the ICE host; the rewrite is harmless.
+- 8 TB/month is far above the previous Cloudflare Realtime free-tier cap; the Worker `BUDGET_GB_LIMIT` can be raised or left as a safety brake.
+- Sessions and goroutines exit on ICE failed/closed, idle disconnect, TTL, or process shutdown.
