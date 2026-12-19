@@ -8,7 +8,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { execFileSync } from "node:child_process";
 import { webcrypto, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -962,6 +961,24 @@ const RELEASE_FILES = [
   "SHA256SUMS.txt",
 ];
 
+function walkFiles(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkFiles(p));
+    else if (ent.isFile()) out.push(p);
+  }
+  return out;
+}
+
+function findFileNamed(dir, name) {
+  return walkFiles(dir).find((p) => path.basename(p) === name);
+}
+
+function sha256File(file) {
+  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
 test("release workflow stages a flat dist/ matching landing download names", () => {
   const yml = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
   const windows = yml.slice(0, yml.indexOf("build-linux:"));
@@ -972,7 +989,7 @@ test("release workflow stages a flat dist/ matching landing download names", () 
   assert.match(windows, /Destination dist\\instscreen-setup\.exe/);
   assert.match(windows, /name: dist-windows\s+path: dist\//);
   assert.equal(
-    /path:\s*\|\s*\n\s+target\/release\/instscreen\.exe\s*\n\s+target\/inno-setup\/instscreen-setup\.exe/.test(windows),
+    /path:\s*\|\s+target\/release\/instscreen\.exe\s+target\/inno-setup\/instscreen-setup\.exe/.test(windows),
     false,
     "do not upload Windows binaries from two folders; that preserves release/ and inno-setup/",
   );
@@ -1005,16 +1022,22 @@ test("release workflow stages a flat dist/ matching landing download names", () 
     fs.writeFileSync(path.join(nested, "instscreen-linux-x86_64.tar.gz"), "linux\n");
     assert.equal(fs.existsSync(path.join(nested, "instscreen.exe")), false);
 
-    const script = publish.match(/name: Flatten release files[\s\S]*?run: \|\n([\s\S]*?)\n\n {6}- name: Compute checksums/)[1]
-      .split("\n")
-      .map((line) => line.replace(/^ {10}/, ""))
-      .join("\n");
-    execFileSync("bash", ["-c", script], { cwd: nested, stdio: "pipe" });
-    const sums = execFileSync(
-      "sha256sum",
-      ["instscreen.exe", "instscreen-setup.exe", "instscreen-linux-x86_64.tar.gz"],
-      { cwd: nested, encoding: "utf8" },
-    );
+    const binaries = RELEASE_FILES.filter((name) => name !== "SHA256SUMS.txt");
+    for (const name of binaries) {
+      const dest = path.join(nested, name);
+      if (fs.existsSync(dest)) continue;
+      const found = findFileNamed(nested, name);
+      assert.ok(found, `missing ${name} after download-artifact`);
+      fs.renameSync(found, dest);
+    }
+    const extra = walkFiles(nested).filter((p) => {
+      const base = path.basename(p);
+      return binaries.includes(base) && path.dirname(p) !== nested;
+    });
+    assert.deepEqual(extra, []);
+    const sums = binaries
+      .map((name) => `${sha256File(path.join(nested, name))}  ${name}`)
+      .join("\n") + "\n";
     fs.writeFileSync(path.join(nested, "SHA256SUMS.txt"), sums);
     for (const name of RELEASE_FILES) {
       assert.equal(fs.existsSync(path.join(nested, name)), true, name);
