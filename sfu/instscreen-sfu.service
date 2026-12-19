@@ -1,0 +1,25 @@
+[Unit]
+Description=instScreen WebRTC SFU (Cloudflare Realtime API compatible)
+Documentation=https://github.com/eduardotai/instscreen/tree/master/sfu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/instscreen-sfu.env
+ExecStart=/usr/local/bin/instscreen-sfu
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+LimitNOFILE=65535
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

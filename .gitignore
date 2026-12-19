@@ -6,3 +6,4 @@ bench/results/kick_pid.txt
 worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
+sfu/instscreen-sfu

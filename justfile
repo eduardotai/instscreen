@@ -26,6 +26,9 @@ worker-test:
     npm --prefix worker ci
     npm --prefix worker test
 
+sfu-test:
+    go test -race -count=1 -timeout 120s -C sfu ./...
+
 # tray-icon must never pull GTK/libappindicator on Linux (ksni backend only)
 gtk-guard:
     #!/usr/bin/env bash

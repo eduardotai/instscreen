@@ -28,8 +28,8 @@ Vars em `wrangler.jsonc` (ou no dashboard):
 | Nome | O quê |
 |---|---|
 | `REALTIME_APP_ID` | ID público do app Cloudflare Realtime / Calls. Produção: `4be4ce8951365cfd93664dfa969ec8e3`. Vazio = SFU desligado. |
-| `REALTIME_API_BASE` | Base da Connection API. Padrão `https://rtc.live.cloudflare.com/v1`. |
-| `BUDGET_GB_LIMIT` | Teto estimado de egresso do relé, em GB/mês. Padrão `900` (free tier é 1 000 GB). |
+| `REALTIME_API_BASE` | Base da Connection API. Padrão Cloudflare `https://rtc.live.cloudflare.com/v1`. Relé próprio: `https://rele.instscreen.com.br/v1` (sem barra no fim). |
+| `BUDGET_GB_LIMIT` | Teto estimado de egresso do relé, em GB/mês. Padrão `900` (free tier Cloudflare é 1 000 GB). No VPS da Hostinger dá para subir. |
 
 O cliente usa `wss://sinal.instscreen.com.br` por padrão (`relay::DEFAULT_SIGNAL_URL` / `web/relay.js`). Dá para trocar em Configurações → Rede, ou no `config.json` (`signal_url`).
 
@@ -63,3 +63,9 @@ No app: Configurações → Rede → servidor `ws://127.0.0.1:8788` (só loopbac
 | GET/POST | `/r/:roomId/sfu` | Mint de sessão Cloudflare Realtime (`action=publish\|play\|answer`). O App Secret fica no Worker. Recusa perto do teto de 900 GB/mês. |
 
 A chave (`#k=` / legado `#t=`) **nunca** vai na URL do Worker: só o id de rota `#s=`.
+
+## 5. Relé próprio (VPS Hostinger)
+
+Para não pagar overage do Cloudflare Realtime, rode o binário em `sfu/` no VPS (`PUBLIC_IP=189.24.45.48`) atrás de Caddy em `https://rele.instscreen.com.br`. Instruções, unit systemd e variáveis: [`sfu/README.md`](sfu/README.md).
+
+O Worker continua igual: só mude `REALTIME_API_BASE` para `https://rele.instscreen.com.br/v1` e use o mesmo `REALTIME_APP_ID` / `REALTIME_APP_SECRET` que `SFU_APP_ID` / `SFU_APP_SECRET`. Clientes v0.12.0/v0.12.1 não mudam.
