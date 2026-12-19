@@ -2,6 +2,7 @@
 //! ...) `pub use` these, so `crate::encoder::nals`, `crate::playback::mix` etc. resolve on both
 //! Windows and Linux without duplicating logic.
 
+pub mod apps;
 pub mod audio;
 pub mod capture;
 pub mod clip;

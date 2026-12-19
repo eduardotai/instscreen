@@ -30,33 +30,79 @@ pub(super) fn app_audio(exe: &str) -> Result<(u32, String), String> {
     Ok((pid, exe.trim_end_matches(".exe").to_string()))
 }
 
-/// Is this process name a candidate for "audio of one app"? User-facing `.exe`s, not
-/// shell/service processes. (Linux lists PipeWire app streams instead: `audio::audio_apps`.)
-#[cfg(windows)]
-pub(super) fn is_app_process(n: &str) -> bool {
-    n.to_lowercase().ends_with(".exe") && !is_system_process(n)
+/// 0..=1 hover and press amounts. `animate_bool_with_time` only requests a repaint while easing,
+/// so idle CPU stays at the normal UI rate.
+pub(super) fn interact_anim(ui: &egui::Ui, resp: &egui::Response) -> (f32, f32) {
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
+    let press = ui.ctx().animate_bool_with_time(
+        resp.id.with("prs"),
+        resp.is_pointer_button_down_on(),
+        0.08,
+    );
+    (hover, press)
 }
 
-/// Windows shell/service processes that are never a useful audio source.
-#[cfg(windows)]
-fn is_system_process(n: &str) -> bool {
-    const SKIP: [&str; 14] = [
-        "svchost.exe",
-        "csrss.exe",
-        "conhost.exe",
-        "dllhost.exe",
-        "runtimebroker.exe",
-        "searchhost.exe",
-        "sihost.exe",
-        "smss.exe",
-        "wininit.exe",
-        "winlogon.exe",
-        "services.exe",
-        "lsass.exe",
-        "fontdrvhost.exe",
-        "instscreen.exe",
-    ];
-    SKIP.iter().any(|s| s.eq_ignore_ascii_case(n))
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * u + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * u + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * u + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * u + b.a() as f32 * t).round() as u8,
+    )
+}
+
+/// The idle-screen circular "Compartilhar" button: scale, glow ring and press shrink.
+pub(super) fn share_button(ui: &mut egui::Ui) -> egui::Response {
+    let size = 200.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let (hover, press) = interact_anim(ui, &resp);
+    let t = (hover - 0.5 * press).clamp(0.0, 1.0);
+    let scale = 1.0 + 0.055 * hover - 0.05 * press;
+    let c = rect.center();
+    let p = ui.painter();
+    let glow_a = (32.0 + 78.0 * hover) as u8;
+    p.circle_filled(
+        c,
+        (88.0 + 14.0 * hover) * scale,
+        Color32::from_rgba_unmultiplied(245, 178, 61, glow_a),
+    );
+    p.circle_stroke(
+        c,
+        82.0 * scale + 4.0 + 6.0 * hover,
+        Stroke::new(
+            1.5 + 1.8 * hover,
+            mix(
+                Color32::from_rgba_unmultiplied(245, 178, 61, 70),
+                acc_hi(),
+                t,
+            ),
+        ),
+    );
+    let fill = mix(
+        mix(acc(), acc_hi(), 0.4 * hover),
+        Color32::from_rgb(0xC4, 0x8A, 0x1E),
+        0.28 * press,
+    );
+    p.circle_filled(c, 80.0 * scale, fill);
+    p.text(
+        c - vec2(0.0, 14.0 * scale),
+        Align2::CENTER_CENTER,
+        gl(I_MONITOR),
+        FontId::new(32.0 + 4.0 * hover, icons()),
+        ink(),
+    );
+    p.text(
+        c + vec2(0.0, 18.0 * scale),
+        Align2::CENTER_CENTER,
+        "Compartilhar",
+        FontId::new(15.0 + 0.8 * hover, display()),
+        ink(),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A rack section: muted title (+ optional note), its content, a hairline under it.
@@ -118,9 +164,27 @@ pub(super) fn source_row(
     thumb: Thumb,
 ) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    let (hover, press) = interact_anim(ui, &resp);
     let p = ui.painter();
-    if selected || resp.hovered() {
-        p.rect_filled(r, 4, s2());
+    if selected || hover > 0.01 {
+        let a = if selected {
+            255
+        } else {
+            (hover * 255.0).round() as u8
+        };
+        p.rect_filled(
+            r,
+            4,
+            Color32::from_rgba_unmultiplied(s2().r(), s2().g(), s2().b(), a),
+        );
+    }
+    if press > 0.01 && !selected {
+        p.rect_stroke(
+            r,
+            4,
+            Stroke::new(1.0 * press, mix(line(), acc(), press)),
+            egui::StrokeKind::Inside,
+        );
     }
     if selected {
         p.rect_stroke(r, 4, Stroke::new(1.0, line()), egui::StrokeKind::Inside);
@@ -180,9 +244,21 @@ pub(super) fn slots(ui: &mut egui::Ui, fit: usize, total: usize) {
 }
 
 pub(super) fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let id = ui.next_auto_id();
+    let prev = ui.ctx().read_response(id);
+    let h = ui.ctx().animate_bool_with_time(
+        id.with("hov"),
+        prev.as_ref().is_some_and(|r| r.hovered()),
+        0.12,
+    );
+    let p = ui.ctx().animate_bool_with_time(
+        id.with("prs"),
+        prev.as_ref().is_some_and(|r| r.is_pointer_button_down_on()),
+        0.08,
+    );
     ui.add(
         egui::Button::new(rich(text, 14.5, ink()))
-            .fill(acc())
+            .fill(mix(acc(), acc_hi(), h * (1.0 - 0.4 * p)))
             .stroke(Stroke::NONE)
             .min_size(vec2(0.0, 44.0))
             .corner_radius(4),
@@ -191,24 +267,44 @@ pub(super) fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 pub(super) fn ghost(ui: &mut egui::Ui, text: &str, h: f32) -> egui::Response {
-    ui.add(
-        egui::Button::new(rich(text, 13.5, tx()))
-            .fill(s2())
-            .stroke(Stroke::new(1.0, line()))
+    let id = ui.next_auto_id();
+    let prev = ui.ctx().read_response(id);
+    let hover = ui.ctx().animate_bool_with_time(
+        id.with("hov"),
+        prev.as_ref().is_some_and(|r| r.hovered()),
+        0.12,
+    );
+    let resp = ui.add(
+        egui::Button::new(rich(text, 13.5, mix(tx(), acc_hi(), 0.35 * hover)))
+            .fill(mix(s2(), s3(), hover))
+            .stroke(Stroke::new(1.0, mix(line(), line_hi(), hover)))
             .min_size(vec2(0.0, h))
             .corner_radius(4),
-    )
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Red-tinted button: stop, leave. `h` 44 for the main action, smaller in bars.
 pub(super) fn danger(ui: &mut egui::Ui, text: &str, h: f32) -> egui::Response {
+    let id = ui.next_auto_id();
+    let prev = ui.ctx().read_response(id);
+    let hover = ui.ctx().animate_bool_with_time(
+        id.with("hov"),
+        prev.as_ref().is_some_and(|r| r.hovered()),
+        0.12,
+    );
     ui.add(
-        egui::Button::new(rich(text, if h >= 44.0 { 14.5 } else { 13.5 }, live_tx()))
-            .fill(live_bg())
-            .stroke(Stroke::new(1.0, live_line()))
-            .min_size(vec2(0.0, h))
-            .corner_radius(4),
+        egui::Button::new(rich(
+            text,
+            if h >= 44.0 { 14.5 } else { 13.5 },
+            mix(live_tx(), Color32::WHITE, 0.25 * hover),
+        ))
+        .fill(mix(live_bg(), live(), 0.12 * hover))
+        .stroke(Stroke::new(1.0, mix(live_line(), live(), hover)))
+        .min_size(vec2(0.0, h))
+        .corner_radius(4),
     )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// iOS-style switch used on Foco rows.
@@ -284,6 +380,7 @@ pub(super) fn segmented(ui: &mut egui::Ui, labels: &[&str], sel: &mut usize) {
             .interact(r, ui.scope_id().with(("seg", labels[0], i)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = *sel == i;
+        let (hover, press) = interact_anim(ui, &resp);
         let (l4, r4) = (if i == 0 { 4 } else { 0 }, if i + 1 == n { 4 } else { 0 });
         let cr = CornerRadius {
             nw: l4,
@@ -292,11 +389,9 @@ pub(super) fn segmented(ui: &mut egui::Ui, labels: &[&str], sel: &mut usize) {
             se: r4,
         };
         let fill = if on {
-            acc()
-        } else if resp.hovered() {
-            s2()
+            mix(acc(), acc_hi(), 0.2 * press)
         } else {
-            input()
+            mix(input(), s2(), hover)
         };
         let p = ui.painter();
         p.rect_filled(r, cr, fill);
@@ -308,13 +403,7 @@ pub(super) fn segmented(ui: &mut egui::Ui, labels: &[&str], sel: &mut usize) {
             Align2::CENTER_CENTER,
             *l,
             FontId::new(12.5, semibold()),
-            if on {
-                ink()
-            } else if resp.hovered() {
-                tx()
-            } else {
-                mut_()
-            },
+            if on { ink() } else { mix(mut_(), tx(), hover) },
         );
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *l));
         if resp.clicked() {

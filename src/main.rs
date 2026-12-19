@@ -466,6 +466,13 @@ fn list() {
             println!("  {app}");
         }
     }
+    #[cfg(windows)]
+    {
+        println!("Apps com áudio:");
+        for app in audio::audio_apps() {
+            println!("  {app}");
+        }
+    }
 }
 
 /// `instscreen ctl <cmd...>`: talks to the running instance through its control socket.

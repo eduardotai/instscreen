@@ -155,9 +155,16 @@ pub fn monitor_thumbnail(device: &str, w: u32, h: u32, tw: u32) -> Option<(Vec<u
     }
 }
 
-pub fn windows_list() -> Vec<Source> {
+struct WinInfo {
+    id: WindowId,
+    title: String,
+    pid: u32,
+    exe: String,
+}
+
+fn visible_windows() -> Vec<WinInfo> {
     unsafe extern "system" fn cb(hwnd: HWND, data: LPARAM) -> BOOL {
-        let v = unsafe { &mut *(data.0 as *mut Vec<Source>) };
+        let v = unsafe { &mut *(data.0 as *mut Vec<WinInfo>) };
         unsafe {
             if !IsWindowVisible(hwnd).as_bool()
                 || GetWindow(hwnd, GW_OWNER)
@@ -177,15 +184,26 @@ pub fn windows_list() -> Vec<Source> {
             }
             let mut buf = [0u16; 256];
             let n = GetWindowTextW(hwnd, &mut buf);
-            if n > 0 {
-                let title = String::from_utf16_lossy(&buf[..n as usize]);
-                if title != "Program Manager" {
-                    v.push(Source::Window {
-                        id: WindowId(hwnd.0 as isize),
-                        title,
-                    });
-                }
+            if n <= 0 {
+                return TRUE;
             }
+            let title = String::from_utf16_lossy(&buf[..n as usize]);
+            if title.is_empty() || title == "Program Manager" {
+                return TRUE;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let exe = if pid == 0 {
+                String::new()
+            } else {
+                process_exe(pid).unwrap_or_default()
+            };
+            v.push(WinInfo {
+                id: WindowId(hwnd.0 as isize),
+                title,
+                pid,
+                exe,
+            });
         }
         TRUE
     }
@@ -194,6 +212,51 @@ pub fn windows_list() -> Vec<Source> {
         let _ = EnumWindows(Some(cb), LPARAM(&mut v as *mut _ as isize));
     }
     v
+}
+
+pub fn windows_list() -> Vec<Source> {
+    visible_windows()
+        .into_iter()
+        .map(|w| Source::Window {
+            id: w.id,
+            title: w.title,
+        })
+        .collect()
+}
+
+/// Visible top-level windows as `(pid, exe basename, title)` for the audio picker.
+pub fn window_processes() -> Vec<(u32, String, String)> {
+    visible_windows()
+        .into_iter()
+        .filter(|w| w.pid != 0 && !w.exe.is_empty())
+        .map(|w| (w.pid, w.exe, w.title))
+        .collect()
+}
+
+fn process_exe(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut path = [0u16; 512];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&path[..len as usize]);
+        full.rsplit(['\\', '/']).next().map(String::from)
+    }
 }
 
 fn item_for(src: &Source) -> Result<GraphicsCaptureItem> {
@@ -233,11 +296,7 @@ pub type OnFrame = Box<dyn FnMut(&ID3D11Texture2D, i64) + Send>;
 /// Detects the active foreground window (ignoring desktop shell and instScreen itself) plus its
 /// executable name, for 1-click Smart Game Share.
 pub fn foreground_window() -> Option<(Source, Option<String>)> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
@@ -257,25 +316,7 @@ pub fn foreground_window() -> Option<(Source, Option<String>)> {
         if title.is_empty() || title == "Program Manager" {
             return None;
         }
-        let exe = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-            .ok()
-            .and_then(|h| {
-                let mut path = [0u16; 512];
-                let mut len = path.len() as u32;
-                let ok = QueryFullProcessImageNameW(
-                    h,
-                    PROCESS_NAME_FORMAT(0),
-                    windows::core::PWSTR(path.as_mut_ptr()),
-                    &mut len,
-                )
-                .is_ok();
-                let _ = CloseHandle(h);
-                if !ok || len == 0 {
-                    return None;
-                }
-                let full = String::from_utf16_lossy(&path[..len as usize]);
-                full.rsplit(['\\', '/']).next().map(String::from)
-            });
+        let exe = process_exe(pid);
         Some((
             Source::Window {
                 id: WindowId(hwnd.0 as isize),

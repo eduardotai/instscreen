@@ -127,7 +127,7 @@ impl App {
                     "monitors": monitors,
                     "windows": windows,
                     "webcams": webcams,
-                    "apps": self.apps,
+                    "apps": self.apps.iter().map(|a| &a.id).collect::<Vec<_>>(),
                     "presets": presets,
                     "default_preset": self.cfg.preset,
                 }));
