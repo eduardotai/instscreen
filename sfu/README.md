@@ -15,13 +15,14 @@ PUT  {REALTIME_API_BASE}/apps/{REALTIME_APP_ID}/sessions/{sessionId}/renegotiate
 Authorization: Bearer {REALTIME_APP_SECRET}
 ```
 
-Set these Worker secrets/vars (keep the same App ID if you want; only the base URL has to change):
+These values are pinned in `worker/wrangler.jsonc` so a future `wrangler deploy` keeps using the VPS instead of Cloudflare Realtime. Keep the same App ID; `REALTIME_APP_SECRET` stays a Wrangler secret and is never committed:
 
 | Worker var | Value on Eduardo's VPS |
 |---|---|
 | `REALTIME_API_BASE` | `https://rele.instscreen.com.br/v1` |
 | `REALTIME_APP_ID` | same string as `SFU_APP_ID` below |
-| `REALTIME_APP_SECRET` | same string as `SFU_APP_SECRET` below |
+| `BUDGET_GB_LIMIT` | `7500` (safety brake under the VPS 8 TB/month allowance) |
+| `REALTIME_APP_SECRET` | same string as `SFU_APP_SECRET` below (secret, not in git) |
 
 Do **not** put a trailing slash on `REALTIME_API_BASE`. The Worker appends `/apps/{id}/...`.
 
@@ -120,5 +121,5 @@ Byte accounting: the Worker **estimates** play-session egress itself (`playReser
 ## VPS notes (Hostinger São Paulo)
 
 - Advertise `PUBLIC_IP=189.24.45.48`. If the public address is already on the NIC (typical VPS), pion still uses it as the ICE host; the rewrite is harmless.
-- 8 TB/month is far above the previous Cloudflare Realtime free-tier cap; the Worker `BUDGET_GB_LIMIT` can be raised or left as a safety brake.
+- 8 TB/month is far above the previous Cloudflare Realtime free-tier cap; production pins Worker `BUDGET_GB_LIMIT` to `7500` as a safety brake.
 - Sessions and goroutines exit on ICE failed/closed, idle disconnect, TTL, or process shutdown.

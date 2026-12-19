@@ -9,10 +9,14 @@
     "enabled": true,
     "traces": { "enabled": true }
   },
+  // Production mints SFU sessions on Eduardo's Hostinger SP VPS
+  // (https://rele.instscreen.com.br), not Cloudflare Realtime.
+  // Do not revert these vars on deploy. REALTIME_APP_SECRET stays a
+  // wrangler secret — never commit it.
   "vars": {
     "REALTIME_APP_ID": "4be4ce8951365cfd93664dfa969ec8e3",
-    "REALTIME_API_BASE": "https://rtc.live.cloudflare.com/v1",
-    "BUDGET_GB_LIMIT": "900"
+    "REALTIME_API_BASE": "https://rele.instscreen.com.br/v1",
+    "BUDGET_GB_LIMIT": "7500"
   },
   "durable_objects": {
     "bindings": [
