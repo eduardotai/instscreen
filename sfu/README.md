@@ -1,6 +1,6 @@
 # instscreen-sfu
 
-Self-hosted WebRTC SFU that implements Cloudflare's Realtime **Connection API**, so the existing signaling Worker (`worker/src/sfu.js`) can point `REALTIME_API_BASE` at this process with **zero changes** to v0.12.0–v0.12.4 Rust and browser clients.
+Self-hosted WebRTC SFU that implements Cloudflare's Realtime **Connection API**, so the existing signaling Worker (`worker/src/sfu.js`) can point `REALTIME_API_BASE` at this process with **zero changes** to v0.12.0–v0.12.5 Rust and browser clients.
 
 Media is **raw RTP passthrough** (`TrackLocalStaticRTP.Write`). H.264 NALUs and Opus frames — including SFrame E2EE ciphertext — are never depacketized or decoded. RTCP PLI/FIR from viewers is forwarded to the publisher, and a PLI is sent as soon as a new subscriber attaches.
 
