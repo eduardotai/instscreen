@@ -2,6 +2,7 @@
 
 import { estimateEgressBytes, json } from "./protocol.js";
 
+/** Code fallback only. Production is pinned in wrangler.jsonc to the Hostinger SP VPS. */
 export const CF_API_DEFAULT = "https://rtc.live.cloudflare.com/v1";
 export const TRACK_VIDEO = "video";
 export const TRACK_AUDIO = "audio";
