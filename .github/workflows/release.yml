@@ -48,7 +48,10 @@ jobs:
           $exe = "target\release\instscreen.exe"
           $vi = (Get-Item $exe).VersionInfo
           $vi | Format-List FileDescription, ProductName, CompanyName, FileVersion, ProductVersion, OriginalFilename, LegalCopyright | Out-String | Write-Host
-          if (-not $vi.ProductName -or -not $vi.FileDescription -or -not $vi.FileVersion) {
+          $productName = ([string]$vi.ProductName).Trim()
+          $fileDescription = ([string]$vi.FileDescription).Trim()
+          $fileVersion = ([string]$vi.FileVersion).Trim()
+          if (-not $productName -or -not $fileDescription -or -not $fileVersion) {
             throw "VERSIONINFO missing on instscreen.exe (winresource did not embed)"
           }
 
