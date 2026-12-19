@@ -1,24 +1,29 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <!--
 SignPath artifact configuration for instScreen (Windows).
-The release workflow uploads target/release/instscreen.exe with actions/upload-artifact,
-which stores it as a ZIP archive, so the root element is <zip-file> and the .exe is inside.
-Metadata restrictions required by SignPath Foundation terms:
-  - product-name = project name (build.rs sets ProductName "instScreen")
-  - product-version = same value in each build, checked against the tag via the ${version} parameter
-    (build.rs sets ProductVersion and FileVersion to CARGO_PKG_VERSION, e.g. "0.12.2")
-Paste this as a Custom artifact configuration in the SignPath project (or keep it as the default).
+The release workflow uploads one .exe per signing request (actions/upload-artifact
+stores it as a ZIP), so the root element is <zip-file> and path="*.exe" matches
+the single file inside:
+
+  1. instscreen.exe          — the app, signed first
+  2. instscreen-setup.exe    — Inno Setup installer compiled from the signed app
+
+original-filename is not pinned: both binaries must keep ProductName "instScreen"
+and ProductVersion/FileVersion equal to the tag (the ${version} parameter).
+  - build.rs sets those fields on instscreen.exe from CARGO_PKG_VERSION (e.g. "0.12.3")
+  - packaging/windows/instscreen.iss sets them on instscreen-setup.exe from AppVersion
+Paste this as a Custom artifact configuration in the SignPath project (or keep it as
+the default) before tagging a release that signs the installer.
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <parameters>
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="instscreen.exe"
+    <pe-file path="*.exe"
              product-name="instScreen"
              product-version="${version}"
-             file-version="${version}"
-             original-filename="instscreen.exe">
+             file-version="${version}">
       <authenticode-sign />
     </pe-file>
   </zip-file>

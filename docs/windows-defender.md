@@ -31,8 +31,9 @@ On a GitHub-hosted `windows-2025` runner (signatures `1.465.81.0`,
 This matches the usual shape: a new unsigned Rust GUI `.exe` with no VERSIONINFO
 or application manifest, plus legitimate features that overlap malware
 heuristics (global hotkeys, screen capture, HTTPS self-update that replaces the
-running `.exe`). There is no packer (no UPX), no installer, no Run/Startup
-persistence.
+running `.exe`). There is no packer (no UPX) and no Run/Startup persistence.
+From v0.12.3 the release also ships an Inno Setup per-user installer
+(`instscreen-setup.exe`); Defender scans that binary in the same gate.
 
 After embedding VERSIONINFO + manifest + icon, a fresh release build on the
 same runner had populated version info and still scanned **clean**:
@@ -88,8 +89,9 @@ or VERSIONINFO build), from a Microsoft account, as the software developer.
 
 1. Open <https://www.microsoft.com/en-us/wdsi/filesubmission> and sign in.
 2. **Submission type:** Software developer.
-3. Upload **only** `instscreen.exe` (not the Linux tarball, not a zip of the
-   repo). Max 50 MB. If you must zip it, password is `infected`.
+3. Upload **only** the quarantined Windows binary (`instscreen.exe` or
+   `instscreen-setup.exe` — not the Linux tarball, not a zip of the repo).
+   Max 50 MB. If you must zip it, password is `infected`.
 4. **What do you believe this file is?** *Incorrectly detected as malware/malicious*.
 5. **Detection name:** the exact string from Windows Security → Protection
    history (commonly `Trojan:Win32/Wacatac.B!ml`). Paste it into “Specify a
@@ -112,7 +114,7 @@ not required: upload the CI artifact or GitHub Release asset of that version.
 ## What users can do meanwhile
 
 - Download from the official Releases page, then in Windows Security allow
-  `instscreen.exe` / restore it from Quarantine.
-- Verify `Get-FileHash instscreen.exe -Algorithm SHA256` against `SHA256SUMS.txt`.
+  `instscreen.exe` / `instscreen-setup.exe` / restore it from Quarantine.
+- Verify `Get-FileHash … -Algorithm SHA256` against `SHA256SUMS.txt`.
 - Building from source (`cargo build --release`) produces a local binary that
   usually is not the cloud-flagged hash.

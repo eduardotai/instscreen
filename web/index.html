@@ -229,7 +229,7 @@ if (document.documentElement.dataset.mode === "landing") {
               <svg width="16" height="16" aria-hidden="true"><use href="#i-monitor"/></svg>
               Compartilhar no navegador
             </a>
-            <a class="lp-btn" data-dl-primary href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
+            <a class="lp-btn" data-dl-primary href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe" rel="noopener">
               <svg width="16" height="16" aria-hidden="true"><use href="#i-download"/></svg>
               <span data-dl-label>Baixar o app</span>
             </a>
@@ -532,11 +532,12 @@ if (document.documentElement.dataset.mode === "landing") {
           <div class="lp-dl-inner">
             <svg width="24" height="24" style="color:var(--blue)"><use href="#i-windows"/></svg>
             <h3>Windows</h3>
-            <p>.exe único, uns <span data-exe-size>18 MB</span></p>
-            <small>Windows 10 2004 ou mais novo</small>
-            <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.2</span>
+            <p>Instalador, uns <span data-exe-size>18 MB</span></p>
+            <small>Windows 10 2004 ou mais novo · por usuário, sem admin</small>
+            <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe" rel="noopener">
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar instalador <span data-release>v0.12.3</span>
             </a>
+            <p class="lp-dl-portable">ou o <a data-dl-portable href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">.exe portátil</a></p>
           </div>
         </div>
         <div class="lp-dl-card">
@@ -546,7 +547,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>.tar.gz e AUR</p>
             <small>Nativo, com PipeWire</small>
             <a class="lp-btn lp-btn-full" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.2</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.3</span>
             </a>
           </div>
         </div>
@@ -564,7 +565,7 @@ if (document.documentElement.dataset.mode === "landing") {
         <div class="lp-lbl">Code signing</div>
         <h2>Code signing policy</h2>
         <p class="lp-sign-en">Free code signing provided by <a href="https://signpath.io/" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" rel="noopener">SignPath Foundation</a>.</p>
-        <p>Assinatura de código gratuita pelo SignPath.io, certificado da SignPath Foundation. Os releases Windows (<code>instscreen.exe</code>) são compilados neste repositório pelo GitHub Actions e assinados pelo SignPath. Cada pedido de assinatura precisa de aprovação manual de um approver.</p>
+        <p>Assinatura de código gratuita pelo SignPath.io, certificado da SignPath Foundation. Os releases Windows (<code>instscreen-setup.exe</code> e o <code>instscreen.exe</code> portátil) são compilados neste repositório pelo GitHub Actions e assinados pelo SignPath. Cada pedido de assinatura precisa de aprovação manual de um approver.</p>
         <h3>Team roles</h3>
         <p>O instScreen é mantido por uma pessoa, <a href="https://github.com/eduardotai">Eduardo Tai de Salles Rodrigues (@eduardotai)</a>:</p>
         <ul>
@@ -1104,9 +1105,11 @@ if (document.documentElement.dataset.mode === "landing") {
       document.querySelectorAll("[data-release]").forEach(function (el) {
         el.textContent = d.tag_name;
       });
+      var setup = (d.assets || []).find(function (a) { return a.name === "instscreen-setup.exe"; });
       var exe = (d.assets || []).find(function (a) { return a.name === "instscreen.exe"; });
-      if (exe && exe.size) {
-        var mb = Math.round(exe.size / 1e6) + " MB";
+      var sized = setup || exe;
+      if (sized && sized.size) {
+        var mb = Math.round(sized.size / 1e6) + " MB";
         document.querySelectorAll("[data-exe-size]").forEach(function (el) {
           el.textContent = mb;
         });

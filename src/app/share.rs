@@ -1054,120 +1054,170 @@ impl App {
         egui::Frame::new()
             .inner_margin(Margin::symmetric(16, 12))
             .show(ui, |ui| {
+                // Fill the window so the stop bar pins to the bottom when the
+                // live room is shorter than the viewport. Do not place widgets
+                // with `Layout::bottom_up` after that: remaining height can be
+                // smaller than the bar, so keys_hint / "Parar transmissão"
+                // paint on top of the empty-peers line and the action row.
                 ui.set_min_height(ui.available_height());
-                self.foco_topbar(ui, true);
-                if self.sessions.len() > 1 {
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let mut pick = None;
-                        for (i, sess) in self.sessions.iter().enumerate() {
-                            let n = sess.hub.peers().iter().filter(|p| p.connected).count();
-                            let label = format!("Tela {} · {n}", i + 1);
-                            if toggle(ui, i == self.cur, &label, 26.0).clicked() {
-                                pick = Some(i);
+                egui::Panel::bottom("live_stop")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(Margin::symmetric(0, 8)))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if ghost(ui, "Adicionar tela", 32.0).clicked() {
+                                add_screen = true;
                             }
-                        }
-                        if let Some(i) = pick {
-                            self.show_share(i);
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-                let r = Rect::from_min_size(
-                    ui.cursor().min,
-                    vec2(
-                        ui.available_width(),
-                        (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0),
-                    ),
-                );
-                let _ = ui.allocate_rect(r, Sense::hover());
-                screen(ui, r, Stroke::new(1.0, line_hi()));
-                if on {
-                    self.self_view.paint(
-                        ui,
-                        crate::video::fit(r.shrink(3.0), size.0, size.1),
-                        preview,
-                    );
-                } else {
-                    ui.painter().text(
-                        r.center(),
-                        Align2::CENTER_CENTER,
-                        "Prévia desligada",
-                        FontId::proportional(13.0),
-                        dim(),
-                    );
-                }
-                screen_tag(
-                    ui,
-                    r,
-                    "PRÉVIA",
-                    Color32::from_rgba_unmultiplied(10, 10, 12, 210),
-                );
-                let relay_n = peers
-                    .iter()
-                    .filter(|p| p.connected && p.delivery == "relay")
-                    .count();
-                let p2p = live_route_badge(relay_n, relay);
-                ui.painter().text(
-                    r.left_bottom() + vec2(12.0, -18.0),
-                    Align2::LEFT_BOTTOM,
-                    p2p,
-                    FontId::proportional(11.0),
-                    ok(),
-                );
-                ui.add_space(10.0);
-                if let Some(link) = &link {
-                    let copied = self.was_copied(link);
-                    egui::Frame::new()
-                        .fill(s2())
-                        .stroke(Stroke::new(1.0, line()))
-                        .corner_radius(12)
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(redact(link))
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(mut_()),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let t = if copied { "Copiado" } else { "Copiar" };
-                                        if ghost(ui, t, 28.0).clicked() {
-                                            self.copy(ui, link);
-                                        }
-                                    },
-                                );
-                            });
-                            if let Some(lan) = &lan {
-                                ui.horizontal(|ui| {
-                                    ui.label(muted("Rede local", 11.0));
-                                    if ui.link(RichText::new("copiar").size(11.0)).clicked() {
-                                        self.copy(ui, lan);
-                                    }
-                                });
+                            if ghost(ui, "Novo link", 32.0)
+                                .on_hover_text("Gera um link novo e derruba quem está com o antigo")
+                                .clicked()
+                            {
+                                do_restart = true;
+                            }
+                            let t = if on {
+                                "Ocultar prévia"
+                            } else {
+                                "Mostrar prévia"
+                            };
+                            if ghost(ui, t, 32.0).clicked()
+                                && let Some(s) = self.sessions.get(self.cur)
+                            {
+                                let c = ui.ctx().clone();
+                                s.set_preview_repaint(!on, Arc::new(move || c.request_repaint()));
                             }
                         });
-                }
-                ui.add_space(8.0);
-                egui::Frame::new()
-                    .fill(s1())
-                    .stroke(Stroke::new(1.0, line()))
-                    .corner_radius(12)
-                    .inner_margin(Margin::symmetric(12, 9))
+                        ui.add_space(8.0);
+                        ui.vertical_centered(|ui| {
+                            keys_hint(ui, &["Ctrl", "Shift", "L"]);
+                            ui.add_space(6.0);
+                            if danger(ui, "Parar transmissão", 44.0)
+                                .on_hover_text("Ctrl + Shift + L")
+                                .clicked()
+                            {
+                                do_stop = true;
+                            }
+                        });
+                    });
+                egui::ScrollArea::vertical()
+                    .id_salt("live_body")
+                    .auto_shrink(false)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(sb("Entrega", 11.5));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(muted(
+                        self.foco_topbar(ui, true);
+                        if self.sessions.len() > 1 {
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let mut pick = None;
+                                for (i, sess) in self.sessions.iter().enumerate() {
+                                    let n = sess.hub.peers().iter().filter(|p| p.connected).count();
+                                    let label = format!("Tela {} · {n}", i + 1);
+                                    if toggle(ui, i == self.cur, &label, 26.0).clicked() {
+                                        pick = Some(i);
+                                    }
+                                }
+                                if let Some(i) = pick {
+                                    self.show_share(i);
+                                }
+                            });
+                        }
+                        ui.add_space(8.0);
+                        let r = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(
+                                ui.available_width(),
+                                (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0),
+                            ),
+                        );
+                        let _ = ui.allocate_rect(r, Sense::hover());
+                        screen(ui, r, Stroke::new(1.0, line_hi()));
+                        if on {
+                            self.self_view.paint(
+                                ui,
+                                crate::video::fit(r.shrink(3.0), size.0, size.1),
+                                preview,
+                            );
+                        } else {
+                            ui.painter().text(
+                                r.center(),
+                                Align2::CENTER_CENTER,
+                                "Prévia desligada",
+                                FontId::proportional(13.0),
+                                dim(),
+                            );
+                        }
+                        screen_tag(
+                            ui,
+                            r,
+                            "PRÉVIA",
+                            Color32::from_rgba_unmultiplied(10, 10, 12, 210),
+                        );
+                        let relay_n = peers
+                            .iter()
+                            .filter(|p| p.connected && p.delivery == "relay")
+                            .count();
+                        let p2p = live_route_badge(relay_n, relay);
+                        ui.painter().text(
+                            r.left_bottom() + vec2(12.0, -18.0),
+                            Align2::LEFT_BOTTOM,
+                            p2p,
+                            FontId::proportional(11.0),
+                            ok(),
+                        );
+                        ui.add_space(10.0);
+                        if let Some(link) = &link {
+                            let copied = self.was_copied(link);
+                            egui::Frame::new()
+                                .fill(s2())
+                                .stroke(Stroke::new(1.0, line()))
+                                .corner_radius(12)
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(redact(link))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(mut_()),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let t = if copied { "Copiado" } else { "Copiar" };
+                                                if ghost(ui, t, 28.0).clicked() {
+                                                    self.copy(ui, link);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if let Some(lan) = &lan {
+                                        ui.horizontal(|ui| {
+                                            ui.label(muted("Rede local", 11.0));
+                                            if ui.link(RichText::new("copiar").size(11.0)).clicked()
+                                            {
+                                                self.copy(ui, lan);
+                                            }
+                                        });
+                                    }
+                                });
+                        }
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(s1())
+                            .stroke(Stroke::new(1.0, line()))
+                            .corner_radius(12)
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(sb("Entrega", 11.5));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(muted(
                                     if relay_n > 0 {
                                         format!(
                                             "{relay_n} no relé · {} direto · {connected} de {max}",
@@ -1178,120 +1228,98 @@ impl App {
                                     },
                                     11.0,
                                 ));
-                                },
-                            );
-                        });
+                                        },
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                let (bar, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 6.0),
+                                    Sense::hover(),
+                                );
+                                let n = max.max(1);
+                                let w =
+                                    (bar.width() - (n.saturating_sub(1) as f32) * 4.0) / n as f32;
+                                for i in 0..n {
+                                    let s = Rect::from_min_size(
+                                        bar.min + vec2(i as f32 * (w + 4.0), 0.0),
+                                        vec2(w, 6.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        s,
+                                        6,
+                                        if i < connected { ok() } else { s3() },
+                                    );
+                                }
+                                ui.add_space(4.0);
+                                ui.label(muted(
+                                    live_entrega_caption(
+                                        connected,
+                                        relay_n,
+                                        max,
+                                        snap.fps_encoded as f32,
+                                        snap.target_kbps as f32 / 1000.0,
+                                    ),
+                                    10.0,
+                                ));
+                            });
                         ui.add_space(6.0);
-                        let (bar, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                        let n = max.max(1);
-                        let w = (bar.width() - (n.saturating_sub(1) as f32) * 4.0) / n as f32;
-                        for i in 0..n {
-                            let s = Rect::from_min_size(
-                                bar.min + vec2(i as f32 * (w + 4.0), 0.0),
-                                vec2(w, 6.0),
-                            );
-                            ui.painter()
-                                .rect_filled(s, 6, if i < connected { ok() } else { s3() });
-                        }
+                        self.access(ui);
                         ui.add_space(4.0);
-                        ui.label(muted(
-                            live_entrega_caption(
-                                connected,
-                                relay_n,
-                                max,
-                                snap.fps_encoded as f32,
-                                snap.target_kbps as f32 / 1000.0,
-                            ),
-                            10.0,
-                        ));
+                        if peers.is_empty() {
+                            ui.label(muted("Ninguém ainda. Manda o link para os amigos.", 12.5));
+                        }
+                        let mut kick = None;
+                        for p in &peers {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                avatar(ui, &p.name, 22.0);
+                                ui.label(sb(&p.name, 11.5));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(icon("\u{E711}", 11.0, mut_()))
+                                                    .frame(false)
+                                                    .min_size(vec2(22.0, 22.0)),
+                                            )
+                                            .on_hover_text(format!("Expulsar {}", p.name))
+                                            .clicked()
+                                        {
+                                            kick = Some(p.id);
+                                        }
+                                        let (dot, _) =
+                                            ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
+                                        ui.painter().circle_filled(
+                                            dot.center(),
+                                            3.0,
+                                            if p.connected { ok() } else { warn() },
+                                        );
+                                        ui.label(muted(
+                                            format!(
+                                                "{} · {}",
+                                                p.rtt_ms
+                                                    .map(|r| format!("{r} ms"))
+                                                    .unwrap_or("–".into()),
+                                                if p.connected {
+                                                    p.route.clone()
+                                                } else {
+                                                    "conectando…".into()
+                                                }
+                                            ),
+                                            10.0,
+                                        ));
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(id) = kick
+                            && let Some(cur) = self.sessions.get(self.cur)
+                        {
+                            cur.hub.kick(id);
+                        }
                     });
-                ui.add_space(6.0);
-                self.access(ui);
-                ui.add_space(4.0);
-                if peers.is_empty() {
-                    ui.label(muted("Ninguém ainda. Manda o link para os amigos.", 12.5));
-                }
-                let mut kick = None;
-                for p in &peers {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        avatar(ui, &p.name, 22.0);
-                        ui.label(sb(&p.name, 11.5));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if ui
-                                .add(
-                                    egui::Button::new(icon("\u{E711}", 11.0, mut_()))
-                                        .frame(false)
-                                        .min_size(vec2(22.0, 22.0)),
-                                )
-                                .on_hover_text(format!("Expulsar {}", p.name))
-                                .clicked()
-                            {
-                                kick = Some(p.id);
-                            }
-                            let (dot, _) = ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                dot.center(),
-                                3.0,
-                                if p.connected { ok() } else { warn() },
-                            );
-                            ui.label(muted(
-                                format!(
-                                    "{} · {}",
-                                    p.rtt_ms.map(|r| format!("{r} ms")).unwrap_or("–".into()),
-                                    if p.connected {
-                                        p.route.clone()
-                                    } else {
-                                        "conectando…".into()
-                                    }
-                                ),
-                                10.0,
-                            ));
-                        });
-                    });
-                }
-                if let Some(id) = kick
-                    && let Some(cur) = self.sessions.get(self.cur)
-                {
-                    cur.hub.kick(id);
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ghost(ui, "Adicionar tela", 32.0).clicked() {
-                        add_screen = true;
-                    }
-                    if ghost(ui, "Novo link", 32.0)
-                        .on_hover_text("Gera um link novo e derruba quem está com o antigo")
-                        .clicked()
-                    {
-                        do_restart = true;
-                    }
-                    let t = if on {
-                        "Ocultar prévia"
-                    } else {
-                        "Mostrar prévia"
-                    };
-                    if ghost(ui, t, 32.0).clicked()
-                        && let Some(s) = self.sessions.get(self.cur)
-                    {
-                        let c = ui.ctx().clone();
-                        s.set_preview_repaint(!on, Arc::new(move || c.request_repaint()));
-                    }
-                });
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    if danger(ui, "Parar transmissão", 44.0)
-                        .on_hover_text("Ctrl + Shift + L")
-                        .clicked()
-                    {
-                        do_stop = true;
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        keys_hint(ui, &["Ctrl", "Shift", "L"]);
-                    });
-                });
             });
 
         if add_screen {

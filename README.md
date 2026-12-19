@@ -26,7 +26,7 @@ Documentação interna do projeto: [PRD.md](PRD.md) (requisitos e decisões) e [
 - **Amigos assistem pelo navegador** (só o link) ou **pelo app** (aba Assistir). Mesmo link, mesmo protocolo.
 - **Áudio do sistema sem a voz do Discord**, só os apps que você marcar, ou nenhum. WASAPI loopback → Opus.
 - **Atalhos globais:** `Ctrl+Shift+L` inicia/para a transmissão; `Ctrl+Shift+G` pega o jogo em foco e o áudio dele; `Ctrl+Shift+R` salva o Instant Replay (buffer dos últimos N segundos já encoded, sem re-encode); `Ctrl+Shift+M` / `Ctrl+Shift+D` mutam / ensurdecem na chamada.
-- Um único `.exe`, sem instalador. Atualização opcional pelo GitHub Releases (SHA-256 conferido no download).
+- Instalador Windows por usuário (`instscreen-setup.exe`) e `.exe` portátil. Atualização opcional pelo GitHub Releases (SHA-256 conferido no download).
 
 ## Usar
 
@@ -36,7 +36,7 @@ Abra [instscreen.com.br/transmitir.html](https://instscreen.com.br/transmitir.ht
 
 ### Pelo app para Windows
 
-1. Baixe o `instscreen.exe` em [Releases](https://github.com/eduardotai/instscreen/releases/latest) (arquivo único, Windows 10 2004 ou superior) ou compile (abaixo).
+1. Baixe o instalador [`instscreen-setup.exe`](https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe) em [Releases](https://github.com/eduardotai/instscreen/releases/latest) (por usuário, sem pedir admin; Windows 10 2004 ou superior). Quem preferir um arquivo único continua podendo baixar o [`instscreen.exe` portátil](https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe). Ou compile (abaixo).
 2. Escolha **o que transmitir** (monitor, janela ou webcam), o **áudio** (sistema, só os apps marcados, ou nenhum) e a **qualidade** (preset de resolução/bitrate, ou a resolução do preset com **Bitrate próprio**).
 3. Clique em **Iniciar transmissão** ou aperte **Ctrl+Shift+L**.
 4. Clique em **Copiar** e mande o link.
@@ -78,7 +78,7 @@ cargo build --release
 target\release\instscreen.exe
 ```
 
-O CI (`.github/workflows/ci.yml`) roda `cargo test --release --locked` em `windows-latest`. O release (tag `v*`) roda `cargo build --release --locked` e anexa o `.exe`. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
+O CI (`.github/workflows/ci.yml`) roda `cargo test --locked` em `windows-latest` e valida o script Inno Setup (`iscc`). O release (tag `v*`) roda `cargo build --release --locked`, gera `instscreen-setup.exe` e anexa o instalador, o `.exe` portátil e o tarball Linux. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
 
 **Atualizações do binário baixado:** ao abrir, o app pergunta ao GitHub se existe versão nova (requisição anônima). O botão **Atualizar para vX** baixa, confere o SHA-256 publicado e troca o `.exe`. Nada é baixado sem o clique.
 
@@ -226,7 +226,7 @@ Testes unitários vivem nos próprios módulos (`#[cfg(test)]` em `src/*.rs`). O
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-Windows releases of instScreen (`instscreen.exe`) are built from this repository by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and signed through SignPath. Every signing request needs manual approval by an approver.
+Windows releases of instScreen (`instscreen-setup.exe` and the portable `instscreen.exe`) are built from this repository by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and signed through SignPath. Every signing request needs manual approval by an approver.
 
 ### Team roles
 

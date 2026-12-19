@@ -1,5 +1,52 @@
 # Changelog
 
+## v0.12.3
+
+Windows installer (Inno Setup, per-user, Brazilian Portuguese) and a live-room
+layout fix so the hotkey chips and **Parar transmissão** no longer paint on
+top of the empty-peers line and the action row.
+
+**What is true in this release**
+
+- GitHub Releases publish `instscreen-setup.exe` (stable name for
+  `releases/latest/download/…`) alongside the portable `instscreen.exe` and
+  `instscreen-linux-x86_64.tar.gz`. The installer is per-user
+  (`PrivilegesRequired=lowest`, `{localappdata}\instScreen`), with a Start
+  Menu shortcut, optional Desktop shortcut, Add/Remove Programs uninstaller,
+  and a launch-after-install option. A stable `AppId` GUID upgrades in place.
+- The landing page and README treat the installer as the primary Windows
+  download; the portable `.exe` stays linked next to it.
+- The live share view reserves the stop bar with `egui::Panel::bottom` and
+  scrolls the rest. `Layout::bottom_up` after `set_min_height(available_height)`
+  was overlapping widgets when the filled frame had less remaining height than
+  the bar (default 440×700 and smaller).
+- Windows CI compiles the `.iss` against a stub so `iscc` is known-good before
+  a tag. The release job builds the installer from the signed app, signs the
+  installer, and Defender-scans both binaries.
+
+**What this release does not claim**
+
+- Video does not skip every server. The landing copy never claims otherwise.
+- A live relay stream is not exercised in CI (unit, property, Miniflare
+  and a mocked SFU mint are).
+- The in-app updater still replaces the running `instscreen.exe` (portable
+  and installed copies); it does not download the installer.
+
+**Windows signing**
+
+Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy
+https://instscreen.com.br/#code-signing-policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Paste the updated `.signpath/artifact-configuration.xml` (`*.exe`, product
+instScreen, version from the tag) into the SignPath project before tagging so
+both `instscreen.exe` and `instscreen-setup.exe` can be approved.
+
+### PRs
+
+- Windows Inno Setup installer, landing/README primary download, live-room overlap fix
+
 ## v0.12.2
 
 Hover motion on Compartilhar and related controls, auto-suggested per-app
