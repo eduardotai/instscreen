@@ -28,9 +28,9 @@ Isso se traduz em três regras técnicas:
 | D1 | Transmitir um **monitor inteiro** ou **uma janela específica**. |
 | D2 | Transmitir **o áudio do sistema** ou **o áudio de um único processo** (só o jogo, sem o Discord e sem a sua voz). |
 | D3 | Os amigos assistem **pelo navegador**, abrindo um link, sem instalar nada. |
-| D4 | Funcionar **pela internet**: os 3 primeiros viewers em **P2P** (IPv6 quando existir, hole punching STUN em IPv4). Do 4º, e se o ICE falhar, o host publica **uma** cópia cifrada (SFrame) no relé Cloudflare Realtime e os amigos puxam de lá. |
+| D4 | Funcionar **pela internet**: o host publica **uma** cópia cifrada (SFrame) no relé Cloudflare Realtime **desde o 1º viewer** (quando o SFU está no ar e dentro do orçamento) e os amigos puxam de lá. LAN fica em **P2P**. Se o SFU estiver fora, o orçamento estourar, ou a sessão do relé falhar, cai no P2P (IPv6 quando existir, hole punching STUN em IPv4). |
 | D5 | Latência ponta a ponta **< 300 ms** em condições normais. |
-| D6 | Até **5 viewers** por padrão (teto 10). **Um único encode**. Nos 3 primeiros o upload do host é **bitrate ≈ 70% do upload ÷ nº de viewers**. A partir do 4º o host sobe **uma** vez ao relé e o upload deixa de crescer. |
+| D6 | Até **5 viewers** por padrão (teto 10). **Um único encode**. Na internet o host sobe **uma** vez ao relé desde o 1º viewer e o upload deixa de crescer com cada amigo. Na LAN (e no fallback P2P) o bitrate é **≈ 70% do upload ÷ nº de viewers**. |
 | D13 | **Custo de infraestrutura R$ 0 no uso previsto**: sinalização e relé no plano grátis da Cloudflare. A guarda de orçamento recusa sessão nova de relé perto de 900 GB/mês (o free é 1 000 GB, depois US$ 0,05/GB). Sem cartão na conta, o relé simplesmente para. |
 | D7 | Qualidade configurável: 720p/1080p/1440p, 30/60 fps, e bitrate. |
 | D8 | **Adaptação automática**: com perda de pacotes ou falta de banda, reduz o bitrate sozinho em vez de travar. |
@@ -109,7 +109,7 @@ Link da sala: `https://<pages>/#sala=<id>&t=<token>`. O token vai no **fragmento
 | Transporte | `str0m` (WebRTC em Rust, sans-IO) | Permite viewer no navegador, NAT traversal, criptografia, controle de congestionamento (TWCC) e pacotes NACK/PLI. |
 | Signaling | **Rede local:** HTTP do próprio app (`POST /offer`). **Internet:** Cloudflare Worker + Durable Object (`wss://sinal.instscreen.com.br`, só 443), AES-256-GCM com a chave no `#k=` (legado `#t=`). Brokers MQTT públicos de reserva se o Worker estiver fora. | O Worker só vê o id de rota `#s=` e o ciphertext. MQTT fica até o Worker estar no ar (merge-safe). |
 | Página do viewer | HTML/JS estático no GitHub Pages | Grátis. O host atrás de CGNAT não consegue servir HTTP para a internet. |
-| NAT / relé | IPv6 + STUN público; relé Cloudflare Realtime SFU (SFrame) do 4º viewer ou se o ICE falhar | Muitas operadoras brasileiras já entregam IPv6. O relé cobre CGNAT nos dois lados sem TURN. |
+| NAT / relé | IPv6 + STUN público; relé Cloudflare Realtime SFU (SFrame) desde o 1º viewer na internet; P2P na LAN e se o SFU falhar | Muitas operadoras brasileiras já entregam IPv6. O relé cobre CGNAT nos dois lados sem TURN. |
 | UI | Tray (`tray-icon`) + janela de config pequena (`egui`) | É leve; UI pesada roda junto com o jogo. |
 
 ### 7.1 Preparado para uma VPS futura (ex.: Hostinger, preço fixo)
@@ -142,7 +142,7 @@ Os três cabem em uma VPS de 1 a 2 vCPU com franquia fixa de tráfego. O requisi
 2. Encode H.264 por hardware com zero-copy (regras 1 e 2).
 3. Áudio do sistema ou de um processo, em Opus (D2).
 4. Viewer pelo navegador com um link (D3).
-5. Funcionar pela internet em P2P (até 3) e relé cifrado (do 4º / ICE fail) (D4), com custo de infra R$ 0 no uso previsto (D13).
+5. Funcionar pela internet em relé cifrado desde o 1º viewer, com P2P na LAN e como fallback (D4), com custo de infra R$ 0 no uso previsto (D13).
 6. Até 5 viewers com um só encode, dentro do upload do host (D6).
 7. Presets de qualidade e bitrate adaptativo (D7, D8).
 8. Sala com token + kick (D9).
@@ -210,6 +210,7 @@ Cada checkpoint termina com algo **executável e medido**. Só se passa ao próx
 
 - **2026-11-28 — Distribuição P2P usando o upload do host, sem servidor de mídia.** Motivo: custo zero. SFU pago ou por uso foi descartado, e a Oracle Free também, porque pede CNPJ. Consequência: o número de viewers e a qualidade dependem do upload de quem transmite, e alguns pares sem IPv6 podem não conectar. **Superado em 2026-12-14 (v0.12).**
 - **2026-12-14 — Relé híbrido cifrado (Cloudflare Realtime SFU + SFrame).** Até 3 viewers P2P; do 4º (e se o ICE falhar) o host publica uma vez, sempre com SFrame. Ingresso do SFU é grátis; guarda de orçamento a 900 GB/mês de egresso. Sinalização no Worker próprio; MQTT só de reserva. Nunca relé em claro.
+- **2026-12-19 — Relé desde o 1º viewer na internet (v0.12.1).** LAN continua P2P. P2P fica de fallback se o SFU estiver fora, o orçamento estourar, ou a sessão do relé falhar. SFrame em todo o caminho do relé.
 - **2026-11-28 — Arquitetura preparada para uma VPS de preço fixo (opcional)**, ver §7.1. Gatilho: M2.1 < 90%.
 - **2026-11-28 — Signaling pela internet via brokers MQTT públicos cifrados, em vez do Cloudflare Worker.** Motivo: funciona sem conta nem deploy. O Cloudflare exigiria conta e login. A página do viewer fica no GitHub Pages.
 - **2026-11-28 — H.264 Baseline por padrão.** É o perfil com mais compatibilidade de decodificação nos navegadores (inclusive Firefox/OpenH264). Testar High depois, porque rende ~10–15% menos bitrate.

@@ -10,7 +10,7 @@
 
 Compartilhamento de tela, áudio, texto e voz entre amigos — **grátis, de código aberto**, escrito em Rust para Windows e Linux.
 
-Até 3 amigos, o vídeo sai **do seu PC direto (P2P)**, cifrado com DTLS-SRTP. Com mais gente, ou se a conexão direta falhar, passa por um **relé da Cloudflare cifrado de ponta a ponta (SFrame)**: o relé encaminha mas não consegue ver a imagem. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
+Na internet, desde o 1º amigo, o vídeo passa por um **relé da Cloudflare cifrado de ponta a ponta (SFrame)** (quando o SFU está no ar e dentro do orçamento): o relé encaminha mas não consegue ver a imagem. Na LAN, sai **do seu PC direto (P2P)**, cifrado com DTLS-SRTP. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
 
 ## Por que existe
 
@@ -22,7 +22,7 @@ Documentação interna do projeto: [PRD.md](PRD.md) (requisitos e decisões) e [
 
 - **Captura sem hook nem injeção** (`Windows.Graphics.Capture`): monitor, janela ou webcam. Seguro com anti-cheat porque não toca no processo do jogo.
 - **Frame na GPU até o encoder de hardware** (AMF, NVENC ou QuickSync via Media Foundation). Conversão BGRA → NV12 e o encode acontecem na VRAM (`VideoProcessorBlt` + `MFCreateDXGISurfaceBuffer`). Zero cópia GPU→CPU no caminho principal.
-- **1 encode para todos os amigos** (até 5 viewers por padrão; o teto da config é 10). Os mesmos NALs H.264 vão a cada peer P2P; a partir do 4º, uma cópia SFrame sobe ao relé.
+- **1 encode para todos os amigos** (até 5 viewers por padrão; o teto da config é 10). Na internet, uma cópia SFrame sobe ao relé desde o 1º amigo; na LAN, os mesmos NALs H.264 vão a cada peer P2P.
 - **Amigos assistem pelo navegador** (só o link) ou **pelo app** (aba Assistir). Mesmo link, mesmo protocolo.
 - **Áudio do sistema sem a voz do Discord**, só os apps que você marcar, ou nenhum. WASAPI loopback → Opus.
 - **Atalhos globais:** `Ctrl+Shift+L` inicia/para a transmissão; `Ctrl+Shift+G` pega o jogo em foco e o áudio dele; `Ctrl+Shift+R` salva o Instant Replay (buffer dos últimos N segundos já encoded, sem re-encode); `Ctrl+Shift+M` / `Ctrl+Shift+D` mutam / ensurdecem na chamada.
@@ -57,9 +57,9 @@ A aba **Servidor** (texto/voz no PC de um amigo) saiu na v0.11. Links antigos de
 
 ### O amigo não consegue conectar?
 
-Sem IPv6 nos dois lados e com CGNAT, a conexão direta pode falhar. A página tenta o **relé cifrado**. Se o Worker/SFU não estiver no ar ou o orçamento do mês tiver estourado, mostra o motivo. O que costuma resolver:
+Na internet o app tenta o **relé cifrado** desde o 1º amigo. Se o Worker/SFU não estiver no ar ou o orçamento do mês tiver estourado, cai no P2P (e a página mostra o motivo se o P2P também falhar). O que costuma resolver quando o relé não abre:
 
-1. **Ativar o IPv6 no roteador**, de um dos dois lados (fica no P2P, sem gastar o relé).
+1. **Ativar o IPv6 no roteador**, de um dos dois lados (o fallback P2P fecha melhor).
 2. Testar outra rede (ex.: o roteador do celular).
 3. Esperar o dono publicar o Worker + o app Realtime ([DEPLOY.md](DEPLOY.md)).
 
@@ -141,7 +141,7 @@ Não há `package.json` nem passo de build. A pasta `web/` é HTML/JS estático:
 **Como roda de verdade**
 
 - **Rede local:** o próprio `instscreen.exe` serve `index.html` e `relay.js` por HTTP (`tiny_http`, porta padrão 8787, `src/signal.rs`). O link LAN aponta para o PC de quem transmite.
-- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A página estática **não** carrega o vídeo. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora. Vídeo e áudio vão P2P até 3 amigos; do 4º (ou se o ICE falhar) sobem cifrados (SFrame) ao relé Cloudflare Realtime.
+- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A página estática **não** carrega o vídeo. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora. Vídeo e áudio sobem cifrados (SFrame) ao relé Cloudflare Realtime desde o 1º amigo quando o SFU está no ar; LAN fica em P2P; se o relé falhar, cai no P2P.
 
 Para apontar o link de internet para outro host, troque `viewer_url` em `%APPDATA%\instScreen\config.json` (e, se for o caso, o campo equivalente na página).
 
@@ -155,8 +155,8 @@ Sinalização na internet precisa de contexto seguro (`https`): `crypto.subtle` 
 Seu PC: WGC → textura D3D11 → conversão NV12 na GPU → encoder H.264 de hardware ─┐
         WASAPI loopback → Opus ──────────────────────────────────────────────────┤
                                                                                  ▼
-                                                              str0m (WebRTC) → até 3 amigos (P2P, DTLS-SRTP)
-                                                              └─ do 4º / ICE fail → SFU (SFrame)
+                                                              str0m (WebRTC) → LAN: P2P (DTLS-SRTP)
+                                                              └─ internet: SFU (SFrame) desde o 1º; P2P se o relé falhar
 Sinalização (só SDP/ICE, AES-256-GCM): LAN = HTTP do próprio app;
                                        internet = Worker (Durable Object) + MQTT de reserva.
 Página do viewer: web/index.html (app na LAN, https://instscreen.com.br/ na internet).

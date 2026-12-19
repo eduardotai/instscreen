@@ -262,7 +262,7 @@ if (document.documentElement.dataset.mode === "landing") {
                       <span class="lp-hud lap">1:42.318 <em>−0.214</em></span>
                     </div>
                     <span class="lp-tag">PRÉVIA</span>
-                    <span class="lp-p2p"><svg width="11" height="11" style="color:var(--ok)"><use href="#i-zap"/></svg>Direto · P2P</span>
+                    <span class="lp-p2p"><svg width="11" height="11" style="color:var(--ok)"><use href="#i-zap"/></svg>Relé cifrado · SFrame</span>
                   </div>
                   <div class="lp-linkbox">
                     <svg width="13" height="13" style="color:var(--mut);flex:none"><use href="#i-link"/></svg>
@@ -270,9 +270,9 @@ if (document.documentElement.dataset.mode === "landing") {
                     <span class="lp-okbtn"><svg width="11" height="11"><use href="#i-check"/></svg>Copiado</span>
                   </div>
                   <div class="lp-entrega">
-                    <div class="row">Entrega<span>Direto do teu PC · 3 amigos</span></div>
+                    <div class="row">Entrega<span>Relé cifrado · internet</span></div>
                     <div class="lp-slots"><i></i><i></i><i></i><i class="off"></i></div>
-                    <p>Até 3 direto. Do 4º, relé cifrado — o upload não cresce.</p>
+                    <p>Na internet, relé cifrado desde o 1º. Na LAN, direto.</p>
                   </div>
                   <div class="lp-vrow"><span class="lp-av r">R</span>Rafa<span class="meta">21 ms · 1080p60</span><i class="on"></i></div>
                   <div class="lp-vrow"><span class="lp-av b">B</span>Bia<span class="meta">38 ms · 1080p60</span><i class="on"></i></div>
@@ -348,7 +348,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <span class="glow" style="background:var(--coral)"></span>
             <svg width="22" height="22" style="color:var(--coral)"><use href="#i-users"/></svg>
             <h3>Direto, ou relé cifrado</h3>
-            <p>Até 3 amigos no teu upload. Do 4º, o relé encaminha sem ver a imagem.</p>
+            <p>Na internet, relé cifrado desde o 1º amigo. Na LAN, direto do teu PC.</p>
           </article>
           <article class="lp-card lp-glass">
             <span class="glow" style="background:var(--ok)"></span>
@@ -416,7 +416,7 @@ if (document.documentElement.dataset.mode === "landing") {
           <div class="lp-priv-grid">
             <div class="lp-priv-copy">
               <h2>O que a gente vê: <span class="lp-grad">quase nada.</span></h2>
-              <p>Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A chave vai depois do # do link e não sai do navegador. A sinalização tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: o servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
+              <p>Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do teu PC (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A chave vai depois do # do link e não sai do navegador. A sinalização tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: o servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
               <p class="lp-warn"><svg width="13" height="13"><use href="#i-alert"/></svg>Quem tem o link assiste. Trata como senha.</p>
               <p style="margin-top:14px"><a href="privacidade.html">Política de privacidade</a></p>
             </div>
@@ -452,7 +452,7 @@ if (document.documentElement.dataset.mode === "landing") {
                 </thead>
                 <tbody>
                   <tr><td>Sinalização (Worker ou MQTT)</td><td>IP, horário, dados cifrados</td></tr>
-                  <tr><td>Relé (do 4º amigo, ou se o P2P falhar)</td><td>Pacotes SFrame: encaminha, não vê a imagem. Vê volume de tráfego.</td></tr>
+                  <tr><td>Relé (internet, desde o 1º amigo)</td><td>Pacotes SFrame: encaminha, não vê a imagem. Vê volume de tráfego.</td></tr>
                   <tr><td>Vídeo e som (P2P)</td><td>Só tu e cada amigo (DTLS-SRTP)</td></tr>
                   <tr><td>O link</td><td>Quem recebe: tem a chave</td></tr>
                 </tbody>
@@ -513,7 +513,7 @@ if (document.documentElement.dataset.mode === "landing") {
             </tr>
             <tr>
               <th scope="row">Servidor no caminho do vídeo</th>
-              <td class="is">Só do 4º em diante, e cifrado</td>
+              <td class="is">Na internet, sim (relé cifrado). Na LAN, não</td>
               <td class="other">Sim</td>
               <td class="other">Sim</td>
             </tr>
@@ -535,7 +535,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>.exe único, uns <span data-exe-size>18 MB</span></p>
             <small>Windows 10 2004 ou mais novo</small>
             <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.0</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.1</span>
             </a>
           </div>
         </div>
@@ -546,7 +546,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>.tar.gz e AUR</p>
             <small>Nativo, com PipeWire</small>
             <a class="lp-btn lp-btn-full" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.0</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.1</span>
             </a>
           </div>
         </div>
@@ -599,11 +599,11 @@ if (document.documentElement.dataset.mode === "landing") {
         </article>
         <article class="lp-faq-item">
           <h3><span>02</span> O vídeo passa por algum servidor?</h3>
-          <p>Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial tenta o Worker do instScreen ou, se ele estiver fora, brokers MQTT públicos, cifrada com AES-256-GCM: ele vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
+          <p>Na internet, sim: o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo; o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto entre os PCs. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen ou, se ele estiver fora, brokers MQTT públicos, cifrada com AES-256-GCM: ele vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>03</span> Quantas pessoas podem assistir?</h3>
-          <p>Até 10, sem depender do teu upload a partir do 4º. Os três primeiros vão direto do teu PC.</p>
+          <p>Até 10. Na internet o host sobe uma vez ao relé, então o upload não cresce com cada amigo. Na LAN, o vídeo vai direto do teu PC.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>04</span> Quem tem o link consegue assistir?</h3>
@@ -653,7 +653,7 @@ if (document.documentElement.dataset.mode === "landing") {
   <section class="screen" id="join">
     <form class="card" id="joinForm">
       <h1>Seu amigo está transmitindo.</h1>
-      <p>Até 3 amigos, o vídeo vai direto do PC de quem transmite, cifrado (DTLS-SRTP). Com mais gente, ou se a conexão direta falhar, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial passa pelo servidor de sinalização, cifrada com a chave do link. O servidor vê o IP e o horário; no relé, também o volume de tráfego.</p>
+      <p>Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do PC de quem transmite (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial passa pelo servidor de sinalização, cifrada com a chave do link. O servidor vê o IP e o horário; no relé, também o volume de tráfego.</p>
       <div class="chips" aria-hidden="true">
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Criptografado</span>
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Direto ou relé cifrado</span>

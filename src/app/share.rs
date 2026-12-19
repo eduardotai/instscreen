@@ -40,7 +40,7 @@ fn live_entrega_caption(
         )
     } else {
         format!(
-            "Até {max} amigos, direto do teu PC. A partir do 4º, relé cifrado. {fps:.0} fps · {mbps:.1} Mbps"
+            "Até {max} amigos. Na internet, relé cifrado se o SFU estiver no ar. Na LAN, direto. {fps:.0} fps · {mbps:.1} Mbps"
         )
     }
 }
@@ -798,7 +798,7 @@ impl App {
                                     ),
                                     (
                                         "Vídeo direto ou relé cifrado",
-                                        "Até 3 amigos, P2P com DTLS-SRTP. Com mais gente (ou se a conexão direta falhar), passa por um relé da Cloudflare: ele encaminha mas não vê a imagem (SFrame).",
+                                        "Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P.",
                                     ),
                                 ] {
                                     ui.label(sb(title, 11.5));
@@ -1268,6 +1268,8 @@ mod copy_tests {
         }
         assert_eq!(live_route_badge(0, None), "Direto · P2P");
         assert!(live_route_badge(1, None).contains("Relé cifrado"));
+        assert!(live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("Na LAN, direto"));
+        assert!(!live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("4º"));
         assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 no relé cifrado"));
         assert!(live_privacy_head(4, 1).contains("no relé"));
     }
