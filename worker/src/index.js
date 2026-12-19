@@ -21,7 +21,10 @@ export default {
     const origin = request.headers.get("Origin") || "*";
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+      return new Response(null, {
+        status: 204,
+        headers: corsHeaders(origin, request.headers.get("Access-Control-Request-Headers")),
+      });
     }
 
     if (url.pathname === "/health" && request.method === "GET") {

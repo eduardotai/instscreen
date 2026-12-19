@@ -306,6 +306,21 @@
       const handleOffer = async body => {
         if (stopped) return { error: "A transmissão terminou." };
         if (!body || body.t !== token) return { error: "Link inválido ou expirado." };
+        if (body.sfu_answer) {
+          if (!body.sessionId || !body.sessionDescription) {
+            return { error: "sessionId e sessionDescription obrigatórios." };
+          }
+          try {
+            await window.instscreenSfu.sfuFetch(sigUrl, room, {
+              action: "answer",
+              sessionId: body.sessionId,
+              sessionDescription: body.sessionDescription,
+            });
+            return { ok: true };
+          } catch (e) {
+            return { error: (e && e.message) || "resposta do relé recusada." };
+          }
+        }
         if (!body.sdp || !body.sdp.sdp) return { error: "Oferta SDP inválida." };
         if (peers.size >= maxViewers) {
           return { error: `Sala cheia (máximo ${maxViewers} viewers pelo navegador).` };
@@ -321,8 +336,17 @@
         if (plan.publish || plan.switchNew || body.fallback) {
           await ensurePublish();
         }
-        if ((plan.switchNew || body.fallback) && sfuPc) {
-          return { relay: true };
+        if ((plan.switchNew || body.fallback) && sfuPc && body.sframe !== false && !body.force_p2p) {
+          try {
+            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" });
+            if (minted && minted.sessionId && minted.sessionDescription) {
+              return {
+                relay: true,
+                sessionId: minted.sessionId,
+                sessionDescription: minted.sessionDescription,
+              };
+            }
+          } catch {}
         }
         const id = ++peerSeq;
         const name = String(body.name || "Amigo").trim().slice(0, 24) || "Amigo";

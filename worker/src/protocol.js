@@ -8,12 +8,13 @@ export const DIRECT_SLOTS = 3;
 export const SWITCH_ALL_AT = 4;
 export const PREPUBLISH_AT = 3;
 
-export function corsHeaders(origin) {
+export function corsHeaders(origin, requestHeaders) {
   const allow = origin && origin !== "null" ? origin : "*";
+  const requested = String(requestHeaders || "").trim();
   return {
     "Access-Control-Allow-Origin": allow,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Headers": requested || "Content-Type, Accept",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };

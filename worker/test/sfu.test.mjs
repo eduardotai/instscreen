@@ -173,6 +173,29 @@ test("publish then play mints CF sessions; play is refused at the budget cap", a
   }
 });
 
+test("OPTIONS /r/:id/sfu echoes Access-Control-Request-Headers for Chromium/Opera preflight", async () => {
+  const m = await mf();
+  try {
+    const res = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://instscreen.com.br",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type, accept",
+      },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("Access-Control-Allow-Origin"), "https://instscreen.com.br");
+    const allow = (res.headers.get("Access-Control-Allow-Headers") || "").toLowerCase();
+    assert.ok(allow.includes("content-type"), allow);
+    assert.ok(allow.includes("accept"), allow);
+    const methods = (res.headers.get("Access-Control-Allow-Methods") || "").toUpperCase();
+    assert.ok(methods.includes("POST"), methods);
+  } finally {
+    await m.dispose();
+  }
+});
+
 test("play without a publisher is 409; missing secret is 503", async () => {
   const m = await mf();
   try {

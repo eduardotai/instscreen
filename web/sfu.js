@@ -1,7 +1,10 @@
 "use strict";
-// Mint Cloudflare Realtime sessions via the signaling Worker. The App Secret never reaches here.
+// Mint SFU sessions via the signaling Worker. The App Secret never reaches here.
+// Preferred path: the host mints play SDP and returns it in `{relay:true, sessionId, sessionDescription}`
+// so the browser viewer never has to POST `/r/:room/sfu` (Opera/adblock/CORS often block that fetch
+// even when encrypted signaling already succeeded). This module remains the fallback for older hosts
+// and for the in-browser transmitter (web/broadcast.js).
 // Media on this path is SFrame-encrypted (e2ee.js). LAN and SFU-down internet stay DTLS-SRTP P2P.
-// Internet relays from the first viewer when the SFU is up and within budget.
 
 const DIRECT_SLOTS = 0;
 const SWITCH_ALL_AT = 1;

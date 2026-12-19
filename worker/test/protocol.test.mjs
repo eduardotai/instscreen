@@ -66,5 +66,8 @@ test("budget estimate is bitrate × time × viewers, in bytes", () => {
 test("CORS reflects a real Origin and does not leak credentials", () => {
   const h = corsHeaders("https://instscreen.com.br");
   assert.equal(h["Access-Control-Allow-Origin"], "https://instscreen.com.br");
+  assert.match(h["Access-Control-Allow-Headers"], /Content-Type/);
   assert.ok(!("Access-Control-Allow-Credentials" in h));
+  const echoed = corsHeaders("https://instscreen.com.br", "content-type, accept");
+  assert.equal(echoed["Access-Control-Allow-Headers"], "content-type, accept");
 });

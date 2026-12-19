@@ -796,7 +796,9 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/Do 4º/.test(landingHtml), false);
   assert.equal(/a partir do 4º/i.test(landingHtml), false);
   assert.equal(/Até 3 amigos, direto/.test(landingHtml), false);
-  assert.match(landingHtml, /relé da Cloudflare cifrado de ponta a ponta/);
+  assert.match(landingHtml, /relé cifrado de ponta a ponta/);
+  assert.equal(/relé da Cloudflare/.test(landingHtml), false, "media path is the SP VPS relay, not Cloudflare Realtime");
+  assert.equal(/relé Cloudflare/.test(INDEX_HTML), false);
   assert.match(landingHtml, /o relé encaminha mas não consegue ver a imagem/);
   assert.match(landingHtml, /volume de tráfego/);
   assert.equal(/O vídeo passa por algum servidor\?[\s\S]{0,40}Não\./.test(landingHtml), false);
@@ -927,5 +929,18 @@ test("web/sfu.js plan relays from the first viewer when SFU is up", () => {
   assert.equal(api.signalHttpUrl("wss://sinal.instscreen.com.br"), "https://sinal.instscreen.com.br");
   assert.equal(api.signalHttpUrl("ws://127.0.0.1:8788"), "http://127.0.0.1:8788");
   assert.equal(api.signalHttpUrl("ws://evil.example"), "");
+});
+
+test("browser viewer consumes host-minted play SDP and never depends on Worker /sfu first", () => {
+  assert.match(INDEX_HTML, /sfu_answer:\s*true/);
+  assert.match(INDEX_HTML, /function mintedFromRelay/);
+  assert.match(INDEX_HTML, /Não foi possível conectar ao relé/);
+  assert.match(INDEX_HTML, /force_p2p/);
+  assert.match(INDEX_HTML, /sframe:\s*supportsSframe\(\)/);
+  assert.match(INDEX_HTML, /mintedFromHost/);
+  assert.match(fs.readFileSync(path.join(WEB_DIR, "broadcast.js"), "utf8"), /sfu_answer/);
+  assert.match(fs.readFileSync(path.join(WEB_DIR, "broadcast.js"), "utf8"), /sessionDescription: minted\.sessionDescription/);
+  const e2ee = fs.readFileSync(path.join(WEB_DIR, "e2ee.js"), "utf8");
+  assert.match(e2ee, /\[streams\.readable,\s*streams\.writable\]/);
 });
 

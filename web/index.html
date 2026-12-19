@@ -416,7 +416,7 @@ if (document.documentElement.dataset.mode === "landing") {
           <div class="lp-priv-grid">
             <div class="lp-priv-copy">
               <h2>O que a gente vê: <span class="lp-grad">quase nada.</span></h2>
-              <p>Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do teu PC (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A chave vai depois do # do link e não sai do navegador. A sinalização tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: o servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
+              <p>Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do teu PC (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A chave vai depois do # do link e não sai do navegador. A sinalização tenta o Worker do instScreen (<code>sinal.instscreen.com.br</code>) e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: o servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
               <p class="lp-warn"><svg width="13" height="13"><use href="#i-alert"/></svg>Quem tem o link assiste. Trata como senha.</p>
               <p style="margin-top:14px"><a href="privacidade.html">Política de privacidade</a></p>
             </div>
@@ -600,7 +600,7 @@ if (document.documentElement.dataset.mode === "landing") {
         </article>
         <article class="lp-faq-item">
           <h3><span>02</span> O vídeo passa por algum servidor?</h3>
-          <p>Na internet, sim: o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo; o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto entre os PCs. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen ou, se ele estiver fora, brokers MQTT públicos, cifrada com AES-256-GCM: ele vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
+          <p>Na internet, sim: o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo; o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto entre os PCs. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen ou, se ele estiver fora, brokers MQTT públicos, cifrada com AES-256-GCM: ele vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.</p>
         </article>
         <article class="lp-faq-item">
           <h3><span>03</span> Quantas pessoas podem assistir?</h3>
@@ -654,7 +654,7 @@ if (document.documentElement.dataset.mode === "landing") {
   <section class="screen" id="join">
     <form class="card" id="joinForm">
       <h1>Seu amigo está transmitindo.</h1>
-      <p>Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do PC de quem transmite (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial passa pelo servidor de sinalização, cifrada com a chave do link. O servidor vê o IP e o horário; no relé, também o volume de tráfego.</p>
+      <p>Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do PC de quem transmite (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial passa pelo servidor de sinalização, cifrada com a chave do link. O servidor vê o IP e o horário; no relé, também o volume de tráfego.</p>
       <div class="chips" aria-hidden="true">
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Criptografado</span>
         <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Direto ou relé cifrado</span>
@@ -825,13 +825,24 @@ async function httpSignal(body) {
   return r.json();
 }
 
+function supportsSframe() {
+  return !!(window.instscreenE2ee && window.instscreenE2ee.supportsEncodedTransform());
+}
+
+function mintedFromRelay(res) {
+  if (res && res.sessionId && res.sessionDescription && res.sessionDescription.sdp) {
+    return { sessionId: res.sessionId, sessionDescription: res.sessionDescription };
+  }
+  return null;
+}
+
 let waitMsg = "";
-async function connect(name) {
+async function connect(name, opts) {
   myName = name;
   cleanup();
   show("connecting");
   $("connMsg").textContent = waitMsg || "Preparando conexão…";
-  diag = { when: new Date().toISOString(), mode: ROOM ? "internet" : "lan", ua: navigator.userAgent };
+  diag = Object.assign(diag && opts && opts.forceP2p ? diag : {}, { when: new Date().toISOString(), mode: ROOM ? "internet" : "lan", ua: navigator.userAgent });
   const t0 = performance.now();
   pc = new RTCPeerConnection({ iceServers: ICE });
   pc.addTransceiver("video", { direction: "recvonly" });
@@ -851,14 +862,24 @@ async function connect(name) {
     await waitGathering(pc, 2500);
     diag.local = candSummary(pc.localDescription.sdp);
     $("connMsg").textContent = waitMsg || "Falando com quem transmite…";
-    const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, t: TOKEN };
+    const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, t: TOKEN, sframe: supportsSframe() };
+    if (opts && opts.forceP2p) body.force_p2p = true;
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
     const res = ROOM ? await window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL) : await httpSignal(body);
     // Private stream: wait for the streamer to let us in, asking again every 3 s.
-    if (res.wait) { waitMsg = res.wait; cleanup(); $("connMsg").textContent = waitMsg; waitTimer = setTimeout(() => connect(name), 3000); return; }
+    if (res.wait) { waitMsg = res.wait; cleanup(); $("connMsg").textContent = waitMsg; waitTimer = setTimeout(() => connect(name, opts), 3000); return; }
     waitMsg = "";
     if (res.error) return fail("Não deu para entrar", res.error, [], JSON.stringify(res));
-    if (res.relay) { cleanup(); return connectSfu(name); }
+    if (res.relay) {
+      if (opts && opts.forceP2p) {
+        return fail("Não foi possível conectar ao relé",
+          "O relé cifrado não abriu, e o pedido de conexão direta também não foi aceito.",
+          ["Peça um link novo e tente de novo.", "Se persistir, teste outro navegador (Chrome ou Firefox)."]);
+      }
+      const minted = mintedFromRelay(res);
+      cleanup();
+      return connectSfu(name, minted);
+    }
     diag.remote = candSummary(res.answer.sdp);
     await pc.setRemoteDescription(res.answer);
   } catch (err) {
@@ -893,18 +914,33 @@ async function connect(name) {
   };
 }
 
-async function connectSfu(name) {
+function relayFail(err) {
+  const msg = (err && err.message) ? String(err.message) : String(err || "relé recusou a sessão");
+  diag.error = msg;
+  viaRelay = false;
+  if (ROOM && !diag.triedP2pAfterRelay) {
+    diag.triedP2pAfterRelay = true;
+    return connect(myName, { forceP2p: true });
+  }
+  return fail("Não foi possível conectar ao relé",
+    "O relé cifrado não abriu neste navegador (" + msg + "). A conexão direta também não fechou.",
+    ["Tente de novo no mesmo link.", "Se persistir, teste Chrome ou Firefox, ou desative o bloqueador do Opera nesta página."]);
+}
+
+async function connectSfu(name, mintedFromHost) {
   viaRelay = true;
   show("connecting");
   $("connMsg").textContent = "Abrindo relé cifrado…";
-  if (!window.instscreenE2ee || !window.instscreenE2ee.supportsEncodedTransform()) {
-    return fail("Não foi possível usar o relé", "Este navegador não decifra a mídia do relé (falta RTCRtpScriptTransform). A conexão direta também não fechou.", []);
+  if (!supportsSframe()) {
+    return relayFail(new Error("falta RTCRtpScriptTransform"));
   }
   if (!ROOM || !window.instscreenSfu) {
     return fail("Relé indisponível", "Sem sala de internet para o relé.", []);
   }
   pc = new RTCPeerConnection({ iceServers: ICE });
-  const worker = window.instscreenE2ee.e2eeWorker(TOKEN);
+  let worker;
+  try { worker = window.instscreenE2ee.e2eeWorker(TOKEN); }
+  catch (err) { return relayFail(err); }
   const ms = new MediaStream();
   $("video").srcObject = ms;
   pc.ontrack = e => {
@@ -912,20 +948,44 @@ async function connectSfu(name) {
     ms.addTrack(e.track);
   };
   try {
-    const minted = await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, { action: "play" });
+    // Host-minted play SDP avoids a cross-origin POST to the Worker — that fetch
+    // never reached the SFU in the Opera live test of v0.12.2.
+    let minted = mintedFromHost;
+    if (!minted) {
+      minted = await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, { action: "play" });
+    }
+    if (!minted || !minted.sessionId || !minted.sessionDescription) {
+      throw new Error("relé sem sessionDescription");
+    }
     await pc.setRemoteDescription(minted.sessionDescription);
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
     await waitGathering(pc, 2500);
-    await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, {
-      action: "answer",
+    const answerBody = {
+      t: TOKEN,
+      name,
+      sfu_answer: true,
       sessionId: minted.sessionId,
       sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
-    });
+    };
+    const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
+    let answered = false;
+    try {
+      const res = await window.relaySignal(ROOM, TOKEN, answerBody, brokers, SIGNAL_URL);
+      if (res && res.error) throw new Error(res.error);
+      if (res && res.ok) answered = true;
+    } catch (e) {
+      diag.answer_signal = String(e);
+    }
+    if (!answered) {
+      await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, {
+        action: "answer",
+        sessionId: minted.sessionId,
+        sessionDescription: answerBody.sessionDescription,
+      });
+    }
   } catch (err) {
-    diag.error = String(err);
-    viaRelay = false;
-    return iceFailed();
+    return relayFail(err);
   }
   $("connMsg").textContent = "Ligando no relé cifrado…";
   $("route").textContent = "Relé cifrado · SFrame";
@@ -955,8 +1015,8 @@ function onIceFailed() {
     show("connecting");
     $("connMsg").textContent = "Conexão direta falhou. Tentando relé cifrado…";
     window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL).then(res => {
-      if (res && res.relay) return connectSfu(myName);
-      return connectSfu(myName);
+      if (res && res.relay) return connectSfu(myName, mintedFromRelay(res));
+      return iceFailed();
     }).catch(() => iceFailed());
     return;
   }
