@@ -696,7 +696,7 @@ proptest! {
             au.extend_from_slice(&[0, 0, 1, 0x65]);
             au.extend_from_slice(p);
         }
-        let prot = crate::media::e2ee::protect_annex_b(&c, &au, counter);
+        let prot = crate::media::e2ee::protect_annex_b(&c, &au, counter).expect("encrypt");
         for (ty, nal) in encoder::nals(&prot) {
             if ty == 5 {
                 prop_assert!(!nal[1..].windows(3).any(|w| w == [0, 0, 1]));

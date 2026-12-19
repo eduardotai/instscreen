@@ -961,7 +961,7 @@ async function connectSfu(name, mintedFromHost) {
     // never reached the SFU in the Opera live test of v0.12.2.
     let minted = mintedFromHost;
     if (!minted) {
-      minted = await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, { action: "play" });
+      minted = await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, { action: "play" }, 12000, TOKEN);
     }
     if (!minted || !minted.sessionId || !minted.sessionDescription) {
       throw new Error("relé sem sessionDescription");
@@ -991,7 +991,7 @@ async function connectSfu(name, mintedFromHost) {
         action: "answer",
         sessionId: minted.sessionId,
         sessionDescription: answerBody.sessionDescription,
-      });
+      }, 12000, TOKEN);
     }
   } catch (err) {
     return relayFail(err);

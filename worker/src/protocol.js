@@ -2,11 +2,67 @@
 
 export const ROOM_RE = /^[A-Za-z0-9]{4,32}$/;
 export const VID_RE = /^[A-Za-z0-9]{1,32}$/;
+export const AUTH_RE = /^[0-9a-fA-F]{64}$/;
 export const MAX_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_VIEWERS = 16;
 export const DIRECT_SLOTS = 3;
 export const SWITCH_ALL_AT = 4;
 export const PREPUBLISH_AT = 3;
+
+const te = new TextEncoder();
+
+export function toHex(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+export async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", te.encode(String(text)));
+  return toHex(digest);
+}
+
+export async function hmacSha256Hex(secret, message) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    te.encode(String(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, te.encode(String(message)));
+  return toHex(sig);
+}
+
+export function hostAuthToken(room, token) {
+  return hmacSha256Hex(token, `instscreen/v3/host-auth/${room}`);
+}
+
+export function sfuAuthToken(room, token) {
+  return hmacSha256Hex(token, `instscreen/v3/sfu-auth/${room}`);
+}
+
+export function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length || a.length === 0) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function clientIp(request) {
+  const cf = request.headers.get("CF-Connecting-IP");
+  if (cf && cf.trim()) return cf.trim();
+  const xff = request.headers.get("X-Forwarded-For");
+  if (xff && xff.trim()) return xff.split(",")[0].trim();
+  return "unknown";
+}
 
 export function corsHeaders(origin, requestHeaders) {
   const allow = origin && origin !== "null" ? origin : "*";
@@ -14,7 +70,7 @@ export function corsHeaders(origin, requestHeaders) {
   return {
     "Access-Control-Allow-Origin": allow,
     "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
-    "Access-Control-Allow-Headers": requested || "Content-Type, Accept",
+    "Access-Control-Allow-Headers": requested || "Content-Type, Accept, Authorization, X-Instscreen-Auth",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -41,13 +97,17 @@ export function parseRoomPath(pathname) {
 
 export function parseRole(url) {
   const role = (url.searchParams.get("role") || "").toLowerCase();
-  if (role === "host") return { role: "host", vid: null };
+  if (role === "host") {
+    const auth = url.searchParams.get("auth") || "";
+    if (!AUTH_RE.test(auth)) return { error: "auth obrigatório", status: 401 };
+    return { role: "host", vid: null, auth: auth.toLowerCase() };
+  }
   if (role === "viewer") {
     const vid = url.searchParams.get("vid") || "";
-    if (!VID_RE.test(vid)) return { error: "vid inválido" };
+    if (!VID_RE.test(vid)) return { error: "vid inválido", status: 400 };
     return { role: "viewer", vid };
   }
-  return { error: "role=host|viewer obrigatório" };
+  return { error: "role=host|viewer obrigatório", status: 400 };
 }
 
 /**

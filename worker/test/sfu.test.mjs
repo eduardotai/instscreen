@@ -3,61 +3,43 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
-import { parseRoomPath, estimateEgressBytes } from "../src/protocol.js";
+import { parseRoomPath, estimateEgressBytes, sfuAuthToken } from "../src/protocol.js";
 import { playReserveBytes, PLAY_RESERVE_KBPS, PLAY_RESERVE_SECONDS } from "../src/sfu.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function dummyOffer() {
-  return {
-    type: "offer",
-    sdp: "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n",
-  };
+  return { type: "offer", sdp: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" };
 }
 
 function dummyAnswer(sdp) {
-  return {
-    type: "answer",
-    sdp: String(sdp || "").replace("a=mid:0", "a=mid:0\r\na=setup:passive") || "v=0\r\n",
-  };
+  return { type: "answer", sdp: sdp || dummyOffer().sdp };
 }
 
 function mockRealtime() {
-  const sessions = new Map();
+  let seq = 0;
   return async (request) => {
     const url = new URL(request.url);
-    const auth = request.headers.get("Authorization") || "";
-    if (!auth.startsWith("Bearer ")) {
-      return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
-    }
+    assert.equal(request.headers.get("Authorization"), "Bearer secret-test");
     if (url.pathname.endsWith("/sessions/new") && request.method === "POST") {
-      const id = "sess" + (sessions.size + 1);
-      sessions.set(id, { tracks: [] });
-      return Response.json({ sessionId: id });
+      seq += 1;
+      return Response.json({ sessionId: `cf-sess-${seq}` });
     }
-    const tm = url.pathname.match(/\/sessions\/([^/]+)\/tracks\/new$/);
-    if (tm && request.method === "POST") {
+    if (url.pathname.endsWith("/tracks/new") && request.method === "POST") {
       const body = await request.json();
-      const sid = tm[1];
-      if (!sessions.has(sid)) sessions.set(sid, { tracks: [] });
-      sessions.get(sid).tracks.push(...(body.tracks || []));
-      if (body.sessionDescription && body.sessionDescription.type === "offer") {
-        return Response.json({
-          sessionDescription: dummyAnswer(body.sessionDescription.sdp),
-          tracks: body.tracks,
-        });
-      }
+      const isPub = Boolean(body.sessionDescription);
       return Response.json({
-        sessionDescription: dummyOffer(),
-        requiresImmediateRenegotiation: true,
-        tracks: (body.tracks || []).map((t, i) => ({ ...t, mid: String(i) })),
+        sessionDescription: isPub
+          ? { type: "answer", sdp: "v=0\r\na=cf-answer\r\n" }
+          : { type: "offer", sdp: "v=0\r\na=cf-offer\r\n" },
+        requiresImmediateRenegotiation: !isPub,
+        tracks: body.tracks || [],
       });
     }
-    const rm = url.pathname.match(/\/sessions\/([^/]+)\/renegotiate$/);
-    if (rm && request.method === "PUT") {
-      return Response.json({ sessionDescription: dummyAnswer("ok") });
+    if (url.pathname.endsWith("/renegotiate") && request.method === "PUT") {
+      return Response.json({ sessionDescription: { type: "answer", sdp: "v=0\r\n" } });
     }
-    return new Response("not found", { status: 404 });
+    return new Response("unexpected " + url.pathname, { status: 404 });
   };
 }
 
@@ -77,6 +59,7 @@ async function mf(extra = {}) {
       REALTIME_APP_SECRET: extra.secret ?? "secret-test",
       REALTIME_API_BASE: extra.apiBase ?? "https://rtc.example.test/v1",
       BUDGET_GB_LIMIT: extra.budgetGb ?? "900",
+      ...(extra.bindings || {}),
     },
     outboundService: extra.outbound ?? mockRealtime(),
   });
@@ -110,14 +93,31 @@ test("GET /r/:id/sfu reports sfu without leaking the app secret", async () => {
   }
 });
 
-test("publish then play mints CF sessions; play is refused at the budget cap", async () => {
+test("publish/play/answer require key-derived HMAC auth and bind sessionId to room", async () => {
   const m = await mf();
   try {
+    const auth = await sfuAuthToken("salaTest1", "room-secret-key");
+    const wrongAuth = await sfuAuthToken("salaTest1", "wrong-key");
+
+    // Missing auth is rejected with 401.
+    const unauthPub = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "publish",
+        sessionDescription: dummyOffer(),
+        tracks: [{ location: "local", mid: "0", trackName: "video" }],
+      }),
+    });
+    assert.equal(unauthPub.status, 401);
+
+    // Legitimate publish succeeds and binds room's sfu_auth_hash.
     const pub = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "publish",
+        auth,
         sessionDescription: dummyOffer(),
         tracks: [
           { location: "local", mid: "0", trackName: "video" },
@@ -131,14 +131,36 @@ test("publish then play mints CF sessions; play is refused at the budget cap", a
     assert.equal(pubBody.sessionDescription.type, "answer");
     assert.equal(JSON.stringify(pubBody).includes("secret-test"), false);
 
+    // Outsider cannot overwrite publisher with a different auth token.
+    const overwrite = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "publish",
+        auth: wrongAuth,
+        sessionDescription: dummyOffer(),
+        tracks: [{ location: "local", mid: "0", trackName: "video" }],
+      }),
+    });
+    assert.equal(overwrite.status, 403);
+
     const got = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu");
     const status = await got.json();
     assert.equal(status.publisher, true);
 
+    // Wrong auth cannot call play.
+    const badPlay = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "play", auth: wrongAuth }),
+    });
+    assert.equal(badPlay.status, 403);
+
+    // Legitimate play mints a session bound to salaTest1.
     const play = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "play" }),
+      body: JSON.stringify({ action: "play", auth }),
     });
     assert.equal(play.status, 200);
     const playBody = await play.json();
@@ -147,23 +169,39 @@ test("publish then play mints CF sessions; play is refused at the budget cap", a
     assert.equal(playBody.sessionDescription.type, "offer");
     assert.equal(playBody.requiresImmediateRenegotiation, true);
 
+    // Answer with foreign/unknown sessionId is rejected with 403.
+    const foreignAns = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "answer",
+        auth,
+        sessionId: "cf-sess-foreign-999",
+        sessionDescription: dummyAnswer(playBody.sessionDescription.sdp),
+      }),
+    });
+    assert.equal(foreignAns.status, 403);
+
+    // Answer with the room's issued sessionId succeeds.
     const ans = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "answer",
+        auth,
         sessionId: playBody.sessionId,
         sessionDescription: dummyAnswer(playBody.sessionDescription.sdp),
       }),
     });
     assert.equal(ans.status, 200);
 
+    // Budget cap still blocks new play sessions with 429.
     const env = await m.getBindings();
     await env.BUDGET.getByName("global").add(900e9);
     const blocked = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "play" }),
+      body: JSON.stringify({ action: "play", auth }),
     });
     assert.equal(blocked.status, 429);
     const b = await blocked.json();
@@ -196,13 +234,72 @@ test("OPTIONS /r/:id/sfu echoes Access-Control-Request-Headers for Chromium/Oper
   }
 });
 
+test("SFU rate limits play per IP and per room without draining budget", async () => {
+  const m = await mf({
+    bindings: { SFU_RL_IP_PLAY: "2", SFU_RL_ROOM_PLAY: "3" },
+  });
+  try {
+    const auth = await sfuAuthToken("salaRate1", "rate-secret");
+    const pub = await m.dispatchFetch("https://sinal.test/r/salaRate1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.1" },
+      body: JSON.stringify({
+        action: "publish",
+        auth,
+        sessionDescription: dummyOffer(),
+        tracks: [{ location: "local", mid: "0", trackName: "video" }],
+      }),
+    });
+    assert.equal(pub.status, 200);
+
+    // Two plays from IP A succeed; third is rate-limited (429).
+    for (let i = 0; i < 2; i++) {
+      const r = await m.dispatchFetch("https://sinal.test/r/salaRate1/sfu", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+        body: JSON.stringify({ action: "play", auth }),
+      });
+      assert.equal(r.status, 200);
+    }
+    const ipLimited = await m.dispatchFetch("https://sinal.test/r/salaRate1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.10" },
+      body: JSON.stringify({ action: "play", auth }),
+    });
+    assert.equal(ipLimited.status, 429);
+    assert.equal((await ipLimited.json()).rate_limited, true);
+
+    // One more play from IP B hits room limit of 3, then fourth from IP B is room-rate-limited.
+    const ipB1 = await m.dispatchFetch("https://sinal.test/r/salaRate1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.20" },
+      body: JSON.stringify({ action: "play", auth }),
+    });
+    assert.equal(ipB1.status, 200);
+    const roomLimited = await m.dispatchFetch("https://sinal.test/r/salaRate1/sfu", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.20" },
+      body: JSON.stringify({ action: "play", auth }),
+    });
+    assert.equal(roomLimited.status, 429);
+    assert.equal((await roomLimited.json()).rate_limited, true);
+
+    // Budget was only charged for the 3 successful play calls, not the 2 rejected ones.
+    const snap = await (await m.dispatchFetch("https://sinal.test/budget")).json();
+    assert.equal(snap.used_bytes, 3 * playReserveBytes());
+  } finally {
+    await m.dispose();
+  }
+});
+
 test("play without a publisher is 409; missing secret is 503", async () => {
   const m = await mf();
   try {
+    const auth = await sfuAuthToken("salaTest1", "room-secret-key");
     const play = await m.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "play" }),
+      body: JSON.stringify({ action: "play", auth }),
     });
     assert.equal(play.status, 409);
     const body = await play.json();
@@ -215,10 +312,11 @@ test("play without a publisher is 409; missing secret is 503", async () => {
   try {
     const health = await off.dispatchFetch("https://sinal.test/health");
     assert.equal((await health.json()).sfu, false);
+    const auth = await sfuAuthToken("salaTest1", "room-secret-key");
     const mint = await off.dispatchFetch("https://sinal.test/r/salaTest1/sfu", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "publish", sessionDescription: dummyOffer(), tracks: [{ mid: "0" }] }),
+      body: JSON.stringify({ action: "publish", auth, sessionDescription: dummyOffer(), tracks: [{ mid: "0" }] }),
     });
     assert.equal(mint.status, 503);
   } finally {

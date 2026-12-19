@@ -11,6 +11,9 @@ import {
   monthKey,
   corsHeaders,
   ROOM_RE,
+  hostAuthToken,
+  sfuAuthToken,
+  timingSafeEqualHex,
 } from "../src/protocol.js";
 
 test("parseRoomId accepts opaque route ids and rejects junk", () => {
@@ -26,14 +29,33 @@ test("parseRoomId accepts opaque route ids and rejects junk", () => {
   assert.ok(!ROOM_RE.test("not valid"));
 });
 
-test("parseRole requires host or viewer+vid", () => {
-  assert.deepEqual(parseRole(new URL("https://x/r/aaaa?role=host")), { role: "host", vid: null });
+test("parseRole requires host+auth or viewer+vid", () => {
+  const validAuth = "a".repeat(64);
+  assert.deepEqual(
+    parseRole(new URL(`https://x/r/aaaa?role=host&auth=${validAuth}`)),
+    { role: "host", vid: null, auth: validAuth },
+  );
+  assert.equal(parseRole(new URL("https://x/r/aaaa?role=host")).status, 401);
+  assert.equal(parseRole(new URL("https://x/r/aaaa?role=host&auth=short")).status, 401);
   assert.deepEqual(parseRole(new URL("https://x/r/aaaa?role=viewer&vid=deadbeef")), {
     role: "viewer",
     vid: "deadbeef",
   });
   assert.equal(parseRole(new URL("https://x/r/aaaa")).error, "role=host|viewer obrigatório");
   assert.equal(parseRole(new URL("https://x/r/aaaa?role=viewer")).error, "vid inválido");
+});
+
+test("hostAuthToken and sfuAuthToken derive distinct 64-hex HMAC tokens", async () => {
+  const h1 = await hostAuthToken("sala1", "secret-token");
+  const s1 = await sfuAuthToken("sala1", "secret-token");
+  const h2 = await hostAuthToken("sala2", "secret-token");
+  assert.match(h1, /^[0-9a-f]{64}$/);
+  assert.match(s1, /^[0-9a-f]{64}$/);
+  assert.notEqual(h1, s1);
+  assert.notEqual(h1, h2);
+  assert.equal(timingSafeEqualHex(h1, h1), true);
+  assert.equal(timingSafeEqualHex(h1, s1), false);
+  assert.equal(timingSafeEqualHex(h1, "short"), false);
 });
 
 test("parseEnvelope only forwards opaque hex ciphertext", () => {

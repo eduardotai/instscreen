@@ -301,14 +301,14 @@ impl Hub {
                 return Ok(v);
             }
         }
-        let (signal_url, room) = {
+        let (signal_url, room, token) = {
             let g = self.sfu.lock().unwrap();
-            (g.signal_url.clone(), g.room.clone())
+            (g.signal_url.clone(), g.room.clone(), g.token.clone())
         };
         if signal_url.is_empty() || room.is_empty() {
             bail!("relé sem sala");
         }
-        crate::sfu::mint_play(&signal_url, &room)
+        crate::sfu::mint_play(&signal_url, &room, &token)
     }
 
     pub fn mint_answer_session(
@@ -322,14 +322,14 @@ impl Hub {
                 return Ok(serde_json::json!({ "ok": true }));
             }
         }
-        let (signal_url, room) = {
+        let (signal_url, room, token) = {
             let g = self.sfu.lock().unwrap();
-            (g.signal_url.clone(), g.room.clone())
+            (g.signal_url.clone(), g.room.clone(), g.token.clone())
         };
         if signal_url.is_empty() || room.is_empty() {
             bail!("relé sem sala");
         }
-        crate::sfu::mint_answer(&signal_url, &room, session_id, answer)
+        crate::sfu::mint_answer(&signal_url, &room, &token, session_id, answer)
     }
 
     /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe,
@@ -551,7 +551,8 @@ impl Hub {
             return;
         }
         let cryptor = self.cryptor.lock().unwrap().clone();
-        let mut sfu_payload: Option<Arc<[u8]>> = None;
+        let mut sfu_payload: Option<Option<Arc<[u8]>>> = None;
+        let mut request_kf = false;
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|p| {
             if !keyframe && p.queued_video.load(Relaxed) >= MAX_QUEUED_VIDEO {
@@ -562,12 +563,17 @@ impl Hub {
                 let Some(c) = cryptor.as_ref() else {
                     return true;
                 };
-                sfu_payload
-                    .get_or_insert_with(|| {
-                        let n = self.sframe_ctr.fetch_add(1, Relaxed);
-                        Arc::from(crate::media::e2ee::protect_annex_b(c, &data, n))
-                    })
-                    .clone()
+                let enc = sfu_payload.get_or_insert_with(|| {
+                    let n = self.sframe_ctr.fetch_add(1, Relaxed);
+                    crate::media::e2ee::protect_annex_b(c, &data, n).map(Arc::from)
+                });
+                let Some(buf) = enc.as_ref() else {
+                    // Fail closed: never transmit unencrypted video; wait for a fresh keyframe.
+                    p.needs_kf.store(true, Relaxed);
+                    request_kf = true;
+                    return true;
+                };
+                buf.clone()
             } else {
                 data.clone()
             };
@@ -583,6 +589,10 @@ impl Hub {
             }
         });
         self.peer_count.store(peers.len(), Relaxed);
+        drop(peers);
+        if request_kf {
+            (self.on_keyframe)();
+        }
     }
 
     /// Opus packet; `rtp_time` in 48 kHz units, `capture_time_100ns` on the same QPC
@@ -1254,9 +1264,9 @@ fn run_peer(
 }
 
 fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
-    let (signal_url, room) = {
+    let (signal_url, room, token) = {
         let g = hub.sfu.lock().unwrap();
-        (g.signal_url.clone(), g.room.clone())
+        (g.signal_url.clone(), g.room.clone(), g.token.clone())
     };
     let mut rtc = RtcConfig::new()
         .clear_codecs()
@@ -1275,7 +1285,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         serde_json::json!({"location":"local","mid": vmid.to_string(), "trackName": "video"}),
         serde_json::json!({"location":"local","mid": amid.to_string(), "trackName": "audio"}),
     ];
-    let minted = crate::sfu::mint_publish(&signal_url, &room, &offer_json, &tracks)?;
+    let minted = crate::sfu::mint_publish(&signal_url, &room, &token, &offer_json, &tracks)?;
     let answer: SdpAnswer = serde_json::from_value(minted["sessionDescription"].clone())
         .context("resposta SFU sem SDP")?;
     rtc.sdp_api()

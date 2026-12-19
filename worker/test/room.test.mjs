@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { hostAuthToken } from "../src/protocol.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -55,15 +56,31 @@ test("unknown rooms and bad ids are rejected before a DO wakes", async () => {
   }
 });
 
-test("Durable Object room forwards ciphertext host↔viewer and never requires plaintext", async () => {
+test("Durable Object room authenticates host and rejects unauthorized takeover", async () => {
   const m = await mf();
   try {
-    const host = await m.dispatchFetch("https://sinal.test/r/salaTest1?role=host", {
+    const noAuth = await m.dispatchFetch("https://sinal.test/r/salaTest1?role=host", {
       headers: { Upgrade: "websocket" },
     });
+    assert.equal(noAuth.status, 401);
+
+    const hostAuth = await hostAuthToken("salaTest1", "host-secret-key");
+    const attackerAuth = await hostAuthToken("salaTest1", "attacker-wrong-key");
+
+    const host = await m.dispatchFetch(
+      `https://sinal.test/r/salaTest1?role=host&auth=${hostAuth}`,
+      { headers: { Upgrade: "websocket" } },
+    );
     assert.equal(host.status, 101);
     const hostWs = host.webSocket;
     hostWs.accept();
+
+    // Unauthorized takeover attempt must fail with 403 and keep the real host connected.
+    const takeover = await m.dispatchFetch(
+      `https://sinal.test/r/salaTest1?role=host&auth=${attackerAuth}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    assert.equal(takeover.status, 403);
 
     const viewer = await m.dispatchFetch(
       "https://sinal.test/r/salaTest1?role=viewer&vid=aabbcc",
@@ -99,7 +116,16 @@ test("Durable Object room forwards ciphertext host↔viewer and never requires p
     assert.equal(back.v, "aabbcc");
     assert.equal(back.p, reply);
 
-    hostWs.close(1000, "done");
+    // Legitimate host with the same auth can reconnect and replace its socket.
+    const reconnect = await m.dispatchFetch(
+      `https://sinal.test/r/salaTest1?role=host&auth=${hostAuth}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    assert.equal(reconnect.status, 101);
+    const hostWs2 = reconnect.webSocket;
+    hostWs2.accept();
+
+    hostWs2.close(1000, "done");
     viewWs.close(1000, "done");
   } finally {
     await m.dispose();

@@ -455,7 +455,7 @@ fn sfu_play(
         {
             h.clone()
         }
-        _ => crate::sfu::mint_play(signal_url, room).map_err(sig)?,
+        _ => crate::sfu::mint_play(signal_url, room, token).map_err(sig)?,
     };
     let offer: SdpOffer =
         serde_json::from_value(minted["sessionDescription"].clone()).map_err(|e| sig(e.into()))?;
@@ -478,7 +478,7 @@ fn sfu_play(
         .accept_offer(offer)
         .map_err(|e| sig(anyhow!("SDP: {e}")))?;
     let answer_json = serde_json::to_value(&answer).map_err(|e| sig(e.into()))?;
-    crate::sfu::mint_answer(signal_url, room, &session_id, &answer_json).map_err(sig)?;
+    crate::sfu::mint_answer(signal_url, room, token, &session_id, &answer_json).map_err(sig)?;
     if ctx.stop.load(Relaxed) {
         return Err((End::Stopped, false));
     }
