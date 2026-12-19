@@ -1,10 +1,12 @@
 # Changelog
 
-## v0.12.3
+## v0.12.4
 
-Windows installer (Inno Setup, per-user, Brazilian Portuguese) and a live-room
+Windows installer (Inno Setup, per-user, Brazilian Portuguese), a live-room
 layout fix so the hotkey chips and **Parar transmissão** no longer paint on
-top of the empty-peers line and the action row.
+top of the empty-peers line and the action row, host-minted SFU play SDP so
+Opera viewers can join the encrypted relay, and a VERSIONINFO trim so the
+installer ProductName check survives Inno Setup's trailing-space padding.
 
 **What is true in this release**
 
@@ -20,9 +22,15 @@ top of the empty-peers line and the action row.
   scrolls the rest. `Layout::bottom_up` after `set_min_height(available_height)`
   was overlapping widgets when the filled frame had less remaining height than
   the bar (default 440×700 and smaller).
-- Windows CI compiles the `.iss` against a stub so `iscc` is known-good before
-  a tag. The release job builds the installer from the signed app, signs the
-  installer, and Defender-scans both binaries.
+- The host mints the SFU play session itself and returns
+  `{relay, sessionId, sessionDescription}` over signaling. Browser viewers
+  (including Opera) apply that SDP instead of a cross-origin fetch to the
+  Worker after signaling. Retrying the same name no longer duplicates the
+  viewer row. UI copy says “relé cifrado”.
+- Windows CI compiles the `.iss` against a stub with `-RequireVersionInfo`.
+  The post-compile ProductName check trims Inno Setup's fixed-width
+  VERSIONINFO padding before comparing. The release job builds the installer
+  from the signed app, signs the installer, and Defender-scans both binaries.
 
 **What this release does not claim**
 
@@ -45,7 +53,9 @@ both `instscreen.exe` and `instscreen-setup.exe` can be approved.
 
 ### PRs
 
-- Windows Inno Setup installer, landing/README primary download, live-room overlap fix
+- #70 Windows Inno Setup installer, landing/README primary download, live-room overlap fix
+- #71 host-minted SFU play SDP so Opera viewers can join the relay
+- #72 trim Inno Setup VERSIONINFO padding; ship as 0.12.4
 
 ## v0.12.2
 
