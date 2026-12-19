@@ -771,7 +771,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.0</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.1</);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
@@ -779,7 +779,11 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/não usa servidor intermediário/i.test(landingHtml), false);
   assert.match(landingHtml, /Quem tem o link assiste/);
   assert.match(landingHtml, /Trata como senha/);
-  assert.match(landingHtml, /Até 3 amigos, direto do teu PC/);
+  assert.match(landingHtml, /desde o 1º amigo/);
+  assert.match(landingHtml, /Na LAN, vai direto/);
+  assert.equal(/Do 4º/.test(landingHtml), false);
+  assert.equal(/a partir do 4º/i.test(landingHtml), false);
+  assert.equal(/Até 3 amigos, direto/.test(landingHtml), false);
   assert.match(landingHtml, /relé da Cloudflare cifrado de ponta a ponta/);
   assert.match(landingHtml, /o relé encaminha mas não consegue ver a imagem/);
   assert.match(landingHtml, /volume de tráfego/);
@@ -801,6 +805,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.1/m);
   assert.match(changelog, /^## v0\.12\.0/m);
   assert.match(changelog, /code-signing-policy/);
   assert.equal(/nada passa por servidor/i.test(changelog), false);
@@ -873,18 +878,19 @@ test("web/e2ee.js SFrame-style NAL encrypt keeps headers and roundtrips", async 
   assert.match(TRANSMITIR_HTML, /sfu\.js/);
 });
 
-test("web/sfu.js plan matches DIRECT_SLOTS=3 / SWITCH_ALL_AT=4", () => {
+test("web/sfu.js plan relays from the first viewer when SFU is up", () => {
   const src = fs.readFileSync(path.join(WEB_DIR, "sfu.js"), "utf8");
   const ctx = vm.createContext({ window: {}, fetch: async () => ({ ok: false, json: async () => ({}) }) });
   vm.runInContext(src, ctx);
   const api = ctx.window.instscreenSfu;
-  assert.equal(api.DIRECT_SLOTS, 3);
-  assert.equal(api.SWITCH_ALL_AT, 4);
-  const p3 = api.sfuPlan(3, true);
-  assert.equal(p3.publish, true);
-  assert.equal(p3.switchNew, false);
-  assert.equal(p3.relay, false);
-  assert.equal(api.sfuPlan(4, true).relay, true);
+  assert.equal(api.DIRECT_SLOTS, 0);
+  assert.equal(api.SWITCH_ALL_AT, 1);
+  assert.equal(api.PREPUBLISH_AT, 1);
+  const p1 = api.sfuPlan(1, true);
+  assert.equal(p1.publish, true);
+  assert.equal(p1.switchNew, true);
+  assert.equal(p1.relay, true);
+  assert.equal(api.sfuPlan(3, true).relay, true);
   assert.equal(api.sfuPlan(10, false).relay, false);
   assert.equal(api.signalHttpUrl("wss://sinal.instscreen.com.br"), "https://sinal.instscreen.com.br");
   assert.equal(api.signalHttpUrl("ws://127.0.0.1:8788"), "http://127.0.0.1:8788");

@@ -1,13 +1,14 @@
-//! Hybrid delivery: direct P2P for the first few viewers, Cloudflare Realtime SFU after that.
-//! Media on the SFU path is always SFrame-encrypted (see `e2ee`). The SFU is never used in the
-//! clear. If the Worker has no Realtime secret or the monthly budget is exhausted, stay on P2P.
+//! Hybrid delivery: LAN stays direct P2P. Internet uses the Cloudflare Realtime SFU
+//! (SFrame E2EE) from the first viewer when the SFU is up and within budget.
+//! Direct P2P remains the fallback if the SFU is off, the monthly budget is exhausted,
+//! or relay session setup fails. The SFU is never used in the clear.
 
-/// Direct P2P slots. The next viewer triggers a switch of *new* internet viewers onto the relay.
-pub const DIRECT_SLOTS: usize = 3;
+/// Reserved direct P2P slots for *internet* viewers. 0 = relay from the first remote viewer.
+pub const DIRECT_SLOTS: usize = 0;
 /// At this many internet viewers, new offers get `{relay:true}` instead of a P2P answer.
 pub const SWITCH_ALL_AT: usize = DIRECT_SLOTS + 1;
-/// Start publishing to the SFU once this many viewers are in (ingress is free).
-pub const PREPUBLISH_AT: usize = DIRECT_SLOTS;
+/// Start publishing to the SFU once this many internet viewers are in (ingress is free).
+pub const PREPUBLISH_AT: usize = SWITCH_ALL_AT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -57,18 +58,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_three_stay_direct_and_prepublish_at_three() {
-        assert_eq!(plan(1, true).delivery, Delivery::Direct);
-        assert!(!plan(1, true).publish);
-        assert!(!plan(2, true).switch_new);
+    fn internet_relays_from_the_first_viewer_when_sfu_is_up() {
+        let p1 = plan(1, true);
+        assert_eq!(p1.delivery, Delivery::Relay);
+        assert!(p1.publish);
+        assert!(p1.switch_new);
         let p3 = plan(3, true);
-        assert_eq!(p3.delivery, Delivery::Direct);
+        assert_eq!(p3.delivery, Delivery::Relay);
         assert!(p3.publish);
-        assert!(!p3.switch_new);
-        let p4 = plan(4, true);
-        assert_eq!(p4.delivery, Delivery::Relay);
-        assert!(p4.publish);
-        assert!(p4.switch_new);
+        assert!(p3.switch_new);
+        assert_eq!(DIRECT_SLOTS, 0);
+        assert_eq!(SWITCH_ALL_AT, 1);
+        assert_eq!(PREPUBLISH_AT, 1);
+        assert!(!plan(0, true).publish);
+        assert!(!plan(0, true).switch_new);
     }
 
     #[test]

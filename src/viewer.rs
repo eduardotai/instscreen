@@ -241,6 +241,16 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
                 ctx.set(Phase::Connecting(
                     "Conexão direta falhou. Tentando relé cifrado…".into(),
                 ));
+                let token = match link {
+                    Link::Internet { token, .. } | Link::Lan { token, .. } => token.as_str(),
+                };
+                let body = serde_json::json!({
+                    "sdp": { "type": "offer", "sdp": "x" },
+                    "name": name,
+                    "t": token,
+                    "fallback": true
+                });
+                let _ = signal(link, body, brokers, signal_url);
                 sfu_play(ctx, link, signal_url)
             }
             other => other,

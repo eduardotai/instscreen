@@ -1,8 +1,8 @@
 "use strict";
 // Internet signaling: encrypted SDP through the own Worker (Durable Object) plus MQTT-over-WebSocket
 // brokers as fallback (must match src/relay.rs). Only offer/answer travels here.
-// Media is P2P (DTLS-SRTP) for the first viewers; from the 4th (or on ICE fail) it goes through the
-// Cloudflare Realtime SFU with SFrame so the relay cannot see the picture.
+// LAN media is P2P (DTLS-SRTP). Internet media uses the Cloudflare Realtime SFU with SFrame
+// from the first viewer when the SFU is up; P2P is the fallback if setup fails.
 const BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt", "wss://test.mosquitto.org:8081/mqtt"];
 const SIGNAL_URL = "wss://sinal.instscreen.com.br";
 const te = new TextEncoder(), td = new TextDecoder();

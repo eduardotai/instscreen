@@ -311,6 +311,12 @@
           return { error: `Sala cheia (máximo ${maxViewers} viewers pelo navegador).` };
         }
         const incoming = peers.size + 1;
+        if (!sfuOk && window.instscreenSfu) {
+          try {
+            const h = await window.instscreenSfu.sfuHealth(sigUrl);
+            sfuOk = !!(h.sfu && h.budget_ok);
+          } catch {}
+        }
         const plan = window.instscreenSfu ? window.instscreenSfu.sfuPlan(incoming, canSfu()) : { publish: false, switchNew: false };
         if (plan.publish || plan.switchNew || body.fallback) {
           await ensurePublish();

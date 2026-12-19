@@ -77,7 +77,8 @@ pub fn handle_offer_ex(
     if allow_relay {
         let n_after = hub.len() + 1;
         hub.maybe_publish_sfu(n_after, req.fallback);
-        if hub.wants_relay() || (req.fallback && hub.sfu_available()) {
+        let want = hub.wants_relay() || req.fallback;
+        if want && hub.wait_sfu_publisher(Duration::from_secs(12)) {
             hub.note_relay_viewer(&req.name);
             return (200, r#"{"relay":true}"#.into());
         }
@@ -253,6 +254,22 @@ mod tests {
         assert_ne!(st, 0);
         let lan: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert!(lan.get("relay").is_none());
+    }
+
+    #[test]
+    fn internet_offer_stays_p2p_when_sfu_publisher_cannot_start() {
+        let hub = crate::rtc::Hub::new(4000, 0, 5, std::sync::Arc::new(|| {}));
+        hub.test_mark_sfu_ready();
+        let body = serde_json::json!({
+            "sdp": {"type":"offer","sdp":"x"},
+            "name": "Ana",
+            "t": "tok"
+        });
+        let (st, r) = super::handle_offer_ex(&hub, "tok", &body.to_string(), true);
+        assert_eq!(st, 409);
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert!(v.get("relay").is_none());
+        assert!(v["error"].as_str().unwrap().contains("SDP"));
     }
 
     #[test]

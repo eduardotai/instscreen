@@ -192,7 +192,7 @@ impl App {
         ));
         ui.add_space(6.0);
         ui.label(muted(
-            "Até 3 amigos, direto do teu PC. Com mais gente, passa por um relé da Cloudflare cifrado de ponta a ponta: o relé encaminha mas não consegue ver a imagem. A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave do link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.",
+            "Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do teu PC (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave do link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.",
             11.5,
         ));
     }

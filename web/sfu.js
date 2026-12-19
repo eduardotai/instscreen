@@ -1,10 +1,11 @@
 "use strict";
 // Mint Cloudflare Realtime sessions via the signaling Worker. The App Secret never reaches here.
-// Media on this path is SFrame-encrypted (e2ee.js). P2P stays DTLS-SRTP without this layer.
+// Media on this path is SFrame-encrypted (e2ee.js). LAN and SFU-down internet stay DTLS-SRTP P2P.
+// Internet relays from the first viewer when the SFU is up and within budget.
 
-const DIRECT_SLOTS = 3;
-const SWITCH_ALL_AT = 4;
-const PREPUBLISH_AT = 3;
+const DIRECT_SLOTS = 0;
+const SWITCH_ALL_AT = 1;
+const PREPUBLISH_AT = 1;
 
 function signalHttpUrl(ws) {
   const u = String(ws || "").trim().replace(/\/+$/, "");

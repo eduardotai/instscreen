@@ -1,6 +1,6 @@
 //! WebRTC fan-out: one str0m `Rtc` per viewer, all fed from the SAME encoded frames (D6).
-//! Direct viewers use DTLS-SRTP P2P. From the 4th internet viewer (and on ICE fail) the host
-//! publishes once to Cloudflare Realtime; that hop is SFrame-encrypted so the SFU never sees video.
+//! LAN stays DTLS-SRTP P2P. Internet viewers use Cloudflare Realtime from the first one when
+//! the SFU is up; that hop is SFrame-encrypted so the SFU never sees video. P2P is the fallback.
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -265,11 +265,6 @@ impl Hub {
         self.sfu.lock().unwrap().switch_new
     }
 
-    pub fn sfu_available(&self) -> bool {
-        let g = self.sfu.lock().unwrap();
-        g.ready && g.publisher_up
-    }
-
     pub fn note_relay_viewer(&self, name: &str) {
         let id = self.next_id.fetch_add(1, Relaxed);
         self.relay_viewers.lock().unwrap().push(PeerInfo {
@@ -282,8 +277,12 @@ impl Hub {
         });
     }
 
-    /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe.
+    /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe,
+    /// and re-probes when the SFU was not ready yet so the first viewer can still relay.
     pub fn maybe_publish_sfu(self: &Arc<Self>, n_after: usize, fallback: bool) {
+        if !self.sfu.lock().unwrap().ready {
+            self.refresh_sfu_health();
+        }
         let ready = self.sfu.lock().unwrap().ready;
         let p = crate::media::hybrid::plan(n_after, ready);
         if p.switch_new {
@@ -291,6 +290,27 @@ impl Hub {
         }
         if p.publish || (fallback && crate::media::hybrid::ice_fail_relay(ready)) {
             self.start_sfu_publisher();
+        }
+    }
+
+    /// Wait until the SFU publisher is up, or until setup has clearly failed / timed out.
+    /// Used so `{relay:true}` is only returned when the viewer can actually play.
+    pub fn wait_sfu_publisher(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            {
+                let g = self.sfu.lock().unwrap();
+                if g.publisher_up {
+                    return true;
+                }
+                if !g.starting {
+                    return false;
+                }
+            }
+            if start.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(40));
         }
     }
 
@@ -1247,6 +1267,11 @@ impl Hub {
         g.ready = on;
         g.publisher_up = on;
         g.switch_new = on;
+    }
+
+    /// SFU looks available in `/health`, but no publisher is running (setup will fail).
+    pub fn test_mark_sfu_ready(&self) {
+        self.sfu.lock().unwrap().ready = true;
     }
 }
 
