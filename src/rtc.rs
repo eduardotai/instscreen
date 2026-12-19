@@ -158,9 +158,8 @@ enum Msg {
         dest: SocketAddr,
     },
     Video(Arc<[u8]>, i64, bool),
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    // fed by the audio capture backend; Linux one comes later
-    Audio(Arc<[u8]>, u64),
+    /// Opus packet, RTP time (48 kHz), capture time (QPC 100 ns — same clock as video).
+    Audio(Arc<[u8]>, u64, i64),
     Close,
 }
 
@@ -168,6 +167,7 @@ struct Peer {
     tx: Sender<Msg>,
     info: Arc<Mutex<PeerInfo>>,
     queued_video: Arc<AtomicUsize>,
+    queued_audio: Arc<AtomicUsize>,
     needs_kf: Arc<AtomicBool>,
     /// SFU publisher: frames are SFrame-encrypted before write. Hidden from the viewer list.
     sframe: bool,
@@ -585,9 +585,9 @@ impl Hub {
         self.peer_count.store(peers.len(), Relaxed);
     }
 
-    /// Opus packet; `rtp_time` in 48 kHz units.
-    #[cfg_attr(target_os = "linux", allow(dead_code))] // fed by the audio capture backend; Linux one comes later
-    pub fn send_audio(&self, data: &[u8], rtp_time: u64) {
+    /// Opus packet; `rtp_time` in 48 kHz units, `capture_time_100ns` on the same QPC
+    /// timeline as video so RTCP SR / abs-capture-time can lip-sync.
+    pub fn send_audio(&self, data: &[u8], rtp_time: u64, capture_time_100ns: i64) {
         if self.peer_count.load(Relaxed) == 0 {
             return;
         }
@@ -600,6 +600,9 @@ impl Hub {
         let data: Arc<[u8]> = Arc::from(data);
         let mut sfu_payload: Option<Arc<[u8]>> = None;
         peers.retain(|p| {
+            if !crate::media::audio::accept_audio_enqueue(p.queued_audio.load(Relaxed)) {
+                return true;
+            }
             let payload = if p.sframe {
                 let Some(c) = cryptor.as_ref() else {
                     return true;
@@ -613,7 +616,16 @@ impl Hub {
             } else {
                 data.clone()
             };
-            p.tx.send(Msg::Audio(payload, rtp_time)).is_ok()
+            p.queued_audio.fetch_add(1, Relaxed);
+            if p.tx
+                .send(Msg::Audio(payload, rtp_time, capture_time_100ns))
+                .is_ok()
+            {
+                true
+            } else {
+                p.queued_audio.fetch_sub(1, Relaxed);
+                false
+            }
         });
         self.peer_count.store(peers.len(), Relaxed);
     }
@@ -664,6 +676,7 @@ impl Hub {
             ..Default::default()
         }));
         let queued_video = Arc::new(AtomicUsize::new(0));
+        let queued_audio = Arc::new(AtomicUsize::new(0));
         let needs_kf = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel::<Msg>();
         let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
@@ -680,6 +693,7 @@ impl Hub {
                 tx,
                 info: info.clone(),
                 queued_video: queued_video.clone(),
+                queued_audio: queued_audio.clone(),
                 needs_kf: needs_kf.clone(),
                 sframe: false,
             });
@@ -704,6 +718,7 @@ impl Hub {
                     kf,
                     qpc,
                     queued_video,
+                    queued_audio,
                     needs_kf,
                 ) {
                     eprintln!("[peer {id}] encerrado: {e:#}");
@@ -1022,6 +1037,7 @@ fn run_peer(
     on_keyframe: KeyframeFn,
     qpc: QpcClock,
     queued_video: Arc<AtomicUsize>,
+    queued_audio: Arc<AtomicUsize>,
     needs_kf: Arc<AtomicBool>,
 ) -> Result<()> {
     let sock_map: Vec<(SocketAddr, Arc<UdpSocket>)> = sockets
@@ -1182,14 +1198,18 @@ fn run_peer(
                             }
                         }
                     }
-                    Msg::Audio(data, rtp_time) => {
+                    Msg::Audio(data, rtp_time, capture_time) => {
+                        queued_audio.fetch_sub(1, Relaxed);
                         if let (true, Some((mid, pt))) = (connected, audio)
                             && let Some(w) = rtc.writer(mid)
                         {
                             sent_bytes += data.len() as u64;
-                            w.write(
+                            // Capture wallclock (not send time) + zero playout-delay, matching
+                            // video, so the browser can lip-sync via RTCP SR / abs-capture-time
+                            // instead of buffering audio on a later timeline.
+                            w.playout_delay(MediaTime::ZERO, MediaTime::ZERO).write(
                                 pt,
-                                now,
+                                qpc.instant(capture_time),
                                 MediaTime::new(rtp_time, str0m::media::Frequency::FORTY_EIGHT_KHZ),
                                 data,
                             )?;
@@ -1271,6 +1291,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         ..Default::default()
     }));
     let queued_video = Arc::new(AtomicUsize::new(0));
+    let queued_audio = Arc::new(AtomicUsize::new(0));
     let needs_kf = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel::<Msg>();
     let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
@@ -1286,6 +1307,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
             tx,
             info: info.clone(),
             queued_video: queued_video.clone(),
+            queued_audio: queued_audio.clone(),
             needs_kf: needs_kf.clone(),
             sframe: true,
         });
@@ -1306,6 +1328,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         hub.on_keyframe.clone(),
         hub.qpc,
         queued_video,
+        queued_audio,
         needs_kf,
     );
     hub.sfu.lock().unwrap().publisher_up = false;
@@ -1406,5 +1429,77 @@ mod tests {
         let t0 = qpc_now_100ns();
         let t1 = qpc_now_100ns();
         assert!(t1 >= t0, "QPC moved backward: {t0} -> {t1}");
+    }
+
+    #[test]
+    fn qpc_clock_puts_audio_and_video_on_the_same_timeline() {
+        let clock = QpcClock::new();
+        let t0 = qpc_now_100ns();
+        assert_eq!(clock.instant(t0), clock.instant(t0));
+        let later = t0 + 200_000; // 20 ms in 100 ns units
+        assert!(clock.instant(later) > clock.instant(t0));
+    }
+
+    fn test_peer(queued_audio: usize) -> (Peer, Receiver<Msg>) {
+        let (tx, rx) = channel();
+        (
+            Peer {
+                tx,
+                info: Arc::new(Mutex::new(PeerInfo {
+                    id: 1,
+                    name: "t".into(),
+                    connected: true,
+                    route: String::new(),
+                    delivery: "direct".into(),
+                    rtt_ms: None,
+                    bwe_kbps: None,
+                    loss_pct: None,
+                    sent_kbps: 0,
+                })),
+                queued_video: Arc::new(AtomicUsize::new(0)),
+                queued_audio: Arc::new(AtomicUsize::new(queued_audio)),
+                needs_kf: Arc::new(AtomicBool::new(false)),
+                sframe: false,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn send_audio_drops_when_peer_queue_is_full() {
+        let hub = Hub::new(4000, 0, 5, Arc::new(|| {}));
+        let (peer, rx) = test_peer(crate::media::audio::MAX_QUEUED_AUDIO);
+        {
+            let mut peers = hub.peers.lock().unwrap();
+            peers.push(peer);
+            hub.peer_count.store(1, Relaxed);
+        }
+        hub.send_audio(&[1, 2, 3], 960, 123);
+        assert!(
+            rx.try_recv().is_err(),
+            "a full audio queue must drop rather than grow delay"
+        );
+    }
+
+    #[test]
+    fn send_audio_keeps_capture_time_for_rtcp_sr() {
+        let hub = Hub::new(4000, 0, 5, Arc::new(|| {}));
+        let (peer, rx) = test_peer(0);
+        {
+            let mut peers = hub.peers.lock().unwrap();
+            peers.push(peer);
+            hub.peer_count.store(1, Relaxed);
+        }
+        hub.send_audio(&[9], 1920, 555_000);
+        match rx.try_recv() {
+            Ok(Msg::Audio(data, rtp, cap)) => {
+                assert_eq!(&*data, &[9]);
+                assert_eq!(rtp, 1920);
+                assert_eq!(cap, 555_000);
+            }
+            Ok(_) => panic!("expected Audio with capture time"),
+            Err(e) => panic!("expected Audio, channel error {e}"),
+        }
+        assert_eq!(hub.peers.lock().unwrap()[0].queued_audio.load(Relaxed), 1);
     }
 }

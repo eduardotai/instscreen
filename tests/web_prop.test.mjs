@@ -568,6 +568,34 @@ test("prop(73fa3d2, f4b9dbf): web/index.html candSummary, 4-way iceFailed, and s
 });
 
 // =============================================================================
+// 5b. web/index.html: A/V latency hints on both P2P and SFU paths
+// =============================================================================
+test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag video", () => {
+  const tuneSrc = extractFunction(INDEX_HTML, "tuneReceiverLatency");
+  const attachSrc = extractFunction(INDEX_HTML, "attachRemoteTrack");
+  const connectSrc = extractFunction(INDEX_HTML, "connect");
+  const connectSfuSrc = extractFunction(INDEX_HTML, "connectSfu");
+  assert.match(tuneSrc, /jitterBufferTarget/);
+  assert.match(tuneSrc, /playoutDelayHint/);
+  assert.match(attachSrc, /tuneReceiverLatency\(e\.receiver\)/);
+  assert.match(connectSrc, /attachRemoteTrack\(ms, e, null\)/);
+  assert.match(connectSfuSrc, /attachRemoteTrack\(ms, e, worker\)/);
+  const startStatsSrc = extractFunction(INDEX_HTML, "startStats");
+  assert.match(startStatsSrc, /getReceivers\(\)\.forEach\(tuneReceiverLatency\)/);
+  // The old SFU ontrack only attached E2EE and never zeroed the jitter buffer.
+  assert.equal(
+    /pc\.ontrack = e => \{\s*try \{ window\.instscreenE2ee\.attachReceiverE2ee/.test(connectSfuSrc),
+    false,
+  );
+
+  const recv = { jitterBufferTarget: 80, playoutDelayHint: 0.4 };
+  const ctx = vm.createContext({ receiver: recv, window: {} });
+  vm.runInContext(`${tuneSrc}\ntuneReceiverLatency(receiver);`, ctx);
+  assert.equal(ctx.receiver.jitterBufferTarget, 0);
+  assert.equal(ctx.receiver.playoutDelayHint, 0);
+});
+
+// =============================================================================
 // 6. web/servidor.html: sunset page (Servidor feature removed)
 // =============================================================================
 test("servidor.html is a sunset page and old share hashes still redirect to the viewer", () => {

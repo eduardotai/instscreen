@@ -401,7 +401,9 @@ pub(crate) fn for_each_f32(
 // ---------------------------------------------------------------------------------------------
 
 /// Frames in flight between the PipeWire thread and the consumer (also the pool size).
-const POOL: usize = 8;
+/// 20 ms frames between the PipeWire thread and the encoder. 3 = 60 ms; extras are
+/// dropped (and counted) instead of adding audible delay behind video.
+const POOL: usize = 3;
 /// Floats decoded per `process` segment: one 8192-frame stereo quantum.
 const SCRATCH: usize = 8192 * 2;
 

@@ -51,6 +51,8 @@ func (p *Publication) localTrack() (*webrtc.TrackLocalStaticRTP, error) {
 	if p.kind == webrtc.RTPCodecTypeAudio {
 		capab = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}
 	}
+	// StreamID is the publisher session so audio+video share MSID / RTCP CNAME
+	// (browser lip-sync). RTP timestamps in forwarded packets are left as-is.
 	t, err := webrtc.NewTrackLocalStaticRTP(capab, p.trackName, p.sessionID)
 	if err != nil {
 		return nil, err
