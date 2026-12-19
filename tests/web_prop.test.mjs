@@ -771,7 +771,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.1</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.2</);
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("O vídeo não passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("não usa servidor intermediário"), false);
@@ -805,6 +805,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
   assert.match(changelog, /^## v0\.12\.0/m);
   assert.match(changelog, /code-signing-policy/);

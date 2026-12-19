@@ -1,5 +1,49 @@
 # Changelog
 
+## v0.12.2
+
+Hover motion on Compartilhar and related controls, auto-suggested per-app
+audio when you pick a window, and an audio picker that lists only open apps.
+The signaling Worker is pinned to the Hostinger São Paulo VPS relay so a
+future `wrangler deploy` from git does not revert to Cloudflare Realtime.
+
+**What is true in this release**
+
+- The circular **Compartilhar** button eases scale, glow ring, fill, and icon
+  size on hover/press. Source rows, primary/ghost/danger buttons, segmented
+  control, Trocar, and the Som/Qualidade/Quem entra cards get the same kind
+  of subtle feedback.
+- Picking **Aplicativo / Uma janela** matches that window to a picker entry
+  (PID, then executable, then title) and switches audio to that app when
+  the current choice is Auto/Sistema or the last auto-match. Sem áudio or
+  an explicit other app gets a one-click “Capturar o áudio de {app}?”.
+- “Só alguns apps” is the union of visible window owners and active user
+  audio sessions (WASAPI / PipeWire), not every process on the machine.
+  Helpers and instScreen itself are dropped; multiple PIDs of the same exe
+  collapse to one row.
+- `worker/wrangler.jsonc` production vars point at
+  `https://rele.instscreen.com.br/v1` with `BUDGET_GB_LIMIT=7500`. Rust and
+  browser clients are unchanged on the wire (same protocol as v0.12.0 /
+  v0.12.1).
+
+**What this release does not claim**
+
+- Video does not skip every server. The landing copy never claims otherwise.
+- A live relay stream is not exercised in CI (unit, property, Miniflare
+  and a mocked SFU mint are).
+
+**Windows signing**
+
+Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy
+https://instscreen.com.br/#code-signing-policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+### PRs
+
+- #67 pin instscreen-signal SFU to Hostinger SP VPS
+- #68 hover animations, auto-suggested per-app audio, open-apps-only picker
+
 ## v0.12.1
 
 Internet (non-LAN) streams use the Cloudflare Realtime E2EE SFrame relay
