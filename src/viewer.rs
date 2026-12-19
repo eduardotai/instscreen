@@ -248,10 +248,11 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
                     "sdp": { "type": "offer", "sdp": "x" },
                     "name": name,
                     "t": token,
-                    "fallback": true
+                    "fallback": true,
+                    "sframe": true
                 });
-                let _ = signal(link, body, brokers, signal_url);
-                sfu_play(ctx, link, signal_url)
+                let res = signal(link, body, brokers, signal_url).ok();
+                sfu_play(ctx, link, signal_url, res.as_ref())
             }
             other => other,
         };
@@ -399,7 +400,7 @@ fn session(
     let token = match link {
         Link::Lan { token, .. } | Link::Internet { token, .. } => token,
     };
-    let body = serde_json::json!({ "sdp": offer, "name": name, "t": token });
+    let body = serde_json::json!({ "sdp": offer, "name": name, "t": token, "sframe": true });
     let res = signal(link, body, brokers, signal_url).map_err(sig)?;
     if let Some(w) = res["wait"].as_str() {
         return Err((End::Wait(w.chars().take(80).collect()), false));
@@ -408,7 +409,7 @@ fn session(
         return Err((End::Refused(e.to_string()), false));
     }
     if res["relay"].as_bool() == Some(true) {
-        return sfu_play(ctx, link, signal_url);
+        return sfu_play(ctx, link, signal_url, Some(&res));
     }
     let remote_v6 = res["answer"]["sdp"].as_str().is_some_and(sdp_has_ipv6);
     let answer: SdpAnswer =
@@ -433,13 +434,29 @@ fn session(
     )
 }
 
-fn sfu_play(ctx: &Ctx, link: &Link, signal_url: &str) -> std::result::Result<(), (End, bool)> {
+fn sfu_play(
+    ctx: &Ctx,
+    link: &Link,
+    signal_url: &str,
+    host_minted: Option<&serde_json::Value>,
+) -> std::result::Result<(), (End, bool)> {
     let sig = |e: anyhow::Error| (End::Signal(format!("{e:#}")), false);
     let Link::Internet { room, token } = link else {
         return Err((End::Signal("relé só na internet".into()), false));
     };
     ctx.set(Phase::Connecting("Abrindo relé cifrado…".into()));
-    let minted = crate::sfu::mint_play(signal_url, room).map_err(sig)?;
+    let minted = match host_minted {
+        Some(h)
+            if h.get("sessionId").and_then(|v| v.as_str()).is_some()
+                && h.get("sessionDescription")
+                    .and_then(|v| v.get("sdp"))
+                    .and_then(|s| s.as_str())
+                    .is_some() =>
+        {
+            h.clone()
+        }
+        _ => crate::sfu::mint_play(signal_url, room).map_err(sig)?,
+    };
     let offer: SdpOffer =
         serde_json::from_value(minted["sessionDescription"].clone()).map_err(|e| sig(e.into()))?;
     let session_id = minted["sessionId"]
@@ -623,7 +640,7 @@ fn run(
                     Event::PeerStats(s) => {
                         let mut st = ctx.stats.lock().unwrap();
                         if sframe {
-                            st.route = "relé Cloudflare".into();
+                            st.route = crate::rtc::RELAY_ROUTE.into();
                         }
                         if let Some(pair) = &s.selected_candidate_pair {
                             if let Some(r) = pair.current_round_trip_time {

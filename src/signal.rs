@@ -30,6 +30,8 @@ pub struct HttpServer {
 
 #[derive(serde::Deserialize)]
 struct OfferReq {
+    /// Missing on `sfu_answer` (the viewer already has the SFU offer from the host).
+    #[serde(default)]
     sdp: serde_json::Value,
     #[serde(default)]
     name: String,
@@ -37,6 +39,19 @@ struct OfferReq {
     /// Viewer ICE failed: host should publish to the SFU (if available) and return `{relay:true}`.
     #[serde(default)]
     fallback: bool,
+    /// Browser posted the SFU answer through signaling so it never has to `POST /r/:room/sfu`.
+    #[serde(default)]
+    sfu_answer: bool,
+    #[serde(default, rename = "sessionId")]
+    session_id: String,
+    #[serde(default, rename = "sessionDescription")]
+    session_description: serde_json::Value,
+    /// `false` = this browser cannot decrypt SFrame (no encoded-transform API). Omit = unknown/old viewer.
+    #[serde(default)]
+    sframe: Option<bool>,
+    /// After a failed relay attempt the viewer asks for a P2P answer instead.
+    #[serde(default)]
+    force_p2p: bool,
 }
 
 /// Constant-time compare so the token can't be guessed byte by byte.
@@ -71,16 +86,64 @@ pub fn handle_offer_ex(
                 .into(),
         );
     }
+    if req.sfu_answer {
+        if !allow_relay {
+            return (400, r#"{"error":"relé só na internet"}"#.into());
+        }
+        let sid = req.session_id.trim();
+        if sid.is_empty() || !req.session_description.is_object() {
+            return (
+                400,
+                r#"{"error":"sessionId e sessionDescription obrigatórios"}"#.into(),
+            );
+        }
+        return match hub.mint_answer_session(sid, &req.session_description) {
+            Ok(_) => (200, r#"{"ok":true}"#.into()),
+            Err(e) => (
+                502,
+                serde_json::json!({ "error": e.to_string() }).to_string(),
+            ),
+        };
+    }
+    if req.sdp.is_null() {
+        return (400, r#"{"error":"pedido inválido"}"#.into());
+    }
     if let Some(wait) = hub.knock(&req.name) {
         return (200, serde_json::json!({ "wait": wait }).to_string());
     }
-    if allow_relay {
+    let skip_relay = req.force_p2p || req.sframe == Some(false);
+    if allow_relay && !skip_relay {
         let n_after = hub.len() + 1;
         hub.maybe_publish_sfu(n_after, req.fallback);
         let want = hub.wants_relay() || req.fallback;
         if want && hub.wait_sfu_publisher(Duration::from_secs(12)) {
-            hub.note_relay_viewer(&req.name);
-            return (200, r#"{"relay":true}"#.into());
+            match hub.mint_play_session() {
+                Ok(minted) => {
+                    let sid = minted
+                        .get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let sd = minted.get("sessionDescription").cloned();
+                    if !sid.is_empty()
+                        && sd
+                            .as_ref()
+                            .is_some_and(|v| v.get("sdp").and_then(|s| s.as_str()).is_some())
+                    {
+                        hub.note_relay_viewer(&req.name);
+                        return (
+                            200,
+                            serde_json::json!({
+                                "relay": true,
+                                "sessionId": sid,
+                                "sessionDescription": sd,
+                            })
+                            .to_string(),
+                        );
+                    }
+                    eprintln!("[sfu] play sem sessionDescription");
+                }
+                Err(e) => eprintln!("[sfu] play: {e:#}"),
+            }
         }
     }
     match hub.accept_offer(&req.sdp.to_string(), &req.name) {
@@ -246,9 +309,29 @@ mod tests {
         assert_eq!(st, 200);
         let v: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert_eq!(v["relay"], true);
+        assert_eq!(v["sessionId"], "sess-test");
+        assert_eq!(v["sessionDescription"]["type"], "offer");
+        assert!(
+            v["sessionDescription"]["sdp"].as_str().is_some(),
+            "host must mint play SDP so the browser never POSTs /sfu"
+        );
         let peers = hub.peers();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].delivery, "relay");
+        assert_eq!(peers[0].route, crate::rtc::RELAY_ROUTE);
+        let again = super::handle_offer_ex(&hub, "tok", &body.to_string(), true);
+        assert_eq!(again.0, 200);
+        assert_eq!(hub.peers().len(), 1, "reconnect must not duplicate mito");
+        let ans = serde_json::json!({
+            "t": "tok",
+            "sfu_answer": true,
+            "sessionId": "sess-test",
+            "sessionDescription": { "type": "answer", "sdp": "v=0" },
+        });
+        let (st, r) = super::handle_offer_ex(&hub, "tok", &ans.to_string(), true);
+        assert_eq!(st, 200);
+        let ok: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(ok["ok"], true);
         // LAN path never relays even if the SFU is up.
         let (st, r) = super::handle_offer(&hub, "tok", &body.to_string());
         assert_ne!(st, 0);
@@ -270,6 +353,34 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert!(v.get("relay").is_none());
         assert!(v["error"].as_str().unwrap().contains("SDP"));
+    }
+
+    #[test]
+    fn browser_without_sframe_or_force_p2p_skips_relay() {
+        let hub = crate::rtc::Hub::new(4000, 0, 5, std::sync::Arc::new(|| {}));
+        hub.test_force_relay(true);
+        let no_sframe = serde_json::json!({
+            "sdp": {"type":"offer","sdp":"x"},
+            "name": "Opera",
+            "t": "tok",
+            "sframe": false
+        });
+        let (st, r) = super::handle_offer_ex(&hub, "tok", &no_sframe.to_string(), true);
+        assert_eq!(st, 409);
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert!(v.get("relay").is_none());
+        assert!(hub.peers().is_empty());
+
+        let force = serde_json::json!({
+            "sdp": {"type":"offer","sdp":"x"},
+            "name": "mito",
+            "t": "tok",
+            "force_p2p": true
+        });
+        let (st, r) = super::handle_offer_ex(&hub, "tok", &force.to_string(), true);
+        assert_eq!(st, 409);
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert!(v.get("relay").is_none());
     }
 
     #[test]

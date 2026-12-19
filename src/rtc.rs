@@ -137,7 +137,7 @@ pub struct PeerInfo {
     pub id: u64,
     pub name: String,
     pub connected: bool,
-    /// "IPv6 direto", "IPv4 (hole punch)", "rede local", "relé Cloudflare"...
+    /// "IPv6 direto", "IPv4 (hole punch)", "rede local", "relé cifrado"...
     pub route: String,
     /// `"direct"` (P2P) or `"relay"` (SFrame through the SFU).
     #[serde(default)]
@@ -147,6 +147,9 @@ pub struct PeerInfo {
     pub loss_pct: Option<f32>,
     pub sent_kbps: u32,
 }
+
+/// Host viewer-list / native watcher label for the SFrame SFU path (self-hosted VPS, not Cloudflare Realtime).
+pub const RELAY_ROUTE: &str = "relé cifrado";
 
 enum Msg {
     Packet {
@@ -179,6 +182,9 @@ struct SfuCtl {
     publisher_up: bool,
     starting: bool,
     switch_new: bool,
+    /// Unit-test stub so `handle_offer` can return a minted play SDP without a live Worker.
+    #[cfg(test)]
+    play_session: Option<serde_json::Value>,
 }
 
 /// Callbacks from peers back into the session (keyframe requests).
@@ -266,15 +272,64 @@ impl Hub {
     }
 
     pub fn note_relay_viewer(&self, name: &str) {
+        let name = clean_name(name);
+        let mut list = self.relay_viewers.lock().unwrap();
+        if let Some(existing) = list.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name)) {
+            existing.connected = true;
+            existing.route = RELAY_ROUTE.into();
+            existing.delivery = "relay".into();
+            return;
+        }
         let id = self.next_id.fetch_add(1, Relaxed);
-        self.relay_viewers.lock().unwrap().push(PeerInfo {
+        list.push(PeerInfo {
             id,
-            name: clean_name(name),
+            name,
             connected: true,
-            route: "relé Cloudflare".into(),
+            route: RELAY_ROUTE.into(),
             delivery: "relay".into(),
             ..Default::default()
         });
+    }
+
+    /// Mint a subscriber session on the signaling Worker (host-side). The browser viewer
+    /// never needs to `POST /r/:room/sfu` — Opera/adblock/CORS often block that fetch
+    /// even when encrypted signaling (WebSocket or MQTT) already succeeded.
+    pub fn mint_play_session(&self) -> Result<serde_json::Value> {
+        #[cfg(test)]
+        {
+            if let Some(v) = self.sfu.lock().unwrap().play_session.clone() {
+                return Ok(v);
+            }
+        }
+        let (signal_url, room) = {
+            let g = self.sfu.lock().unwrap();
+            (g.signal_url.clone(), g.room.clone())
+        };
+        if signal_url.is_empty() || room.is_empty() {
+            bail!("relé sem sala");
+        }
+        crate::sfu::mint_play(&signal_url, &room)
+    }
+
+    pub fn mint_answer_session(
+        &self,
+        session_id: &str,
+        answer: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        #[cfg(test)]
+        {
+            if self.sfu.lock().unwrap().play_session.is_some() {
+                return Ok(serde_json::json!({ "ok": true }));
+            }
+        }
+        let (signal_url, room) = {
+            let g = self.sfu.lock().unwrap();
+            (g.signal_url.clone(), g.room.clone())
+        };
+        if signal_url.is_empty() || room.is_empty() {
+            bail!("relé sem sala");
+        }
+        crate::sfu::mint_answer(&signal_url, &room, session_id, answer)
     }
 
     /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe,
@@ -1211,7 +1266,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
     let info = Arc::new(Mutex::new(PeerInfo {
         id,
         name: "Relé".into(),
-        route: "relé Cloudflare".into(),
+        route: RELAY_ROUTE.into(),
         delivery: "relay".into(),
         ..Default::default()
     }));
@@ -1267,6 +1322,12 @@ impl Hub {
         g.ready = on;
         g.publisher_up = on;
         g.switch_new = on;
+        g.play_session = on.then(|| {
+            serde_json::json!({
+                "sessionId": "sess-test",
+                "sessionDescription": { "type": "offer", "sdp": "v=0\r\n" },
+            })
+        });
     }
 
     /// SFU looks available in `/health`, but no publisher is running (setup will fail).
@@ -1322,6 +1383,21 @@ mod tests {
         assert_eq!(clean_name("  "), "Amigo");
         assert_eq!(clean_name("a\u{7}b"), "ab");
         assert_eq!(clean_name(&"x".repeat(50)).len(), 24);
+    }
+    #[test]
+    fn note_relay_viewer_dedupes_reconnects_by_name() {
+        let hub = Hub::new(4000, 0, 5, Arc::new(|| {}));
+        hub.note_relay_viewer("mito");
+        hub.note_relay_viewer("Mito");
+        hub.note_relay_viewer("mito");
+        let peers = hub.peers();
+        assert_eq!(peers.len(), 1, "retry/reconnect must not duplicate the row");
+        assert_eq!(peers[0].name, "mito");
+        assert_eq!(peers[0].route, RELAY_ROUTE);
+        assert_eq!(peers[0].delivery, "relay");
+        assert!(peers[0].connected);
+        hub.note_relay_viewer("Ana");
+        assert_eq!(hub.peers().len(), 2);
     }
     #[test]
     fn udp_tune_and_qpc_monotonic() {

@@ -262,9 +262,11 @@ function attachSenderE2ee(sender, worker) {
     return true;
   }
   if (typeof sender.createEncodedStreams === "function") {
-    worker.postMessage({ type: "pipe", role: "encrypt", kind: (sender.track && sender.track.kind) || "video", streams: sender.createEncodedStreams() }, {
-      // Chromium transferable streams
-    });
+    const streams = sender.createEncodedStreams();
+    worker.postMessage(
+      { type: "pipe", role: "encrypt", kind: (sender.track && sender.track.kind) || "video", streams },
+      [streams.readable, streams.writable],
+    );
     return true;
   }
   return false;
@@ -277,7 +279,11 @@ function attachReceiverE2ee(receiver, worker) {
     return true;
   }
   if (typeof receiver.createEncodedStreams === "function") {
-    worker.postMessage({ type: "pipe", role: "decrypt", kind: (receiver.track && receiver.track.kind) || "video", streams: receiver.createEncodedStreams() });
+    const streams = receiver.createEncodedStreams();
+    worker.postMessage(
+      { type: "pipe", role: "decrypt", kind: (receiver.track && receiver.track.kind) || "video", streams },
+      [streams.readable, streams.writable],
+    );
     return true;
   }
   return false;

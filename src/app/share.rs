@@ -866,7 +866,7 @@ impl App {
                                     ),
                                     (
                                         "Vídeo direto ou relé cifrado",
-                                        "Na internet, o vídeo passa por um relé da Cloudflare cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P.",
+                                        "Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P.",
                                     ),
                                 ] {
                                     ui.label(sb(title, 11.5));
