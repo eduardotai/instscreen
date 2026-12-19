@@ -31,6 +31,7 @@ use crate::audio::{self, AudioMode};
 use crate::capture::{self, Source};
 use crate::config::{AppConfig, AudioChoice, SourceChoice};
 use crate::gpu::Gpu;
+use crate::media::apps::{self as audio_apps, AudioApp};
 use crate::pipeline::Preset;
 use crate::relay::RelayConfig;
 use crate::session::{Session, SessionConfig};
@@ -69,6 +70,21 @@ pub(super) enum Overlay {
     Source,
     Privacy,
     Settings,
+}
+
+/// Inline audio hint after the user picks a window/app as the video source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum AudioHint {
+    #[default]
+    None,
+    Applied {
+        label: String,
+    },
+    Offer {
+        id: String,
+        label: String,
+    },
+    Unavailable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,7 +145,12 @@ pub struct App {
     pub(super) thumbs: Vec<Option<egui::TextureHandle>>,
     pub(super) windows: Vec<Source>,
     pub(super) webcams: Vec<Source>,
-    pub(super) apps: Vec<String>,
+    pub(super) apps: Vec<AudioApp>,
+    /// Last audio identity auto-applied from the video source (`None` = the user chose audio).
+    pub(super) audio_from_source: Option<String>,
+    /// Window title we last synced audio against, so we don't re-offer every frame.
+    pub(super) audio_synced_window: Option<String>,
+    pub(super) audio_hint: AudioHint,
     pub(super) discord: bool,
     cmd_rx: Receiver<Cmd>,
     tray: Option<TrayIcon>,
@@ -369,6 +390,9 @@ impl App {
             windows: vec![],
             webcams: vec![],
             apps: vec![],
+            audio_from_source: None,
+            audio_synced_window: None,
+            audio_hint: AudioHint::None,
             discord: false,
             cmd_rx,
             tray,
@@ -504,22 +528,78 @@ impl App {
             .filter(|w| w.label() != TITLE)
             .collect();
         self.webcams = crate::webcam::list();
-        #[cfg(windows)]
-        {
-            let mut apps: Vec<String> = audio::processes()
-                .into_iter()
-                .map(|(_, _, n)| n)
-                .filter(|n| is_app_process(n))
-                .collect();
-            apps.sort_by_key(|a| a.to_lowercase());
-            apps.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-            self.apps = apps;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            self.apps = audio::audio_apps();
-        }
+        let cands = audio_apps::candidates_from_pairs(
+            capture::window_processes(),
+            audio::session_processes(),
+        );
+        self.apps = audio_apps::build_audio_apps(&cands, std::process::id());
         self.discord = audio::discord_pid().is_some();
+    }
+
+    /// When the video source is a specific window, match it to per-app audio (or offer to).
+    pub(super) fn sync_audio_for_source(&mut self) {
+        let window = match &self.cfg.source {
+            SourceChoice::Window(t) => Some(t.clone()),
+            _ => None,
+        };
+        if self.audio_synced_window == window {
+            return;
+        }
+        self.audio_synced_window = window.clone();
+        let Some(title) = window else {
+            if let Some(id) = self.audio_from_source.take()
+                && audio_apps::choice_is_single_app(&self.cfg.audio, &id)
+            {
+                self.cfg.audio = AudioChoice::Auto;
+            }
+            self.audio_hint = AudioHint::None;
+            return;
+        };
+        let (exe, pid) = self.window_audio_identity(&title);
+        let cands = audio_apps::candidates_from_pairs(
+            capture::window_processes(),
+            audio::session_processes(),
+        );
+        let matched =
+            audio_apps::match_window_to_app(&title, exe.as_deref(), pid, &cands, &self.apps);
+        let Some(app) = matched else {
+            self.audio_hint = AudioHint::Unavailable;
+            return;
+        };
+        match audio_apps::auto_audio_action(
+            &self.cfg.audio,
+            self.audio_from_source.as_deref(),
+            &app.id,
+        ) {
+            audio_apps::AutoAudioAction::Apply => {
+                let label = app.display().to_string();
+                self.cfg.audio = AudioChoice::Apps(vec![app.id.clone()]);
+                self.audio_from_source = Some(app.id);
+                self.audio_hint = AudioHint::Applied { label };
+            }
+            audio_apps::AutoAudioAction::Keep => {
+                self.audio_hint = AudioHint::Applied {
+                    label: app.display().to_string(),
+                };
+            }
+            audio_apps::AutoAudioAction::Offer => {
+                let label = app.display().to_string();
+                self.audio_hint = AudioHint::Offer { id: app.id, label };
+            }
+        }
+    }
+
+    fn window_audio_identity(&self, title: &str) -> (Option<String>, Option<u32>) {
+        if audio_apps::is_placeholder_title(title) {
+            return capture::foreground_window()
+                .map(|(_, exe)| (exe, None))
+                .unwrap_or((None, None));
+        }
+        capture::window_processes()
+            .into_iter()
+            .find(|(_, _, t)| t == title)
+            .map(|(pid, exe, _)| (Some(exe), Some(pid)))
+            .unwrap_or((None, None))
     }
 
     pub(super) fn resolve_source(&self) -> Result<Source, String> {

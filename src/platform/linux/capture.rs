@@ -161,11 +161,15 @@ pub fn parse_hypr_monitors(json: &str) -> Vec<HyprMonitor> {
     out
 }
 
-/// Parses `hyprctl -j activewindow` (`{}` or garbage -> `None`); never panics.
-pub fn parse_hypr_activewindow(json: &str) -> Option<HyprWindow> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let address = text(&v, "address");
+fn hypr_window_from_value(v: &serde_json::Value) -> Option<HyprWindow> {
+    let address = text(v, "address");
     if address.is_empty() {
+        return None;
+    }
+    if v.get("mapped").and_then(|m| m.as_bool()) == Some(false) {
+        return None;
+    }
+    if v.get("hidden").and_then(|m| m.as_bool()) == Some(true) {
         return None;
     }
     let fullscreen = v
@@ -174,14 +178,30 @@ pub fn parse_hypr_activewindow(json: &str) -> Option<HyprWindow> {
         .unwrap_or(0);
     Some(HyprWindow {
         address,
-        title: text(&v, "title"),
-        class: text(&v, "class"),
-        pid: u32::try_from(int(&v, "pid")).unwrap_or(0),
+        title: text(v, "title"),
+        class: text(v, "class"),
+        pid: u32::try_from(int(v, "pid")).unwrap_or(0),
         monitor_id: v.get("monitor").and_then(|m| m.as_i64()).unwrap_or(-1),
-        at: pair(&v, "at"),
-        size: pair(&v, "size"),
+        at: pair(v, "at"),
+        size: pair(v, "size"),
         fullscreen,
     })
+}
+
+/// Parses `hyprctl -j activewindow` (`{}` or garbage -> `None`); never panics.
+pub fn parse_hypr_activewindow(json: &str) -> Option<HyprWindow> {
+    hypr_window_from_value(&serde_json::from_str(json).ok()?)
+}
+
+/// Parses `hyprctl -j clients`. Garbage / non-arrays yield an empty list; never panics.
+pub fn parse_hypr_clients(json: &str) -> Vec<HyprWindow> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(list) = v.as_array() else {
+        return Vec::new();
+    };
+    list.iter().filter_map(hypr_window_from_value).collect()
 }
 
 /// Which Hyprland monitor does a portal stream show? Compares the stream's position and size with
@@ -313,6 +333,27 @@ pub fn monitor_thumbnail(_device: &str, _w: u32, _h: u32, _tw: u32) -> Option<(V
 /// Windows are picked in the portal picker, never listed by us.
 pub fn windows_list() -> Vec<Source> {
     Vec::new()
+}
+
+/// Mapped Hyprland clients as `(pid, exe/class, title)` for the audio picker. Empty outside Hyprland.
+pub fn window_processes() -> Vec<(u32, String, String)> {
+    hypr_clients()
+        .into_iter()
+        .filter(|w| !w.title.is_empty() && w.title != "instScreen")
+        .filter_map(|w| {
+            let exe = app_name_for(&w)?;
+            Some((w.pid, exe, w.title))
+        })
+        .collect()
+}
+
+fn hypr_clients() -> Vec<HyprWindow> {
+    if !hypr_available() {
+        return Vec::new();
+    }
+    run_hyprctl(&["-j", "clients"])
+        .map(|j| parse_hypr_clients(&j))
+        .unwrap_or_default()
 }
 
 /// The single "one window, chosen in the system picker" source.
@@ -954,6 +995,18 @@ mod tests {
         "title": "Grok on X - Google Chrome", "pid": 98746, "fullscreen": 0
     }"#;
 
+    const CLIENTS: &str = r#"[{
+        "address": "0x1", "mapped": true, "hidden": false, "class": "cs2",
+        "title": "Counter-Strike 2", "pid": 100, "monitor": 0, "at": [0, 0], "size": [1920, 1080]
+    },{
+        "address": "0x2", "mapped": false, "class": "ghost", "title": "gone", "pid": 101
+    },{
+        "address": "0x3", "mapped": true, "hidden": true, "class": "hidden", "title": "x", "pid": 102
+    },{
+        "address": "0x4", "mapped": true, "class": "firefox", "title": "Mozilla Firefox",
+        "pid": 103, "monitor": 1
+    }]"#;
+
     fn mons() -> Vec<HyprMonitor> {
         parse_hypr_monitors(MONITORS)
     }
@@ -1008,6 +1061,18 @@ mod tests {
         // Booleans / missing numbers do not break it.
         let w = parse_hypr_activewindow(r#"{"address":"0x1","fullscreen":true}"#).unwrap();
         assert_eq!((w.fullscreen, w.pid, w.monitor_id), (1, 0, -1));
+    }
+
+    #[test]
+    fn parses_clients_skips_unmapped_and_hidden() {
+        let c = parse_hypr_clients(CLIENTS);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].class, "cs2");
+        assert_eq!(c[1].title, "Mozilla Firefox");
+        assert!(parse_hypr_clients("").is_empty());
+        assert!(parse_hypr_clients("not json").is_empty());
+        assert!(parse_hypr_clients("{}").is_empty());
+        assert!(parse_hypr_clients("null").is_empty());
     }
 
     #[test]

@@ -353,6 +353,85 @@ fn run(
     Ok(())
 }
 
+/// Active WASAPI render sessions as `(pid, exe basename, display name)` for the audio picker.
+pub fn session_processes() -> Vec<(u32, String, String)> {
+    session_processes_inner().unwrap_or_default()
+}
+
+fn session_processes_inner() -> Result<Vec<(u32, String, String)>> {
+    let _com = ComGuard::init();
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let dev = en.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None)?;
+        let sessions = mgr.GetSessionEnumerator()?;
+        let n = sessions.GetCount()?;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let ctl: IAudioSessionControl = sessions.GetSession(i)?;
+            let ctl2: IAudioSessionControl2 = ctl.cast()?;
+            let pid = ctl2.GetProcessId().unwrap_or(0);
+            if pid == 0 {
+                continue;
+            }
+            let Some(exe) = process_exe(pid) else {
+                continue;
+            };
+            let display = ctl
+                .GetDisplayName()
+                .ok()
+                .and_then(|p| {
+                    let s = p.to_string().ok();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+                    s
+                })
+                .filter(|s| !s.is_empty() && !s.starts_with('@'))
+                .unwrap_or_else(|| exe.clone());
+            out.push((pid, exe, display));
+        }
+        Ok(out)
+    }
+}
+
+fn process_exe(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut path = [0u16; 512];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&path[..len as usize]);
+        full.rsplit(['\\', '/']).next().map(String::from)
+    }
+}
+
+/// Picker names of user apps (windows ∪ audio sessions), for the CLI list.
+pub fn audio_apps() -> Vec<String> {
+    crate::media::apps::build_audio_apps(
+        &crate::media::apps::candidates_from_pairs(
+            crate::capture::window_processes(),
+            session_processes(),
+        ),
+        std::process::id(),
+    )
+    .into_iter()
+    .map(|a| a.id)
+    .collect()
+}
+
 /// All processes: (pid, parent pid, exe name).
 pub fn processes() -> Vec<(u32, u32, String)> {
     let mut out = Vec::new();

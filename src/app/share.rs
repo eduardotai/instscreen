@@ -189,6 +189,7 @@ impl App {
         }
         self.webcam_choice(ui);
         self.webcam_combo(ui, id);
+        self.sync_audio_for_source();
     }
 
     /// Linux: monitors (Hyprland connectors), "one window" (system picker) and the webcam.
@@ -251,6 +252,7 @@ impl App {
                 self.cfg.save();
             }
         }
+        self.sync_audio_for_source();
     }
 
     /// Audio: whole system / specific apps / none, what that means, and the app list.
@@ -263,26 +265,46 @@ impl App {
         let before = sel;
         segmented(ui, &["Sistema", "Só alguns apps", "Sem áudio"], &mut sel);
         if sel != before {
+            self.audio_from_source = None;
+            self.audio_hint = super::AudioHint::None;
             self.cfg.audio = match sel {
                 0 => AudioChoice::Auto,
-                1 => AudioChoice::Apps(self.apps.first().cloned().into_iter().collect()),
+                1 => AudioChoice::Apps(
+                    self.apps
+                        .first()
+                        .map(|a| a.id.clone())
+                        .into_iter()
+                        .collect(),
+                ),
                 _ => AudioChoice::Off,
             };
         }
         let hint = match sel {
             0 if self.discord => "Sistema sem o Discord: sua voz do Discord não vaza.",
             0 => "Tudo o que você ouve no PC.",
-            1 => "Só o som dos apps marcados, ex.: o jogo e a música.",
+            1 => "Só o som dos apps e jogos abertos, ex.: o jogo e a música.",
             _ => "Só vídeo, sem som.",
         };
         ui.label(muted(hint, 12.5));
+        self.audio_source_banner(ui);
         if let AudioChoice::App(a) = &self.cfg.audio {
             self.cfg.audio = AudioChoice::Apps(vec![a.clone()]);
         }
+        let apps = self.apps.clone();
+        let mut manual = false;
         if let AudioChoice::Apps(list) = &mut self.cfg.audio {
             let shown = match list.len() {
                 0 => "Escolha os apps".to_string(),
-                _ => list.join(", "),
+                _ => list
+                    .iter()
+                    .map(|id| {
+                        apps.iter()
+                            .find(|a| crate::media::apps::ids_equal(&a.id, id))
+                            .map(|a| a.display().to_string())
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
             };
             egui::ComboBox::from_id_salt(ui.make_persistent_id("apps"))
                 .width(ui.available_width())
@@ -290,16 +312,62 @@ impl App {
                 .selected_text(shown)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
-                    for a in &self.apps {
-                        let mut on = list.contains(a);
-                        if ui.checkbox(&mut on, a.as_str()).changed() {
-                            list.retain(|x| x != a);
+                    if apps.is_empty() {
+                        ui.label(muted("Nenhum app ou jogo aberto com janela ou som.", 12.5));
+                    }
+                    for a in &apps {
+                        let mut on = list
+                            .iter()
+                            .any(|id| crate::media::apps::ids_equal(id, &a.id));
+                        if ui
+                            .checkbox(&mut on, a.display())
+                            .on_hover_text(&a.id)
+                            .changed()
+                        {
+                            list.retain(|x| !crate::media::apps::ids_equal(x, &a.id));
                             if on {
-                                list.push(a.clone());
+                                list.push(a.id.clone());
                             }
+                            manual = true;
                         }
                     }
                 });
+        }
+        if manual {
+            self.audio_from_source = None;
+            self.audio_hint = super::AudioHint::None;
+        }
+    }
+
+    fn audio_source_banner(&mut self, ui: &mut egui::Ui) {
+        match self.audio_hint.clone() {
+            super::AudioHint::Applied { label } => {
+                ui.label(muted(
+                    format!("Som combinado com a janela: só {label}."),
+                    12.0,
+                ));
+            }
+            super::AudioHint::Offer { id, label } => {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(muted(format!("Capturar o áudio de {label}?"), 12.5))
+                            .wrap(),
+                    );
+                    if ghost(ui, "Usar este som", 28.0).clicked() {
+                        self.cfg.audio = AudioChoice::Apps(vec![id.clone()]);
+                        self.audio_from_source = Some(id);
+                        self.audio_hint = super::AudioHint::Applied { label };
+                        self.cfg.save();
+                    }
+                });
+            }
+            super::AudioHint::Unavailable if matches!(self.cfg.source, SourceChoice::Window(_)) => {
+                ui.label(muted(
+                    "Este app não tem áudio próprio agora. Pode deixar no sistema ou escolher outro na lista.",
+                    12.0,
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -846,37 +914,9 @@ impl App {
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.add_space((ui.available_height() * 0.12).min(48.0));
-                    let btn = ui.add(
-                        egui::Button::new("")
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .min_size(vec2(168.0, 168.0)),
-                    );
-                    let c = btn.rect.center();
-                    ui.painter().circle_filled(
-                        c,
-                        92.0,
-                        Color32::from_rgba_unmultiplied(245, 178, 61, 40),
-                    );
-                    ui.painter().circle_filled(c, 80.0, acc());
-                    ui.painter().text(
-                        c - vec2(0.0, 14.0),
-                        Align2::CENTER_CENTER,
-                        gl(I_MONITOR),
-                        FontId::new(32.0, icons()),
-                        ink(),
-                    );
-                    ui.painter().text(
-                        c + vec2(0.0, 18.0),
-                        Align2::CENTER_CENTER,
-                        "Compartilhar",
-                        FontId::new(15.0, display()),
-                        ink(),
-                    );
-                    if btn
-                        .on_hover_text("Ctrl + Shift + L inicia, copia o link e para")
-                        .clicked()
-                    {
+                    let btn = share_button(ui)
+                        .on_hover_text("Ctrl + Shift + L inicia, copia o link e para");
+                    if btn.clicked() {
                         self.begin_share_ui(ui.ctx());
                     }
                     ui.add_space(12.0);
@@ -886,16 +926,32 @@ impl App {
                         ui.label(icon(I_MONITOR, 13.0, acc_hi()));
                         ui.label(sb(&title, 12.0));
                         ui.label(muted(&sub, 11.0));
+                        let trocar_id = ui.next_auto_id();
+                        let trocar_h = ui.ctx().animate_bool_with_time(
+                            trocar_id.with("hov"),
+                            ui.ctx()
+                                .read_response(trocar_id)
+                                .is_some_and(|r| r.hovered()),
+                            0.12,
+                        );
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new("Trocar").size(10.5).color(acc_hi()),
-                                )
-                                .fill(Color32::from_rgba_unmultiplied(245, 178, 61, 28))
+                                egui::Button::new(RichText::new("Trocar").size(10.5).color(mix(
+                                    acc_hi(),
+                                    ink(),
+                                    0.2 * trocar_h,
+                                )))
+                                .fill(Color32::from_rgba_unmultiplied(
+                                    245,
+                                    178,
+                                    61,
+                                    28 + (40.0 * trocar_h) as u8,
+                                ))
                                 .stroke(Stroke::NONE)
                                 .corner_radius(24)
                                 .min_size(vec2(0.0, 22.0)),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
                             let ctx = ui.ctx().clone();
@@ -925,14 +981,20 @@ impl App {
                     (I_BOLT, "Qualidade", quality.as_str(), true),
                     ("\u{E716}", "Quem entra", access.as_str(), true),
                 ] {
+                    let card_id = ui.next_auto_id();
+                    let card_h = ui.ctx().animate_bool_with_time(
+                        card_id.with("hov"),
+                        ui.ctx().read_response(card_id).is_some_and(|r| r.hovered()),
+                        0.12,
+                    );
                     let r = egui::Frame::new()
-                        .fill(s1())
-                        .stroke(Stroke::new(1.0, line()))
+                        .fill(mix(s1(), s2(), card_h))
+                        .stroke(Stroke::new(1.0, mix(line(), line_hi(), card_h)))
                         .corner_radius(12)
                         .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(icon(glyph, 15.0, mut_()));
+                                ui.label(icon(glyph, 15.0, mix(mut_(), acc(), 0.55 * card_h)));
                                 ui.label(muted(label, 12.0));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -944,7 +1006,8 @@ impl App {
                             });
                         })
                         .response
-                        .interact(Sense::click());
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         if settings {
                             self.open_settings();

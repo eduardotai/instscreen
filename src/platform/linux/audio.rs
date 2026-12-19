@@ -230,7 +230,7 @@ pub fn endpoints(render: bool) -> Vec<(String, String)> {
     )
 }
 
-/// Apps that currently play audio, as shown in the "Share audio" picker.
+/// Apps that currently play audio, as shown in the CLI list.
 pub fn audio_apps() -> Vec<String> {
     let snap = pw::snapshot();
     app_list(
@@ -240,6 +240,24 @@ pub fn audio_apps() -> Vec<String> {
             .map(|n| &n.props),
         std::process::id(),
     )
+}
+
+/// PipeWire output streams as `(pid, binary/app name, display name)` for the audio picker.
+pub fn session_processes() -> Vec<(u32, String, String)> {
+    let snap = pw::snapshot();
+    snap.nodes
+        .iter()
+        .filter(|n| n.class == pw::CLASS_APP_OUT)
+        .filter_map(|n| {
+            let exe = crate::media::pwmatch::display_name(&n.props)?;
+            let title = if n.props.app_name.trim().is_empty() {
+                exe.clone()
+            } else {
+                n.props.app_name.clone()
+            };
+            Some((n.props.pid.unwrap_or(0), exe, title))
+        })
+        .collect()
 }
 
 #[cfg(test)]
