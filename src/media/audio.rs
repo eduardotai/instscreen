@@ -106,6 +106,8 @@ pub(crate) fn rtp_samples_from_interleaved(drained: usize, channels: usize) -> u
 
 /// PipeWire (and similar) drops whole 20 ms frames when the encoder is slow: skip the
 /// RTP clock by the same amount so it stays on the wallclock/QPC timeline.
+/// Windows uses [`trim_capture_queue`] (sample units) instead; this helper is the Linux twin.
+#[cfg(any(not(windows), test))]
 pub(crate) fn rtp_skip_dropped_frames(dropped_frames: u64, frame_samples: u64) -> u64 {
     dropped_frames.saturating_mul(frame_samples)
 }
