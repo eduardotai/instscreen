@@ -1405,6 +1405,18 @@ mod tests {
         assert_eq!(target_kbps(6000, &[None], 10_000_000, 1), 6000); // no u32 overflow on huge upload
     }
     #[test]
+    fn kick_removes_and_bans_relay_viewer() {
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.note_relay_viewer("Maria");
+        let peers = hub.peers();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].delivery, "relay");
+        hub.kick(peers[0].id);
+        assert!(hub.peers().is_empty());
+        assert!(hub.is_banned("Maria"));
+    }
+
+    #[test]
     fn admission_rule() {
         assert!(admission(5, 5, 0).is_some());
         assert!(admission(2, 5, 0).is_none());

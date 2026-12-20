@@ -163,6 +163,8 @@ pub struct App {
     quitting: bool,
     pub(super) measuring: Option<Receiver<Result<f32, String>>>,
     pub(super) copied: Option<(String, Instant)>,
+    pub(super) qr_open: bool,
+    pub(super) qr_cache: Option<(String, i32, Vec<bool>)>,
     hidden: bool,
     /// Hidden in the tray and not streaming: a helper thread hands our RAM back to Windows (M5.4).
     idle_hidden: Arc<std::sync::atomic::AtomicBool>,
@@ -404,6 +406,8 @@ impl App {
             quitting: false,
             measuring: None,
             copied: None,
+            qr_open: false,
+            qr_cache: None,
             hidden: false,
             idle_hidden: Arc::default(),
             tab: if watch_link.is_some() && !server_link {
@@ -838,6 +842,7 @@ impl App {
     }
 
     pub(super) fn stop(&mut self) {
+        self.qr_open = false;
         if self.cur < self.sessions.len() {
             self.stop_share(self.cur);
         }
