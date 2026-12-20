@@ -12,6 +12,21 @@ use crate::capture::Source;
 use crate::config::{AudioChoice, SourceChoice};
 use crate::pipeline::Preset;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignalHealth {
+    Healthy,
+    Degraded { up: usize, total: usize },
+    Reconnecting { total: usize },
+}
+
+fn signal_health(signal: Option<(usize, usize)>) -> SignalHealth {
+    match signal {
+        Some((0, n)) if n > 0 => SignalHealth::Reconnecting { total: n },
+        Some((c, n)) if n > 0 && c < n => SignalHealth::Degraded { up: c, total: n },
+        _ => SignalHealth::Healthy,
+    }
+}
+
 /// Live-room copy for the preview badge. `signal` is Worker/MQTT broker health, not the SFU.
 fn live_route_badge(relay_viewers: usize, signal: Option<(usize, usize)>) -> String {
     let base = if relay_viewers > 0 {
@@ -19,11 +34,30 @@ fn live_route_badge(relay_viewers: usize, signal: Option<(usize, usize)>) -> Str
     } else {
         "Direto · P2P"
     };
-    match signal {
-        Some((c, n)) if c > 0 => format!("{base} · sinal {c}/{n}"),
-        Some((_, n)) => format!("{base} · sinalizando 0/{n}"),
-        None => base.into(),
+    match (signal, signal_health(signal)) {
+        (_, SignalHealth::Reconnecting { .. }) => format!("{base} · reconectando sinal…"),
+        (_, SignalHealth::Degraded { up, total }) => {
+            format!("{base} · sinal instável ({up}/{total})")
+        }
+        (Some((c, n)), SignalHealth::Healthy) if n > 0 => format!("{base} · sinal {c}/{n}"),
+        _ => base.into(),
     }
+}
+
+/// Encodes `text` into a square QR module grid `(size, modules)` for crisp egui painting.
+fn encode_qr_grid(text: &str) -> Option<(i32, Vec<bool>)> {
+    if text.is_empty() {
+        return None;
+    }
+    let qr = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium).ok()?;
+    let size = qr.size();
+    let mut modules = Vec::with_capacity((size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            modules.push(qr.get_module(x, y));
+        }
+    }
+    Some((size, modules))
 }
 
 fn live_entrega_caption(
@@ -1157,15 +1191,61 @@ impl App {
                             .iter()
                             .filter(|p| p.connected && p.delivery == "relay")
                             .count();
+                        let health = signal_health(relay);
+                        let badge_color = match health {
+                            SignalHealth::Healthy => ok(),
+                            SignalHealth::Degraded { .. } => warn(),
+                            SignalHealth::Reconnecting { .. } => live_tx(),
+                        };
                         let p2p = live_route_badge(relay_n, relay);
                         ui.painter().text(
                             r.left_bottom() + vec2(12.0, -18.0),
                             Align2::LEFT_BOTTOM,
                             p2p,
                             FontId::proportional(11.0),
-                            ok(),
+                            badge_color,
                         );
                         ui.add_space(10.0);
+                        match health {
+                            SignalHealth::Reconnecting { .. } => {
+                                egui::Frame::new()
+                                    .fill(live_bg())
+                                    .stroke(Stroke::new(1.0, live_line()))
+                                    .corner_radius(10)
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("Reconectando sinalização…")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(live_tx()),
+                                        );
+                                        ui.label(muted(
+                                            "Novos amigos só conseguem entrar quando o sinal voltar.",
+                                            10.5,
+                                        ));
+                                    });
+                                ui.add_space(8.0);
+                            }
+                            SignalHealth::Degraded { up, total } => {
+                                egui::Frame::new()
+                                    .fill(s2())
+                                    .stroke(Stroke::new(1.0, warn()))
+                                    .corner_radius(10)
+                                    .inner_margin(Margin::symmetric(12, 7))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Sinalização instável ({up}/{total} canais) — reconectando os demais…"
+                                            ))
+                                            .size(11.0)
+                                            .color(warn()),
+                                        );
+                                    });
+                                ui.add_space(8.0);
+                            }
+                            SignalHealth::Healthy => {}
+                        }
                         if let Some(link) = &link {
                             let copied = self.was_copied(link);
                             egui::Frame::new()
@@ -1187,9 +1267,16 @@ impl App {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
                                                 let t = if copied { "Copiado" } else { "Copiar" };
                                                 if ghost(ui, t, 28.0).clicked() {
                                                     self.copy(ui, link);
+                                                }
+                                                if toggle(ui, self.qr_open, "QR", 28.0)
+                                                    .on_hover_text("Mostrar QR code para abrir no celular")
+                                                    .clicked()
+                                                {
+                                                    self.qr_open = !self.qr_open;
                                                 }
                                             },
                                         );
@@ -1204,6 +1291,50 @@ impl App {
                                         });
                                     }
                                 });
+                        }
+                        if self.qr_open
+                            && let Some(link) = &link
+                        {
+                            let needs_encode = self
+                                .qr_cache
+                                .as_ref()
+                                .is_none_or(|(cached, _, _)| cached != link);
+                            if needs_encode {
+                                self.qr_cache =
+                                    encode_qr_grid(link).map(|(sz, mods)| (link.clone(), sz, mods));
+                            }
+                            if let Some((_, sz, mods)) = &self.qr_cache {
+                                ui.add_space(8.0);
+                                ui.vertical_centered(|ui| {
+                                    let quiet = 4i32;
+                                    let total = *sz + quiet * 2;
+                                    let px = 156.0f32;
+                                    let cell = px / total as f32;
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(px, px), Sense::hover());
+                                    ui.painter().rect_filled(rect, 8, Color32::WHITE);
+                                    for y in 0..*sz {
+                                        for x in 0..*sz {
+                                            if mods[(y * *sz + x) as usize] {
+                                                let m = Rect::from_min_size(
+                                                    rect.min
+                                                        + vec2(
+                                                            (x + quiet) as f32 * cell,
+                                                            (y + quiet) as f32 * cell,
+                                                        ),
+                                                    vec2(cell.ceil(), cell.ceil()),
+                                                );
+                                                ui.painter().rect_filled(m, 0, Color32::BLACK);
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(muted(
+                                        "Aponte a câmera do celular para abrir a transmissão",
+                                        10.5,
+                                    ));
+                                });
+                            }
                         }
                         ui.add_space(8.0);
                         egui::Frame::new()
@@ -1267,9 +1398,24 @@ impl App {
                         ui.add_space(4.0);
                         if peers.is_empty() {
                             ui.label(muted("Ninguém ainda. Manda o link para os amigos.", 12.5));
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(sb(format!("Assistindo ({connected})"), 11.5));
+                                if relay_n > 0 {
+                                    ui.label(muted(
+                                        format!(
+                                            "· {} direto · {relay_n} no relé",
+                                            connected.saturating_sub(relay_n)
+                                        ),
+                                        10.5,
+                                    ));
+                                }
+                            });
+                            ui.add_space(2.0);
                         }
-                        let mut kick = None;
+                        let mut kick: Option<(u64, String, bool)> = None;
                         for p in &peers {
+                            let is_relay = p.delivery == "relay";
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 avatar(ui, &p.name, 22.0);
@@ -1278,16 +1424,14 @@ impl App {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(icon("\u{E711}", 11.0, mut_()))
-                                                    .frame(false)
-                                                    .min_size(vec2(22.0, 22.0)),
-                                            )
-                                            .on_hover_text(format!("Expulsar {}", p.name))
+                                        if ghost(ui, "Expulsar", 22.0)
+                                            .on_hover_text(format!(
+                                                "Expulsar {} e bloquear reentrada nesta transmissão",
+                                                p.name
+                                            ))
                                             .clicked()
                                         {
-                                            kick = Some(p.id);
+                                            kick = Some((p.id, p.name.clone(), is_relay));
                                         }
                                         let (dot, _) =
                                             ui.allocate_exact_size(vec2(6.0, 16.0), Sense::hover());
@@ -1296,28 +1440,36 @@ impl App {
                                             3.0,
                                             if p.connected { ok() } else { warn() },
                                         );
-                                        ui.label(muted(
+                                        let via = if !p.connected {
+                                            "conectando…".to_string()
+                                        } else if is_relay {
+                                            "Relé".to_string()
+                                        } else {
                                             format!(
                                                 "{} · {}",
                                                 p.rtt_ms
                                                     .map(|r| format!("{r} ms"))
                                                     .unwrap_or("–".into()),
-                                                if p.connected {
-                                                    p.route.clone()
-                                                } else {
-                                                    "conectando…".into()
-                                                }
-                                            ),
-                                            10.0,
-                                        ));
+                                                p.route
+                                            )
+                                        };
+                                        ui.label(muted(via, 10.0));
                                     },
                                 );
                             });
                         }
-                        if let Some(id) = kick
+                        if let Some((id, name, is_relay)) = kick
                             && let Some(cur) = self.sessions.get(self.cur)
                         {
                             cur.hub.kick(id);
+                            let msg = if is_relay {
+                                format!(
+                                    "{name} expulso da sala. Para cortar o relé imediatamente, clique em \"Novo link\"."
+                                )
+                            } else {
+                                format!("{name} expulso da transmissão.")
+                            };
+                            self.toasts.push((msg, std::time::Instant::now()));
                         }
                     });
             });
@@ -1363,5 +1515,33 @@ mod copy_tests {
         assert!(!live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("4º"));
         assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 no relé cifrado"));
         assert!(live_privacy_head(4, 1).contains("no relé"));
+    }
+
+    #[test]
+    fn signal_health_and_reconnecting_badge() {
+        assert_eq!(signal_health(None), SignalHealth::Healthy);
+        assert_eq!(signal_health(Some((3, 3))), SignalHealth::Healthy);
+        assert_eq!(
+            signal_health(Some((1, 3))),
+            SignalHealth::Degraded { up: 1, total: 3 }
+        );
+        assert_eq!(
+            signal_health(Some((0, 3))),
+            SignalHealth::Reconnecting { total: 3 }
+        );
+        assert!(live_route_badge(0, Some((0, 3))).contains("reconectando"));
+        assert!(live_route_badge(1, Some((1, 3))).contains("instável (1/3)"));
+        assert!(live_route_badge(0, Some((3, 3))).contains("sinal 3/3"));
+    }
+
+    #[test]
+    fn qr_grid_encodes_share_link_and_rejects_empty() {
+        assert!(encode_qr_grid("").is_none());
+        let (sz, mods) =
+            encode_qr_grid("https://instscreen.com.br/#r=AbCd1234&k=0123456789abcdef").unwrap();
+        assert!(sz >= 21);
+        assert_eq!(mods.len(), (sz * sz) as usize);
+        assert!(mods.iter().any(|&b| b));
+        assert!(mods.iter().any(|&b| !b));
     }
 }
