@@ -1,5 +1,57 @@
 # Changelog
 
+## v0.12.7
+
+Ships the Worker host/SFU authentication and fail-closed video E2EE from the
+security audit (#60), plus host live-room controls: a QR code for the share
+link, a signaling reconnect indicator, and cross-platform viewer kick (#62).
+Desktop users still on v0.12.6 do not send the new HMAC to the updated
+signaling Worker, so they should update to this release.
+
+**What is true in this release**
+
+- The host derives `hostAuthToken` and `sfuAuthToken` with HMAC-SHA256 from the
+  room key, so the Worker never sees the raw E2EE fragment key. The room
+  rejects missing or unauthorized `role=host` takeover attempts, requires the
+  SFU auth token on `publish`, `play`, and `answer`, binds `answer` to a
+  `sessionId` issued for that room, and rate-limits SFU mint endpoints.
+- Video E2EE fails closed: frames that cannot be encrypted or parsed are
+  dropped instead of being sent in plaintext, and the SFU peer requests a
+  keyframe.
+- `serde_json` is bumped to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659).
+- The share link card gets a `QR` toggle rendered with `qrcodegen`, the
+  preview badge and a status banner show reconnecting or unstable signaling,
+  and the viewer list shows `Assistindo (N)` with an `Expulsar` button on
+  every platform.
+- GitHub Releases still publish `instscreen-setup.exe`, `instscreen.exe`,
+  `instscreen-linux-x86_64.tar.gz`, and `SHA256SUMS.txt` as in v0.12.6.
+
+**What this release does not claim**
+
+- Video does not skip every server. The landing copy never claims otherwise.
+- A live relay stream is not exercised in CI (unit, property, Miniflare
+  and a mocked SFU mint are).
+- The in-app updater still replaces the running `instscreen.exe` (portable
+  and installed copies); it does not download the installer.
+
+**Windows signing**
+
+Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy
+https://instscreen.com.br/#code-signing-policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Paste the updated `.signpath/artifact-configuration.xml` (`*.exe`, product
+instScreen, version from the tag) into the SignPath project before tagging so
+both `instscreen.exe` and `instscreen-setup.exe` can be approved.
+
+### PRs
+
+- #60 Worker host/SFU HMAC auth, fail-closed E2EE, serde_json and CI hardening
+- #62 share link QR code, signaling reconnect banner, and viewer kick controls
+- (this release) bump to 0.12.7
+
 ## v0.12.6
 
 Stream audio stays in sync with the picture: Opus is stamped on the same
