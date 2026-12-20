@@ -296,25 +296,46 @@ proptest! {
     }
 
     // -------------------------------------------------------------------------
-    // Commit a541693: audio::trim_capture_queue keeps latency <= 5 frames & preserves alignment
+    // Audio capture queue: latency cap at 2 frames (~40 ms), RTP clock skips dropped
+    // samples, L/R alignment preserved (was 5 frames / 100 ms with no RTP skip).
     // -------------------------------------------------------------------------
     #[test]
     fn prop_audio_trim_capture_queue_bounds_and_preserves_alignment(
         need in 2usize..=2048,
         len in 0usize..=16_000,
     ) {
+        use crate::audio::{MAX_CAPTURE_FRAMES, rtp_samples_from_interleaved};
         let mut q: Vec<f32> = (0..len).map(|i| i as f32).collect();
-        trim_capture_queue(&mut q, need);
-        if len <= need * 5 {
+        let skipped = trim_capture_queue(&mut q, need);
+        let cap = need * MAX_CAPTURE_FRAMES;
+        if len / need <= MAX_CAPTURE_FRAMES {
             prop_assert_eq!(q.len(), len);
+            prop_assert_eq!(skipped, 0);
         } else {
             let drained = len - q.len();
             prop_assert_eq!(drained % need, 0);
-            prop_assert!(q.len() <= need * 5);
-            prop_assert!(q.len() >= need * 2 && q.len() < need * 3);
-            // Remaining tail is the newest samples in order.
+            prop_assert!(q.len() / need <= MAX_CAPTURE_FRAMES);
+            prop_assert!(q.len() >= cap);
             prop_assert_eq!(q[0], drained as f32);
+            prop_assert_eq!(skipped, rtp_samples_from_interleaved(drained, 2));
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Capture-time stamps subtract queue age so RTCP SR NTP is not "send time".
+    // -------------------------------------------------------------------------
+    #[test]
+    fn prop_audio_capture_time_tracks_queue_age(
+        queued in 0usize..16_000,
+        now in 0i64..20_000_000,
+    ) {
+        use crate::audio::{RATE, capture_time_100ns, queue_age_100ns};
+        let t = capture_time_100ns(now, queued, 2, RATE);
+        let age = queue_age_100ns(queued, 2, RATE);
+        prop_assert!(t <= now);
+        prop_assert!(t >= 0);
+        prop_assert_eq!(t, now.saturating_sub(age).max(0));
+        prop_assert_eq!(t + age.min(now), now.min(t + age));
     }
 
     // -------------------------------------------------------------------------

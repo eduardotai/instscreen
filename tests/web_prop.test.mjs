@@ -568,6 +568,34 @@ test("prop(73fa3d2, f4b9dbf): web/index.html candSummary, 4-way iceFailed, and s
 });
 
 // =============================================================================
+// 5b. web/index.html: A/V latency hints on both P2P and SFU paths
+// =============================================================================
+test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag video", () => {
+  const tuneSrc = extractFunction(INDEX_HTML, "tuneReceiverLatency");
+  const attachSrc = extractFunction(INDEX_HTML, "attachRemoteTrack");
+  const connectSrc = extractFunction(INDEX_HTML, "connect");
+  const connectSfuSrc = extractFunction(INDEX_HTML, "connectSfu");
+  assert.match(tuneSrc, /jitterBufferTarget/);
+  assert.match(tuneSrc, /playoutDelayHint/);
+  assert.match(attachSrc, /tuneReceiverLatency\(e\.receiver\)/);
+  assert.match(connectSrc, /attachRemoteTrack\(ms, e, null\)/);
+  assert.match(connectSfuSrc, /attachRemoteTrack\(ms, e, worker\)/);
+  const startStatsSrc = extractFunction(INDEX_HTML, "startStats");
+  assert.match(startStatsSrc, /getReceivers\(\)\.forEach\(tuneReceiverLatency\)/);
+  // The old SFU ontrack only attached E2EE and never zeroed the jitter buffer.
+  assert.equal(
+    /pc\.ontrack = e => \{\s*try \{ window\.instscreenE2ee\.attachReceiverE2ee/.test(connectSfuSrc),
+    false,
+  );
+
+  const recv = { jitterBufferTarget: 80, playoutDelayHint: 0.4 };
+  const ctx = vm.createContext({ receiver: recv, window: {} });
+  vm.runInContext(`${tuneSrc}\ntuneReceiverLatency(receiver);`, ctx);
+  assert.equal(ctx.receiver.jitterBufferTarget, 0);
+  assert.equal(ctx.receiver.playoutDelayHint, 0);
+});
+
+// =============================================================================
 // 6. web/servidor.html: sunset page (Servidor feature removed)
 // =============================================================================
 test("servidor.html is a sunset page and old share hashes still redirect to the viewer", () => {
@@ -772,7 +800,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.5</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.6</);
   assert.match(
     INDEX_HTML,
     /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
@@ -826,6 +854,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.6/m);
   assert.match(changelog, /^## v0\.12\.5/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
@@ -836,6 +865,8 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(changelog, /Parar transmissão/);
   assert.match(changelog, /relé cifrado/);
   assert.match(changelog, /VERSIONINFO/);
+  assert.match(changelog, /jitterBufferTarget/);
+  assert.match(changelog, /lip-sync/);
   assert.equal(/nada passa por servidor/i.test(changelog), false);
 
   const iss = fs.readFileSync(path.join(ROOT, "packaging/windows/instscreen.iss"), "utf8");
@@ -850,7 +881,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(iss, /OutputBaseFilename=instscreen-setup/);
   assert.match(iss, /\{localappdata\}\\instScreen/);
   assert.match(iss, /SetupIconFile=instscreen\.ico/);
-  assert.match(iss, /MyAppVersion "0\.12\.5"/);
+  assert.match(iss, /MyAppVersion "0\.12\.6"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);

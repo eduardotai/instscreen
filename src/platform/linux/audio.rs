@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// 20 ms at 48 kHz, per channel.
-const FRAME: usize = 960;
+const FRAME: usize = crate::media::audio::FRAME_SAMPLES;
 const FRAME_MS: Duration = Duration::from_millis(20);
 
 /// Per-app/system audio capture handle; dropping it stops capture and joins both threads.
@@ -107,13 +107,13 @@ fn encode_loop(
     let mut rtp: u64 = 0;
     let mut packet = vec![0u8; 4000];
     let silence = vec![0f32; FRAME * 2];
-    let mut send = |frame: &[f32], rtp: &mut u64| -> Result<()> {
+    let mut send = |frame: &[f32], rtp: &mut u64, capture_100ns: i64| -> Result<()> {
         // Only encode when somebody listens; the RTP clock always advances.
         if hub.len() > 0 {
             let len = enc
                 .encode(frame, FRAME, &mut packet)
                 .map_err(|e| anyhow!("opus: {e:?}"))?;
-            hub.send_audio(&packet[..len], *rtp);
+            hub.send_audio(&packet[..len], *rtp, capture_100ns);
         }
         *rtp += FRAME as u64;
         Ok(())
@@ -122,16 +122,22 @@ fn encode_loop(
     let (mut lost, mut last_log) = (0u64, Instant::now());
     while !stop.load(Relaxed) {
         let now_lost = tap.dropped();
+        if now_lost > lost {
+            // Dropped frames never became RTP packets: skip the clock so it stays on
+            // QPC/wallclock with video instead of falling behind (audio lag).
+            rtp += crate::media::audio::rtp_skip_dropped_frames(now_lost - lost, FRAME as u64);
+        }
         if now_lost != lost && last_log.elapsed() > Duration::from_secs(5) {
             eprintln!(
                 "[audio] {} quadros descartados (codificação lenta)",
                 now_lost - lost
             );
-            (lost, last_log) = (now_lost, Instant::now());
+            last_log = Instant::now();
         }
+        lost = now_lost;
         match tap.recv_timeout(Duration::from_millis(10)) {
             Ok(frame) => {
-                send(&frame, &mut rtp)?;
+                send(&frame, &mut rtp, crate::rtc::qpc_now_100ns())?;
                 tap.recycle(frame);
                 next_silence = Instant::now() + FRAME_MS;
             }
@@ -139,7 +145,7 @@ fn encode_loop(
                 // Nothing playing delivers nothing: keep audio RTP advancing in real time.
                 let (due, next) = keepalive_step(Instant::now(), next_silence);
                 for _ in 0..due {
-                    send(&silence, &mut rtp)?;
+                    send(&silence, &mut rtp, crate::rtc::qpc_now_100ns())?;
                 }
                 next_silence = next;
                 if tap.is_dead() {

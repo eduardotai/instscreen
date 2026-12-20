@@ -535,7 +535,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>Instalador, uns <span data-exe-size>18 MB</span></p>
             <small>Windows 10 2004 ou mais novo · por usuário, sem admin</small>
             <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar instalador <span data-release>v0.12.5</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar instalador <span data-release>v0.12.6</span>
             </a>
             <p class="lp-dl-portable">ou o <a data-dl-portable href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">.exe portátil</a></p>
           </div>
@@ -547,7 +547,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>.tar.gz e AUR</p>
             <small>Nativo, com PipeWire</small>
             <a class="lp-btn lp-btn-full" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.5</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.6</span>
             </a>
           </div>
         </div>
@@ -836,6 +836,25 @@ function mintedFromRelay(res) {
   return null;
 }
 
+// Smallest jitter buffer the browser allows. Screen share favors latency over smoothness;
+// without this, Chromium/Opera default-buffer audio (~100–400 ms) while video (playout-delay
+// 0 from the host) plays immediately — audio lag. Must run on both P2P and SFU tracks.
+function tuneReceiverLatency(receiver) {
+  if (!receiver) return;
+  try {
+    if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
+    if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
+  } catch {}
+}
+
+function attachRemoteTrack(ms, e, worker) {
+  if (worker) {
+    try { window.instscreenE2ee.attachReceiverE2ee(e.receiver, worker); } catch {}
+  }
+  ms.addTrack(e.track);
+  tuneReceiverLatency(e.receiver);
+}
+
 let waitMsg = "";
 async function connect(name, opts) {
   myName = name;
@@ -849,14 +868,7 @@ async function connect(name, opts) {
   pc.addTransceiver("audio", { direction: "recvonly" });
   const ms = new MediaStream();
   $("video").srcObject = ms;
-  pc.ontrack = e => {
-    ms.addTrack(e.track);
-    // Smallest jitter buffer the browser allows: screen share favors latency over smoothness.
-    try {
-      if ("jitterBufferTarget" in e.receiver) e.receiver.jitterBufferTarget = 0;
-      if ("playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
-    } catch {}
-  };
+  pc.ontrack = e => attachRemoteTrack(ms, e, null);
   try {
     await pc.setLocalDescription(await pc.createOffer());
     await waitGathering(pc, 2500);
@@ -943,10 +955,7 @@ async function connectSfu(name, mintedFromHost) {
   catch (err) { return relayFail(err); }
   const ms = new MediaStream();
   $("video").srcObject = ms;
-  pc.ontrack = e => {
-    try { window.instscreenE2ee.attachReceiverE2ee(e.receiver, worker); } catch {}
-    ms.addTrack(e.track);
-  };
+  pc.ontrack = e => attachRemoteTrack(ms, e, worker);
   try {
     // Host-minted play SDP avoids a cross-origin POST to the Worker — that fetch
     // never reached the SFU in the Opera live test of v0.12.2.
@@ -1080,6 +1089,7 @@ function startStats() {
   prev = null; hist = [];
   statTimer = setInterval(async () => {
     if (!pc) return;
+    try { pc.getReceivers().forEach(tuneReceiverLatency); } catch {}
     const rep = await pc.getStats();
     let v, a, pair, codec;
     rep.forEach(s => {

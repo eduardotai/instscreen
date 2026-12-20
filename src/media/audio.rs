@@ -53,6 +53,69 @@ impl AudioMode {
 }
 
 pub(crate) const RATE: u32 = 48_000;
+/// 20 ms at 48 kHz, per channel. Opus RTP timestamps advance by this each packet.
+pub(crate) const FRAME_SAMPLES: usize = 960;
+/// Max complete PCM frames kept in a WASAPI capture queue (2 × 20 ms). Above this the
+/// oldest whole frames are dropped so latency cannot grow past ~40 ms.
+#[cfg(any(windows, test))]
+pub(crate) const MAX_CAPTURE_FRAMES: usize = 2;
+/// In-flight Opus packets per peer (~40 ms). Extra packets are dropped, not queued: an
+/// unbounded mpsc lets audio pile up behind video writes and play late.
+pub(crate) const MAX_QUEUED_AUDIO: usize = 2;
+#[cfg(any(windows, test))]
+const HNS_PER_SEC: i64 = 10_000_000;
+
+/// Age of `queued` interleaved samples in 100 ns units (the capture/QPC timebase).
+#[cfg(any(windows, test))]
+pub(crate) fn queue_age_100ns(queued: usize, channels: usize, rate: u32) -> i64 {
+    let Some(per_ch) = (queued as i64).checked_div(channels as i64) else {
+        return 0;
+    };
+    per_ch
+        .checked_mul(HNS_PER_SEC)
+        .and_then(|n| n.checked_div(i64::from(rate)))
+        .unwrap_or(0)
+}
+
+/// Capture timestamp for the oldest sample sitting in a queue: `now` minus how long
+/// those samples have been waiting. Pair this with the RTP timestamp of the frame so
+/// RTCP Sender Reports / abs-capture-time line up with video (also QPC 100 ns).
+#[cfg(any(windows, test))]
+pub(crate) fn capture_time_100ns(now: i64, queued: usize, channels: usize, rate: u32) -> i64 {
+    // Clamp at 0: QPC is non-negative, and i64 saturating_sub only floors at i64::MIN.
+    now.saturating_sub(queue_age_100ns(queued, channels, rate))
+        .max(0)
+}
+
+/// Advance a WASAPI/QPC head timestamp after `interleaved` samples have been consumed.
+#[cfg(any(windows, test))]
+pub(crate) fn advance_pcm_qpc(
+    qpc_100ns: i64,
+    interleaved: usize,
+    channels: usize,
+    rate: u32,
+) -> i64 {
+    qpc_100ns.saturating_add(queue_age_100ns(interleaved, channels, rate))
+}
+
+/// Opus RTP clock is samples per channel, not interleaved frames.
+#[cfg(any(windows, test))]
+pub(crate) fn rtp_samples_from_interleaved(drained: usize, channels: usize) -> u64 {
+    drained.checked_div(channels).unwrap_or(0) as u64
+}
+
+/// PipeWire (and similar) drops whole 20 ms frames when the encoder is slow: skip the
+/// RTP clock by the same amount so it stays on the wallclock/QPC timeline.
+/// Windows uses [`trim_capture_queue`] (sample units) instead; this helper is the Linux twin.
+#[cfg(any(not(windows), test))]
+pub(crate) fn rtp_skip_dropped_frames(dropped_frames: u64, frame_samples: u64) -> u64 {
+    dropped_frames.saturating_mul(frame_samples)
+}
+
+/// Whether a peer can take another Opus packet without growing delay.
+pub(crate) fn accept_audio_enqueue(queued: usize) -> bool {
+    queued < MAX_QUEUED_AUDIO
+}
 
 #[cfg(any(windows, test))] // only the Windows backend (and tests) use this on this OS
 /// One 20 ms stereo frame summed from every app's queue (a queue short of a frame gives what it
@@ -74,12 +137,19 @@ pub(crate) fn mix_frame(qs: &mut [Vec<f32>], out: &mut [f32]) {
 }
 
 #[cfg(any(windows, test))] // only the Windows backend (and tests) use this on this OS
-/// Drift guard: never let more than 5 frames (100 ms) pile up, draining whole frames to preserve L/R alignment.
-pub(crate) fn trim_capture_queue(pcm: &mut Vec<f32>, need: usize) {
-    if need > 0 && pcm.len() > need * 5 {
-        let excess = pcm.len() - need * 2;
-        pcm.drain(..excess - excess % need);
+/// Drift guard: never let more than [`MAX_CAPTURE_FRAMES`] pile up. Returns how many
+/// Opus RTP samples (48 kHz, per channel) were discarded so the RTP clock can skip
+/// and stay aligned with capture wallclock. Drains whole frames to preserve L/R.
+pub(crate) fn trim_capture_queue(pcm: &mut Vec<f32>, need: usize) -> u64 {
+    let Some(frames) = pcm.len().checked_div(need) else {
+        return 0;
+    };
+    if frames <= MAX_CAPTURE_FRAMES {
+        return 0;
     }
+    let drained = (frames - MAX_CAPTURE_FRAMES) * need;
+    pcm.drain(..drained);
+    rtp_samples_from_interleaved(drained, 2)
 }
 
 /// Root process of a multi-process app: the instance of `exe` whose parent isn't also `exe`.
@@ -153,5 +223,71 @@ pub fn set_devices(mic: &str, out: &str) {
     if *o != out {
         *o = out.to_string();
         OUT_GEN.fetch_add(1, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn queue_age_of_one_stereo_frame_is_20ms() {
+        // 960 samples/ch × 2 ch = 1920 f32s = 20 ms at 48 kHz = 200_000 × 100 ns.
+        assert_eq!(queue_age_100ns(1920, 2, RATE), 200_000);
+        assert_eq!(queue_age_100ns(0, 2, RATE), 0);
+        assert_eq!(queue_age_100ns(1920, 0, RATE), 0);
+        assert_eq!(queue_age_100ns(1920, 2, 0), 0);
+    }
+
+    #[test]
+    fn capture_time_subtracts_queued_audio_so_rtp_matches_video_qpc() {
+        let now = 10_000_000i64;
+        // 5 queued stereo frames (100 ms) must not be stamped as "now": that is the
+        // desync that made browsers play audio behind video (SR NTP = send time).
+        let t = capture_time_100ns(now, 1920 * 5, 2, RATE);
+        assert_eq!(t, now - 1_000_000);
+        assert_eq!(
+            capture_time_100ns(100, 1920, 2, RATE),
+            0,
+            "saturating sub, never negative wrap"
+        );
+    }
+
+    #[test]
+    fn advance_pcm_qpc_walks_the_same_20ms_steps_as_opus_rtp() {
+        let t0 = 5_000_000i64;
+        let t1 = advance_pcm_qpc(t0, 1920, 2, RATE);
+        assert_eq!(t1 - t0, 200_000);
+        assert_eq!(rtp_samples_from_interleaved(1920, 2), FRAME_SAMPLES as u64);
+        assert_eq!(rtp_samples_from_interleaved(1920, 0), 0);
+    }
+
+    #[test]
+    fn trim_drops_oldest_frames_skips_rtp_and_caps_latency_at_40ms() {
+        let need = 1920;
+        let mut q: Vec<f32> = (0..need * 5).map(|i| i as f32).collect();
+        let skipped = trim_capture_queue(&mut q, need);
+        assert_eq!(skipped, (3 * FRAME_SAMPLES) as u64);
+        assert_eq!(q.len(), need * MAX_CAPTURE_FRAMES);
+        assert_eq!(q[0], (need * 3) as f32);
+        assert_eq!(trim_capture_queue(&mut q, need), 0, "already at the cap");
+        let mut empty = vec![];
+        assert_eq!(trim_capture_queue(&mut empty, need), 0);
+        let mut odd = vec![1.0; 10];
+        assert_eq!(trim_capture_queue(&mut odd, 0), 0);
+    }
+
+    #[test]
+    fn dropped_capture_frames_skip_rtp_by_whole_packets() {
+        assert_eq!(rtp_skip_dropped_frames(0, FRAME_SAMPLES as u64), 0);
+        assert_eq!(rtp_skip_dropped_frames(3, FRAME_SAMPLES as u64), 2880);
+    }
+
+    #[test]
+    fn audio_peer_queue_accepts_two_packets_then_drops() {
+        assert!(accept_audio_enqueue(0));
+        assert!(accept_audio_enqueue(1));
+        assert!(!accept_audio_enqueue(MAX_QUEUED_AUDIO));
+        assert!(!accept_audio_enqueue(MAX_QUEUED_AUDIO + 8));
     }
 }

@@ -52,7 +52,7 @@ impl Drop for ComGuard {
     }
 }
 
-const FRAME: usize = 960; // 20 ms
+const FRAME: usize = crate::media::audio::FRAME_SAMPLES; // 20 ms
 
 pub struct AudioCapture {
     stop: Arc<AtomicBool>,
@@ -231,10 +231,23 @@ fn open_client(mode: &AudioMode) -> Result<(IAudioClient, Event)> {
             }
             AudioMode::Off | AudioMode::Apps(_) => unreachable!(),
         };
-        // 100 ms buffer: plenty for a 10-20 ms poll, tiny latency cost.
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &fmt, None)
-            .context("IAudioClient::Initialize")?;
+        // Event-driven shared mode: MSDN wants hnsBufferDuration = 0 (engine minimum
+        // period, typically ~10 ms). A 100 ms request used to let the converter/engine
+        // sit on a full 100 ms of loopback before we saw it. Fall back to 20 then 40 ms
+        // if a device rejects 0 (process loopback on older builds).
+        let mut init_err = None;
+        for hns in [0i64, 200_000, 400_000] {
+            match client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hns, 0, &fmt, None) {
+                Ok(()) => {
+                    init_err = None;
+                    break;
+                }
+                Err(e) => init_err = Some(e),
+            }
+        }
+        if let Some(e) = init_err {
+            return Err(e).context("IAudioClient::Initialize");
+        }
         client.SetEventHandle(event.0)?;
         Ok((client, event))
     }
@@ -276,6 +289,8 @@ fn run(
     // Several apps: keep one extra frame in hand while active, so a slightly late app lands in its frame.
     let cushion = if clients.len() > 1 { need * 2 } else { need };
     let mut qs: Vec<Vec<f32>> = vec![Vec::with_capacity(need * 8); clients.len()];
+    // WASAPI QPC of qs[i][0], 100 ns. 0 = unknown (fall back to queue-age vs now).
+    let mut heads: Vec<i64> = vec![0; clients.len()];
     let mut frame = vec![0f32; need];
     let mut packet = vec![0u8; 4000];
     let mut next_silence = Instant::now() + Duration::from_millis(20);
@@ -286,7 +301,7 @@ fn run(
             } else {
                 let _ = WaitForMultipleObjects(&handles, false, 10);
             }
-            for (capture, pcm) in captures.iter().zip(qs.iter_mut()) {
+            for (i, (capture, pcm)) in captures.iter().zip(qs.iter_mut()).enumerate() {
                 loop {
                     let n = capture.GetNextPacketSize()?;
                     if n == 0 {
@@ -295,8 +310,18 @@ fn run(
                     let mut data = std::ptr::null_mut();
                     let mut frames = 0u32;
                     let mut flags = 0u32;
-                    capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                    let mut qpc_pos = 0u64;
+                    capture.GetBuffer(
+                        &mut data,
+                        &mut frames,
+                        &mut flags,
+                        None,
+                        Some(&mut qpc_pos),
+                    )?;
                     let samples = frames as usize * 2;
+                    if pcm.is_empty() && qpc_pos != 0 {
+                        heads[i] = qpc_pos as i64;
+                    }
                     if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
                         pcm.extend(std::iter::repeat_n(0.0, samples));
                     } else {
@@ -309,19 +334,39 @@ fn run(
                 }
             }
         }
-        // Drift guard: never let more than 100 ms pile up (latency over completeness).
-        for pcm in qs.iter_mut() {
-            trim_capture_queue(pcm, need);
+        // Drift guard: never let more than 40 ms pile up (latency over completeness).
+        let mut skip_rtp = 0u64;
+        for (i, pcm) in qs.iter_mut().enumerate() {
+            let skipped = trim_capture_queue(pcm, need);
+            skip_rtp = skip_rtp.max(skipped);
+            if skipped > 0 && heads[i] != 0 {
+                heads[i] =
+                    crate::media::audio::advance_pcm_qpc(heads[i], skipped as usize * 2, 2, RATE);
+            }
         }
+        *rtp += skip_rtp;
         let mut emitted = false;
         let has_peers = hub.len() > 0;
         while qs.iter().map(|q| q.len()).max().unwrap_or(0) >= cushion {
+            let capture_time = audio_capture_time(&qs, &heads);
+            for (i, q) in qs.iter().enumerate() {
+                let take = q.len().min(need);
+                if take == 0 {
+                    continue;
+                }
+                if heads[i] != 0 {
+                    heads[i] = crate::media::audio::advance_pcm_qpc(heads[i], take, 2, RATE);
+                }
+                if q.len() <= need {
+                    heads[i] = 0;
+                }
+            }
             mix_frame(&mut qs, &mut frame);
             if has_peers {
                 let len = enc
                     .encode(&frame, FRAME, &mut packet)
                     .map_err(|e| anyhow!("opus: {e:?}"))?;
-                hub.send_audio(&packet[..len], *rtp);
+                hub.send_audio(&packet[..len], *rtp, capture_time);
             }
             *rtp += FRAME as u64;
             emitted = true;
@@ -333,12 +378,16 @@ fn run(
             // Loopback delivers nothing while nothing plays: keep audio RTP advancing at real-time 20 ms
             // (and drain any partial multi-app cushion without stalling).
             while now >= next_silence {
+                let capture_time = audio_capture_time(&qs, &heads);
                 mix_frame(&mut qs, &mut frame);
+                for h in heads.iter_mut() {
+                    *h = 0;
+                }
                 if has_peers {
                     let len = enc
                         .encode(&frame, FRAME, &mut packet)
                         .map_err(|e| anyhow!("opus: {e:?}"))?;
-                    hub.send_audio(&packet[..len], *rtp);
+                    hub.send_audio(&packet[..len], *rtp, capture_time);
                 }
                 *rtp += FRAME as u64;
                 next_silence += Duration::from_millis(20);
@@ -351,6 +400,24 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// Capture timestamp (QPC, 100 ns) of the oldest sample about to be mixed. Prefers WASAPI's
+/// packet QPC when GetBuffer provided one; otherwise `now` minus queue age.
+fn audio_capture_time(qs: &[Vec<f32>], heads: &[i64]) -> i64 {
+    let now = crate::rtc::qpc_now_100ns();
+    qs.iter()
+        .zip(heads)
+        .filter(|(q, _)| !q.is_empty())
+        .map(|(q, &head)| {
+            if head != 0 {
+                head
+            } else {
+                crate::media::audio::capture_time_100ns(now, q.len(), 2, RATE)
+            }
+        })
+        .min()
+        .unwrap_or(now)
 }
 
 /// Active WASAPI render sessions as `(pid, exe basename, display name)` for the audio picker.
