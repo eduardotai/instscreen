@@ -67,4 +67,4 @@ A chave (`#k=` / legado `#t=`) **nunca** vai na URL do Worker: só o id de rota 
 
 Para não pagar overage do Cloudflare Realtime, rode o binário em `sfu/` no VPS (`PUBLIC_IP=189.24.45.48`) atrás de Caddy em `https://rele.instscreen.com.br`. Instruções, unit systemd e variáveis: [`sfu/README.md`](sfu/README.md).
 
-`worker/wrangler.jsonc` já aponta para esse relé (`REALTIME_API_BASE=https://rele.instscreen.com.br/v1`, `BUDGET_GB_LIMIT=7500`). Um `wrangler deploy` a partir do git **não** deve reverter para Cloudflare Realtime. Use o mesmo `REALTIME_APP_ID` / `REALTIME_APP_SECRET` que `SFU_APP_ID` / `SFU_APP_SECRET`. Clientes v0.12.0–v0.12.5 não mudam.
+`worker/wrangler.jsonc` já aponta para esse relé (`REALTIME_API_BASE=https://rele.instscreen.com.br/v1`, `BUDGET_GB_LIMIT=7500`). Um `wrangler deploy` a partir do git **não** deve reverter para Cloudflare Realtime. Use o mesmo `REALTIME_APP_ID` / `REALTIME_APP_SECRET` que `SFU_APP_ID` / `SFU_APP_SECRET`. Clientes v0.12.0–v0.12.6 não mudam.

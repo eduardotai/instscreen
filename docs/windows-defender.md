@@ -32,7 +32,7 @@ This matches the usual shape: a new unsigned Rust GUI `.exe` with no VERSIONINFO
 or application manifest, plus legitimate features that overlap malware
 heuristics (global hotkeys, screen capture, HTTPS self-update that replaces the
 running `.exe`). There is no packer (no UPX) and no Run/Startup persistence.
-From v0.12.5 the release also ships an Inno Setup per-user installer
+From v0.12.6 the release also ships an Inno Setup per-user installer
 (`instscreen-setup.exe`); Defender scans that binary in the same gate.
 
 After embedding VERSIONINFO + manifest + icon, a fresh release build on the

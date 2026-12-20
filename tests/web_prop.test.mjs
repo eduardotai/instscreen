@@ -800,7 +800,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.5</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.6</);
   assert.match(
     INDEX_HTML,
     /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
@@ -854,6 +854,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## v0\.12\.6/m);
   assert.match(changelog, /^## v0\.12\.5/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
@@ -864,6 +865,8 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(changelog, /Parar transmissão/);
   assert.match(changelog, /relé cifrado/);
   assert.match(changelog, /VERSIONINFO/);
+  assert.match(changelog, /jitterBufferTarget/);
+  assert.match(changelog, /lip-sync/);
   assert.equal(/nada passa por servidor/i.test(changelog), false);
 
   const iss = fs.readFileSync(path.join(ROOT, "packaging/windows/instscreen.iss"), "utf8");
@@ -878,7 +881,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(iss, /OutputBaseFilename=instscreen-setup/);
   assert.match(iss, /\{localappdata\}\\instScreen/);
   assert.match(iss, /SetupIconFile=instscreen\.ico/);
-  assert.match(iss, /MyAppVersion "0\.12\.5"/);
+  assert.match(iss, /MyAppVersion "0\.12\.6"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);

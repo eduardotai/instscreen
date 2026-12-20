@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.12.6
+
+Stream audio stays in sync with the picture: Opus is stamped on the same
+capture QPC timeline as H.264, capture and peer queues cannot grow past
+~40 ms, and Chromium/Opera viewers (P2P and SFU) use a zero jitter-buffer
+target instead of the default 100–400 ms audio delay.
+
+**What is true in this release**
+
+- Host audio writes `qpc.instant(capture_time)` and `playout_delay(0, 0)`,
+  matching video, so RTCP Sender Reports / abs-capture-time can lip-sync.
+  Capture time comes from WASAPI `GetBuffer` QPC (or `now` minus queue age).
+- At most two Opus packets per peer and two WASAPI PCM frames (~40 ms);
+  extras are dropped. Trimmed PCM skips the RTP clock by the discarded
+  samples so remaining packets stay on the capture timeline.
+- WASAPI `IAudioClient::Initialize` requests 0 / 20 / 40 ms (engine
+  period) instead of 100 ms. Linux PipeWire keeps three in-flight frames
+  and skips RTP when a frame is dropped.
+- The browser viewer sets `jitterBufferTarget` / `playoutDelayHint` to 0
+  on both P2P and SFU tracks and re-applies that from `getStats`.
+- GitHub Releases still publish `instscreen-setup.exe`, `instscreen.exe`,
+  `instscreen-linux-x86_64.tar.gz`, and `SHA256SUMS.txt` as in v0.12.5.
+  The SFU VPS binary and signaling Worker do not need a deploy for this
+  fix; the desktop app and `web/` (GitHub Pages) do.
+
+**What this release does not claim**
+
+- Video does not skip every server. The landing copy never claims otherwise.
+- A live relay stream is not exercised in CI (unit, property, Miniflare
+  and a mocked SFU mint are).
+- The in-app updater still replaces the running `instscreen.exe` (portable
+  and installed copies); it does not download the installer.
+
+**Windows signing**
+
+Code signing policy: https://github.com/eduardotai/instscreen#code-signing-policy
+https://instscreen.com.br/#code-signing-policy
+
+Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+
+Paste the updated `.signpath/artifact-configuration.xml` (`*.exe`, product
+instScreen, version from the tag) into the SignPath project before tagging so
+both `instscreen.exe` and `instscreen-setup.exe` can be approved.
+
+### PRs
+
+- #74 lip-sync stream audio with video capture clock; ship as 0.12.6
+
 ## v0.12.5
 
 Windows installer (Inno Setup, per-user, Brazilian Portuguese), a live-room
