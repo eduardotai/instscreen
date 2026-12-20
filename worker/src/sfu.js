@@ -1,6 +1,6 @@
 /** Cloudflare Realtime Connection API client. App Secret never leaves this Worker. */
 
-import { estimateEgressBytes, json } from "./protocol.js";
+import { clientIp, estimateEgressBytes, json } from "./protocol.js";
 
 /** Code fallback only. Production is pinned in wrangler.jsonc to the Hostinger SP VPS. */
 export const CF_API_DEFAULT = "https://rtc.live.cloudflare.com/v1";
@@ -79,6 +79,15 @@ export function playReserveBytes() {
   return estimateEgressBytes(PLAY_RESERVE_KBPS, PLAY_RESERVE_SECONDS, 1);
 }
 
+function extractAuth(request, body) {
+  if (body && typeof body.auth === "string" && body.auth) return body.auth;
+  const header = request.headers.get("X-Instscreen-Auth");
+  if (header) return header.trim();
+  const bearer = request.headers.get("Authorization") || "";
+  if (bearer.toLowerCase().startsWith("bearer ")) return bearer.slice(7).trim();
+  return "";
+}
+
 /**
  * Mint a publisher or subscriber session. `room` is the Durable Object stub.
  * Returns a JSON Response (never includes the App Secret).
@@ -112,6 +121,28 @@ export async function handleSfu(request, env, roomId, origin) {
 
   const body = await request.json().catch(() => ({}));
   const action = String(body.action || "").toLowerCase();
+  if (!["publish", "play", "answer"].includes(action)) {
+    return json({ error: "action=publish|play|answer" }, 400, origin);
+  }
+
+  const auth = extractAuth(request, body);
+  const ip = clientIp(request);
+  const guardRes = await stub.fetch(
+    new Request("https://room/sfu-guard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        auth,
+        ip,
+        sessionId: action === "answer" ? String(body.sessionId || "") : undefined,
+      }),
+    }),
+  );
+  const guard = await guardRes.json().catch(() => ({}));
+  if (!guardRes.ok) {
+    return json(guard, guardRes.status, origin);
+  }
 
   if (action === "publish") {
     if (!snap.ok) {
@@ -143,6 +174,7 @@ export async function handleSfu(request, env, roomId, origin) {
           sessionId,
           video: TRACK_VIDEO,
           audio: local.some((t) => t.trackName === TRACK_AUDIO) ? TRACK_AUDIO : null,
+          authHash: guard.authHash,
         }),
       }),
     );
@@ -161,8 +193,7 @@ export async function handleSfu(request, env, roomId, origin) {
     if (!snap.ok) {
       return json({ error: "orçamento do relé esgotado este mês", budget_ok: false }, 429, origin);
     }
-    const pubRes = await stub.fetch(new Request("https://room/publisher"));
-    const pub = await pubRes.json().catch(() => ({}));
+    const pub = guard.publisher || {};
     if (!pub.sessionId) {
       return json({ error: "host ainda não publicou no relé", need_publish: true }, 409, origin);
     }
@@ -172,6 +203,13 @@ export async function handleSfu(request, env, roomId, origin) {
       remote.push({ location: "remote", sessionId: pub.sessionId, trackName: pub.audio });
     }
     const added = await tracksNew(env, sessionId, { tracks: remote });
+    await stub.fetch(
+      new Request("https://room/sfu-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      }),
+    );
     await budget.add(playReserveBytes());
     return json(
       {
@@ -185,15 +223,12 @@ export async function handleSfu(request, env, roomId, origin) {
     );
   }
 
-  if (action === "answer") {
-    const sessionId = String(body.sessionId || "");
-    const sd = body.sessionDescription;
-    if (!sessionId || !sd || typeof sd.sdp !== "string") {
-      return json({ error: "sessionId e sessionDescription obrigatórios" }, 400, origin);
-    }
-    await renegotiate(env, sessionId, sd);
-    return json({ ok: true }, 200, origin);
+  // action === "answer"
+  const sessionId = String(body.sessionId || "");
+  const sd = body.sessionDescription;
+  if (!sessionId || !sd || typeof sd.sdp !== "string") {
+    return json({ error: "sessionId e sessionDescription obrigatórios" }, 400, origin);
   }
-
-  return json({ error: "action=publish|play|answer" }, 400, origin);
+  await renegotiate(env, sessionId, sd);
+  return json({ ok: true }, 200, origin);
 }

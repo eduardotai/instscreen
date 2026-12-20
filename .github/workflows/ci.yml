@@ -1,5 +1,7 @@
 # Runs tests and clippy on master and PRs (dev profile, no debuginfo, lld-link).
 name: ci
+permissions:
+  contents: read
 on:
   push:
     branches: [master]

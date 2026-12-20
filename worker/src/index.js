@@ -69,7 +69,7 @@ export default {
       const stub = env.ROOM.getByName(path.roomId);
       if (request.headers.get("Upgrade") === "websocket") {
         const role = parseRole(url);
-        if (role.error) return json({ error: role.error }, 400, origin);
+        if (role.error) return json({ error: role.error }, role.status || 400, origin);
         return stub.fetch(request);
       }
       if (request.method === "GET") {

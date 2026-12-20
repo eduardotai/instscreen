@@ -83,12 +83,55 @@ pub fn is_own_signal_url(u: &str) -> bool {
         || u.starts_with("ws://[::1]")
 }
 
+/// Standard RFC 2104 HMAC-SHA256 using `sha2::Sha256` (zero extra dependencies).
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer.finalize().into()
+}
+
+/// Key-derived host authentication token for the signaling Durable Object.
+/// The Worker never sees the raw fragment key; it stores `SHA-256(auth)`.
+pub fn host_auth_token(room: &str, token: &str) -> String {
+    let msg = format!("instscreen/v3/host-auth/{room}");
+    hex_encode(&hmac_sha256(token.as_bytes(), msg.as_bytes()))
+}
+
+/// Key-derived authentication token for the SFU relay mint endpoints.
+pub fn sfu_auth_token(room: &str, token: &str) -> String {
+    let msg = format!("instscreen/v3/sfu-auth/{room}");
+    hex_encode(&hmac_sha256(token.as_bytes(), msg.as_bytes()))
+}
+
 pub fn signal_ws_url(base: &str, room: &str, role: &str, vid: Option<&str>) -> String {
     let base = base.trim().trim_end_matches('/');
     match vid {
         Some(v) => format!("{base}/r/{room}?role={role}&vid={v}"),
         None => format!("{base}/r/{room}?role={role}"),
     }
+}
+
+pub fn signal_host_ws_url(base: &str, room: &str, token: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    let auth = host_auth_token(room, token);
+    format!("{base}/r/{room}?role=host&auth={auth}")
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -585,13 +628,14 @@ impl Relay {
         let mut threads = Vec::new();
         let mut idx = 0usize;
         if has_worker {
-            let (url, stop_run, handler, connected2, seen, room_id) = (
+            let (url, stop_run, handler, connected2, seen, room_id, token) = (
                 cfg.signal_url.clone(),
                 stop.clone(),
                 handler.clone(),
                 connected.clone(),
                 seen.clone(),
                 room.id.clone(),
+                room.token.clone(),
             );
             let i = idx;
             idx += 1;
@@ -601,7 +645,9 @@ impl Relay {
                 &connected2,
                 i,
                 move |set_ok| {
-                    host_loop_worker(&url, &room_id, &key, &handler, &stop_run, &seen, set_ok)
+                    host_loop_worker(
+                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, set_ok,
+                    )
                 },
             )?);
         }
@@ -785,16 +831,18 @@ fn accept_envelope(
     Some(env)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn host_loop_worker(
     base: &str,
     room: &str,
+    token: &str,
     key: &[u8; 32],
     handler: &Handler,
     stop: &AtomicBool,
     seen: &Mutex<Vec<String>>,
     set_connected: &dyn Fn(bool),
 ) -> Result<()> {
-    let url = signal_ws_url(base, room, "host", None);
+    let url = signal_host_ws_url(base, room, token);
     let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
     set_timeout(&ws, Some(Duration::from_millis(250)));
     set_connected(true);
@@ -1204,5 +1252,26 @@ mod tests {
             Some(&b"offer"[..])
         );
         assert!(open_aad(&k, aad_host_v3("outra").as_bytes(), &sealed).is_none());
+    }
+
+    #[test]
+    fn hmac_sha256_rfc4231_and_auth_tokens() {
+        // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex_encode(&mac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        let h1 = host_auth_token("sala1", "segredo");
+        let s1 = sfu_auth_token("sala1", "segredo");
+        let h2 = host_auth_token("sala2", "segredo");
+        assert_eq!(h1.len(), 64);
+        assert_eq!(s1.len(), 64);
+        assert_ne!(h1, s1);
+        assert_ne!(h1, h2);
+        assert_eq!(
+            signal_host_ws_url(DEFAULT_SIGNAL_URL, "sala1", "segredo"),
+            format!("wss://sinal.instscreen.com.br/r/sala1?role=host&auth={h1}")
+        );
     }
 }

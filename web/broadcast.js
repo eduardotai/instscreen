@@ -246,7 +246,7 @@
             action: "publish",
             sessionDescription: { type: sfuPc.localDescription.type, sdp: sfuPc.localDescription.sdp },
             tracks,
-          });
+          }, 12000, token);
           await sfuPc.setRemoteDescription(minted.sessionDescription);
         } catch (e) {
           try { if (sfuPc) sfuPc.close(); } catch {}
@@ -315,7 +315,7 @@
               action: "answer",
               sessionId: body.sessionId,
               sessionDescription: body.sessionDescription,
-            });
+            }, 12000, token);
             return { ok: true };
           } catch (e) {
             return { error: (e && e.message) || "resposta do relé recusada." };
@@ -338,7 +338,7 @@
         }
         if ((plan.switchNew || body.fallback) && sfuPc && body.sframe !== false && !body.force_p2p) {
           try {
-            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" });
+            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" }, 12000, token);
             if (minted && minted.sessionId && minted.sessionDescription) {
               return {
                 relay: true,

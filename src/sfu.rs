@@ -105,36 +105,43 @@ pub fn probe_sfu(signal_url: &str) -> Result<(bool, bool)> {
 pub fn mint_publish(
     signal_url: &str,
     room: &str,
+    token: &str,
     offer: &Value,
     tracks: &[Value],
 ) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
+    let auth = crate::relay::sfu_auth_token(room, token);
     post_json(
         &url,
         &serde_json::json!({
             "action": "publish",
+            "auth": auth,
             "sessionDescription": offer,
             "tracks": tracks,
         }),
     )
 }
 
-pub fn mint_play(signal_url: &str, room: &str) -> Result<Value> {
+pub fn mint_play(signal_url: &str, room: &str, token: &str) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
-    post_json(&url, &serde_json::json!({ "action": "play" }))
+    let auth = crate::relay::sfu_auth_token(room, token);
+    post_json(&url, &serde_json::json!({ "action": "play", "auth": auth }))
 }
 
 pub fn mint_answer(
     signal_url: &str,
     room: &str,
+    token: &str,
     session_id: &str,
     answer: &Value,
 ) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
+    let auth = crate::relay::sfu_auth_token(room, token);
     post_json(
         &url,
         &serde_json::json!({
             "action": "answer",
+            "auth": auth,
             "sessionId": session_id,
             "sessionDescription": answer,
         }),

@@ -34,6 +34,9 @@ Prioridade = impacto × risco × alinhamento com o PRD. Status: feito / aberto /
 | 2026-11-28 | Servidor / web | Sons, ensurdecer e faixa "Assistir" também em `web/servidor.html` | P | aberto |
 | 2026-12-02 | Visual / UX | Aba Configurações (Perfil & Privacidade, Áudio & Voz, Transmissão & Replay, Atalhos & Rede); modal do servidor em abas; Canais × Social na barra lateral | G | feito (UI overhaul) |
 | 2026-12-02 | Código | `src/app.rs` dividido em `src/app/*`; clippy `-D warnings` no CI | M | feito (UI overhaul) |
+| 2026-12-19 | Segurança / Worker | Autenticação HMAC derivada da chave da sala para `role=host` e endpoints SFU (`publish`/`play`/`answer`), vínculo `sessionId`→sala e rate limit por IP/sala | M | feito |
+| 2026-12-19 | Segurança / E2EE | E2EE de vídeo fail-closed em `src/media/e2ee.rs` (descarta frame malformado e pede keyframe em vez de enviar em claro) + `serde_json >= 1.0.157` | P | feito |
+| 2026-12-19 | CI / Docs | `permissions: contents: read` em `ci.yml`, testes web em `pages.yml` antes do deploy e requisitos Rust >= 1.95 / GStreamer >= 1.28 em `AGENTS.md` | P | feito |
 
 ## Feito
 

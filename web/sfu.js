@@ -23,16 +23,29 @@ function sfuEndpoint(signalUrl, room) {
   return http + "/r/" + encodeURIComponent(room) + "/sfu";
 }
 
-async function sfuFetch(signalUrl, room, body, timeoutMs) {
+async function sfuAuthToken(room, token) {
+  const te = new TextEncoder();
+  const k = await crypto.subtle.importKey("raw", te.encode(String(token)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, te.encode(`instscreen/v3/sfu-auth/${room}`)));
+  let hex = "";
+  for (let i = 0; i < sig.length; i++) hex += sig[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+async function sfuFetch(signalUrl, room, body, timeoutMs, token) {
   const url = sfuEndpoint(signalUrl, room);
   if (!url) throw new Error("servidor de sinalização inválido");
+  let payload = body;
+  if (body && token && !body.auth) {
+    payload = { ...body, auth: await sfuAuthToken(room, token) };
+  }
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
   try {
     const r = await fetch(url, {
-      method: body ? "POST" : "GET",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      method: payload ? "POST" : "GET",
+      headers: payload ? { "Content-Type": "application/json" } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
       signal: ctrl.signal,
     });
     const data = await r.json().catch(() => ({}));
@@ -71,5 +84,5 @@ function sfuPlan(n, sfuOk) {
 
 window.instscreenSfu = {
   DIRECT_SLOTS, SWITCH_ALL_AT, PREPUBLISH_AT,
-  signalHttpUrl, sfuEndpoint, sfuFetch, sfuHealth, sfuPlan,
+  signalHttpUrl, sfuEndpoint, sfuAuthToken, sfuFetch, sfuHealth, sfuPlan,
 };

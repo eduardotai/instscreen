@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { webcrypto, createHash } from "node:crypto";
+import { webcrypto, createHash, createHmac } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -75,7 +75,7 @@ function loadRelaySandbox(MockWebSocket) {
     clearInterval,
   });
   // Append an internal export hook so we test the REAL file-scoped functions without duplicating them.
-  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, SIGNAL_URL, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal, hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, isSignalUrl };`;
+  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, SIGNAL_URL, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal, hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, isSignalUrl, hostAuthToken, sfuAuthToken };`;
   vm.runInContext(instrumented, ctx, { filename: "web/relay.js" });
   return { window: win, ...win.__test };
 }
@@ -1078,3 +1078,32 @@ test("release workflow stages a flat dist/ matching landing download names", () 
   }
 });
 
+
+test("web/relay.js and web/sfu.js HMAC auth tokens match RFC 2104 SHA-256", async () => {
+  const r = loadRelaySandbox(class {});
+  const h = await r.hostAuthToken("sala1", "segredo");
+  const s = await r.sfuAuthToken("sala1", "segredo");
+  const expH = createHmac("sha256", "segredo").update("instscreen/v3/host-auth/sala1").digest("hex");
+  const expS = createHmac("sha256", "segredo").update("instscreen/v3/sfu-auth/sala1").digest("hex");
+  assert.equal(h, expH);
+  assert.equal(s, expS);
+  assert.equal(
+    r.signalWsUrl("wss://sinal.instscreen.com.br", "sala1", "host", null, h),
+    `wss://sinal.instscreen.com.br/r/sala1?role=host&auth=${expH}`,
+  );
+
+  const SFU_SRC = fs.readFileSync(path.join(WEB_DIR, "sfu.js"), "utf8");
+  const win = {};
+  const ctx = vm.createContext({
+    window: win,
+    crypto: webcrypto,
+    TextEncoder,
+    Uint8Array,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+  });
+  vm.runInContext(SFU_SRC, ctx, { filename: "web/sfu.js" });
+  assert.equal(await win.instscreenSfu.sfuAuthToken("sala1", "segredo"), expS);
+});

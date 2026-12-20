@@ -98,9 +98,22 @@ function hexDecode(s) {
 }
 function aadHostV3(room) { return `instscreen/v3/${room}/h`; }
 function aadViewerV3(room, vid) { return `instscreen/v3/${room}/v/${vid}`; }
-function signalWsUrl(base, room, role, vid) {
+async function hmacSha256Hex(secret, message) {
+  const k = await crypto.subtle.importKey("raw", te.encode(String(secret)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hexEncode(new Uint8Array(await crypto.subtle.sign("HMAC", k, te.encode(String(message)))));
+}
+function hostAuthToken(room, token) {
+  return hmacSha256Hex(token, `instscreen/v3/host-auth/${room}`);
+}
+function sfuAuthToken(room, token) {
+  return hmacSha256Hex(token, `instscreen/v3/sfu-auth/${room}`);
+}
+function signalWsUrl(base, room, role, vid, auth) {
   const b = String(base || SIGNAL_URL).replace(/\/+$/, "");
-  return vid ? `${b}/r/${room}?role=${role}&vid=${vid}` : `${b}/r/${room}?role=${role}`;
+  let q = `role=${role}`;
+  if (vid) q += `&vid=${vid}`;
+  if (auth) q += `&auth=${encodeURIComponent(auth)}`;
+  return `${b}/r/${room}?${q}`;
 }
 function isSignalUrl(u) {
   if (typeof u !== "string") return false;
@@ -316,7 +329,8 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl) => {
       while (!state.stopped) {
         let ws = null, ping = null;
         try {
-          ws = await workerOpen(signalWsUrl(own, room, "host"));
+          const auth = await hostAuthToken(room, token);
+          ws = await workerOpen(signalWsUrl(own, room, "host", null, auth));
           if (state.stopped) { try { ws.close(); } catch {} return; }
           const openedAt = Date.now();
           state.conns.set("worker", { ws });

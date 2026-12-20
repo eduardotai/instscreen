@@ -217,10 +217,10 @@ fn annex_b_nals(data: &[u8], steal_zero_prefix: bool) -> Vec<(&[u8], &[u8])> {
 /// Encrypt VCL/SEI NAL payloads of an Annex-B access unit. Start codes + NAL headers stay clear.
 /// Subsequent start codes are always 3-byte so a ciphertext that ends in `0x00` is not parsed
 /// as the next `00 00 00 01`.
-pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Vec<u8> {
+pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Option<Vec<u8>> {
     let nals = annex_b_nals(au, true);
     if nals.is_empty() {
-        return au.to_vec();
+        return None;
     }
     let mut out = Vec::with_capacity(au.len() + nals.len() * 48);
     let mut idx = 0u8;
@@ -245,13 +245,13 @@ pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Vec<u8> {
             out.extend_from_slice(nal);
         }
     }
-    out
+    Some(out)
 }
 
 pub fn unprotect_annex_b(c: &FrameCryptor, au: &[u8]) -> Option<Vec<u8>> {
     let nals = annex_b_nals(au, false);
     if nals.is_empty() {
-        return Some(au.to_vec());
+        return None;
     }
     let mut out = Vec::with_capacity(au.len());
     let mut idx = 0u8;
@@ -352,11 +352,11 @@ pub fn looks_annex_b(data: &[u8]) -> bool {
             || (data[0] == 0 && data[1] == 0 && data[2] == 1))
 }
 
-pub fn protect_video(c: &FrameCryptor, data: &[u8], counter: u64) -> Vec<u8> {
+pub fn protect_video(c: &FrameCryptor, data: &[u8], counter: u64) -> Option<Vec<u8>> {
     if looks_annex_b(data) {
         protect_annex_b(c, data, counter)
     } else {
-        protect_avcc(c, data, counter).unwrap_or_else(|| data.to_vec())
+        protect_avcc(c, data, counter)
     }
 }
 
@@ -424,7 +424,7 @@ mod tests {
     fn annex_b_hides_slice_keeps_sps() {
         let c = FrameCryptor::new("tok");
         let au = sample_au();
-        let prot = protect_annex_b(&c, &au, 7);
+        let prot = protect_annex_b(&c, &au, 7).unwrap();
         assert!(
             prot.windows(4)
                 .any(|w| w == [0, 0, 0, 1] || w[..3] == [0, 0, 1])
@@ -472,7 +472,7 @@ mod tests {
     fn protect_video_detects_annex_b() {
         let c = FrameCryptor::new("det");
         let au = sample_au();
-        let p = protect_video(&c, &au, 1);
+        let p = protect_video(&c, &au, 1).unwrap();
         let back = unprotect_video(&c, &p).unwrap();
         assert_eq!(nal_bodies(&back), nal_bodies(&au));
     }
@@ -481,7 +481,7 @@ mod tests {
     fn last_nal_trailing_zero_payload_roundtrips() {
         let c = FrameCryptor::new("A0aa");
         let au = vec![0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0, 0, 1, 0x65, 0];
-        let prot = protect_annex_b(&c, &au, 0);
+        let prot = protect_annex_b(&c, &au, 0).unwrap();
         let back = unprotect_annex_b(&c, &prot).unwrap();
         assert_eq!(annex_b_payloads(&back), annex_b_payloads(&au));
         assert_eq!(back, au);
@@ -496,7 +496,7 @@ mod tests {
             let mut au = vec![0, 0, 0, 1, 0x65, 0x88];
             au.extend_from_slice(&[ctr as u8 | 1; 24]);
             au.extend_from_slice(&[0, 0, 1, 0x41, 0x01, 0x02, 0x03]);
-            let prot = protect_annex_b(&c, &au, ctr);
+            let prot = protect_annex_b(&c, &au, ctr).unwrap();
             let back = unprotect_annex_b(&c, &prot).expect("decrypt with trailing 0x00");
             assert_eq!(back, au, "ctr={ctr}");
         }
@@ -509,7 +509,7 @@ mod tests {
         for ctr in 0..40u64 {
             let mut au = vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65];
             au.extend_from_slice(&[ctr as u8; 64]);
-            let prot = protect_annex_b(&c, &au, ctr);
+            let prot = protect_annex_b(&c, &au, ctr).unwrap();
             let vcl = annex_b_nals(&prot, false)
                 .into_iter()
                 .find(|(_, n)| n.first().copied().unwrap_or(0) & 0x1f == 5)
@@ -528,7 +528,7 @@ mod tests {
             let mut au = vec![0, 0, 0, 1, 0x65, 0x88];
             au.extend_from_slice(&[ctr as u8 | 1; 24]);
             au.extend_from_slice(&[0, 0, 1, 0x41, 0x01, 0x02, 0x03]);
-            let prot = protect_annex_b(&c, &au, ctr);
+            let prot = protect_annex_b(&c, &au, ctr).unwrap();
             let mut rebuilt = Vec::new();
             for (_, nal) in crate::media::encoder::nals(&prot) {
                 rebuilt.extend_from_slice(&[0, 0, 1]);
@@ -537,5 +537,18 @@ mod tests {
             let back = unprotect_annex_b(&c, &rebuilt).expect("decrypt after nals() strip");
             assert_eq!(nal_bodies(&back), nal_bodies(&au), "ctr={ctr}");
         }
+    }
+
+    #[test]
+    fn fail_closed_on_malformed_or_non_nal_frames() {
+        let c = FrameCryptor::new("strict");
+        // Empty and plaintext junk without start codes must fail closed (None), never pass through.
+        assert!(protect_annex_b(&c, &[], 1).is_none());
+        assert!(protect_annex_b(&c, b"not-annex-b-plaintext", 1).is_none());
+        assert!(unprotect_annex_b(&c, &[]).is_none());
+        assert!(unprotect_annex_b(&c, b"not-annex-b-plaintext").is_none());
+        // Truncated/invalid AVCC length prefix must also fail closed instead of returning plaintext.
+        assert!(protect_video(&c, &[0xff, 0xff, 0xff, 0xff, 0x65, 1, 2], 1).is_none());
+        assert!(protect_video(&c, b"plain", 1).is_none());
     }
 }
