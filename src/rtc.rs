@@ -755,6 +755,7 @@ impl Hub {
 
     /// Private stream and `name` not accepted yet: keeps them in the waiting list and returns
     /// what their viewer shows while it asks again. None: let them in.
+    #[cfg(test)]
     pub fn knock(&self, name: &str) -> Option<String> {
         self.knock_with_cid(name, "")
     }
@@ -2000,7 +2001,10 @@ mod tests {
         hub2.kick(id1);
         assert!(hub2.admit("Amigo", "cidamigo1", true).is_err());
         assert!(hub2.admit("Amigo", "cidamigo2", true).is_ok());
-        assert!(hub2.try_note_relay_viewer("Amigo", "cidamigo1", "s3").is_err());
+        assert!(
+            hub2.try_note_relay_viewer("Amigo", "cidamigo1", "s3")
+                .is_err()
+        );
     }
 
     #[test]
