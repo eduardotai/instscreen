@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.10
+
+- Browsers watching the app through the relay get every frame. They only showed
+  full frames, one every 2 seconds: they find where a frame starts in data that is
+  encrypted here, so the app now marks it. The host must update; viewers, the relay
+  server and the Worker do not change.
+
 ## v0.12.9
 
 Fixes laggy streams and black screens on the relay. The relay server (SFU) must

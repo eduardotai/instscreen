@@ -273,6 +273,12 @@ pub(crate) fn has_name(list: &[String], name: &str) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// Goes before every relay frame. Browsers find where a frame starts by reading the slice header,
+/// which is encrypted here, so without this they only showed the frames that begin with an SPS
+/// (keyframes, one every 2 s). It is an access unit delimiter wrapped in a STAP-A packet, because
+/// str0m throws bare delimiters away; receivers unwrap it like any other STAP-A.
+const FRAME_START: &[u8] = &[0, 0, 0, 1, 24, 0, 2, 9, 0xf0];
+
 /// A viewer still getting in.
 struct Joining {
     id: u64,
@@ -793,7 +799,8 @@ impl Hub {
                 };
                 let enc = sfu_payload.get_or_insert_with(|| {
                     let n = self.sframe_ctr.fetch_add(1, Relaxed);
-                    crate::media::e2ee::protect_annex_b(c, &data, n).map(Arc::from)
+                    crate::media::e2ee::protect_annex_b(c, &data, n)
+                        .map(|au| [FRAME_START, &au].concat().into())
                 });
                 let Some(buf) = enc.as_ref() else {
                     // Fail closed: never transmit unencrypted video; wait for a fresh keyframe.
@@ -1873,6 +1880,27 @@ mod tests {
         assert!(hub.admit("Leo", "cidleo001", true).is_err());
         drop(seat);
         assert!(hub.admit("Leo", "cidleo001", true).is_ok());
+    }
+
+    #[test]
+    fn relay_frames_start_with_a_delimiter() {
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.configure_sfu(String::new(), "sala".into(), "link".into(), "segredo");
+        let (mut peer, rx) = test_peer(0);
+        peer.sframe = true;
+        hub.peers.lock().unwrap().push(peer);
+        hub.peer_count.store(1, Relaxed);
+        hub.send_video(vec![0, 0, 0, 1, 0x41, 0x9a, 1, 2, 3].into(), 0, false);
+        let Ok(Msg::Video(au, ..)) = rx.try_recv() else {
+            panic!("no frame")
+        };
+        let nals: Vec<_> = crate::media::encoder::nals(&au).collect();
+        assert_eq!(nals[0], (24, &[24u8, 0, 2, 9, 0xf0][..]));
+        // Unwrapped by the receiver, the delimiter does not get in the way of decryption.
+        let got = [&[0, 0, 0, 1, 9, 0xf0][..], &au[FRAME_START.len()..]].concat();
+        let c = crate::media::e2ee::FrameCryptor::new("link");
+        let plain = crate::media::e2ee::unprotect_annex_b(&c, &got).unwrap();
+        assert!(plain.ends_with(&[0x41, 0x9a, 1, 2, 3]));
     }
 
     #[test]
