@@ -193,12 +193,13 @@ struct RelayViewer {
     confirmed: Instant,
 }
 
-/// Same viewer coming back? By id when both sides have one, else by name.
+/// Same viewer coming back? By id when either side has one (an empty id must never hijack a
+/// seated viewer's slot by name); by name only when both sides are legacy clients without ids.
 fn same_viewer(cid: &str, name: &str, other_cid: &str, other_name: &str) -> bool {
-    if cid.is_empty() || other_cid.is_empty() {
+    if cid.is_empty() && other_cid.is_empty() {
         name.eq_ignore_ascii_case(other_name)
     } else {
-        cid == other_cid
+        !cid.is_empty() && cid == other_cid
     }
 }
 
@@ -252,8 +253,8 @@ pub struct Hub {
     /// Private: only names the streamer accepted get in; the others wait in `pending`.
     pub private: AtomicBool,
     allowed: Mutex<Vec<String>>,
-    /// Names knocking (and when they last asked): their viewer asks again every few seconds.
-    pending: Mutex<Vec<(String, Instant)>>,
+    /// Names knocking `(name, cid, at)`: their viewer asks again every few seconds.
+    pending: Mutex<Vec<(String, String, Instant)>>,
     next_id: AtomicU64,
     pub max_peers: Mutex<usize>,
     /// Upload budget in kbps (0 = unknown, rely on BWE only).
@@ -264,6 +265,8 @@ pub struct Hub {
     sfu: Mutex<SfuCtl>,
     cryptor: Mutex<Option<crate::media::e2ee::FrameCryptor>>,
     sframe_ctr: AtomicU64,
+    /// Bumped whenever the SFU media key changes so an in-flight publisher discards stale sessions.
+    key_gen: AtomicU64,
     /// Media key now in use when it is no longer the one in the link (someone was removed).
     rotated_key: Mutex<Option<String>>,
     relay_viewers: Mutex<Vec<RelayViewer>>,
@@ -272,12 +275,6 @@ pub struct Hub {
 pub(crate) fn has_name(list: &[String], name: &str) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
-
-/// Goes before every relay frame. Browsers find where a frame starts by reading the slice header,
-/// which is encrypted here, so without this they only showed the frames that begin with an SPS
-/// (keyframes, one every 2 s). It is an access unit delimiter wrapped in a STAP-A packet, because
-/// str0m throws bare delimiters away; receivers unwrap it like any other STAP-A.
-const FRAME_START: &[u8] = &[0, 0, 0, 1, 24, 0, 2, 9, 0xf0];
 
 /// A viewer still getting in.
 struct Joining {
@@ -321,6 +318,7 @@ impl Hub {
             sfu: Mutex::new(SfuCtl::default()),
             cryptor: Mutex::new(None),
             sframe_ctr: AtomicU64::new(1),
+            key_gen: AtomicU64::new(0),
             rotated_key: Mutex::new(None),
             relay_viewers: Mutex::new(Vec::new()),
         })
@@ -335,6 +333,7 @@ impl Hub {
             g.room = room;
         }
         *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&token));
+        self.key_gen.fetch_add(1, Relaxed);
     }
 
     pub fn wants_relay(&self) -> bool {
@@ -382,6 +381,33 @@ impl Hub {
         });
     }
 
+    fn is_viewer_banned(&self, name: &str, cid: &str) -> bool {
+        has_name(&self.banned.lock().unwrap(), name)
+            || (!cid.is_empty() && self.banned_ids.lock().unwrap().iter().any(|b| b == cid))
+    }
+
+    /// Checks that the stream is still open and the viewer was not banned while their relay setup
+    /// was in flight, then records their relay session and returns any rotated media key.
+    pub fn try_note_relay_viewer(
+        &self,
+        name: &str,
+        cid: &str,
+        session: &str,
+    ) -> Result<Option<String>, String> {
+        let clean = clean_name(name);
+        let clean_id = clean_cid(cid);
+        if self.closed.load(Relaxed) {
+            return Err("A transmissão terminou.".into());
+        }
+        if self.is_viewer_banned(&clean, clean_id) {
+            return Err(
+                "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
+            );
+        }
+        self.note_relay_viewer(name, cid, session);
+        Ok(self.rotated_media_key())
+    }
+
     /// Is this play session one of our current relay viewers?
     pub fn has_relay_session(&self, session: &str) -> bool {
         self.relay_viewers
@@ -403,9 +429,7 @@ impl Hub {
     ) -> Result<JoinGuard<'_>, String> {
         let name = clean_name(name);
         let cid = clean_cid(cid);
-        if has_name(&self.banned.lock().unwrap(), &name)
-            || self.banned_ids.lock().unwrap().iter().any(|b| b == cid)
-        {
+        if self.is_viewer_banned(&name, cid) {
             return Err(
                 "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
             );
@@ -631,6 +655,16 @@ impl Hub {
         rtc + self.relay_viewers.lock().unwrap().len()
     }
 
+    /// Total video/audio egress kbps across all active transports (direct viewers + SFU publisher).
+    pub fn total_sent_kbps(&self) -> u32 {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.info.lock().unwrap().sent_kbps)
+            .sum()
+    }
+
     /// Bitrate the encoder should use now (D6, D8).
     pub fn target_kbps(&self) -> u32 {
         // Every stream we upload: direct viewers plus the one copy that goes to the relay.
@@ -644,9 +678,9 @@ impl Hub {
                 i.connected.then_some(i.bwe_kbps)
             })
             .collect();
-        let fanout = self.sfu.lock().unwrap().publisher_up;
-        let upload =
-            crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
+        // `bwes` already counts actual uploaded streams (not relay viewers), so the configured
+        // upload budget still caps direct + SFU uplink cleanly.
+        let upload = *self.upload_kbps.lock().unwrap();
         target_kbps(*self.preset_kbps.lock().unwrap(), &bwes, upload, bwes.len())
     }
 
@@ -661,16 +695,14 @@ impl Hub {
     }
 
     pub fn kick(&self, id: u64) {
-        let mut kicked = Vec::new();
-        let mut kicked_ids = Vec::new();
+        let mut kicked: Vec<(String, String)> = Vec::new();
         {
             let mut peers = self.peers.lock().unwrap();
             peers.retain(|p| {
                 let info = p.info.lock().unwrap();
                 let keep = info.id != id;
                 if !keep {
-                    kicked.push(info.name.clone());
-                    kicked_ids.push(p.cid.clone());
+                    kicked.push((info.name.clone(), p.cid.clone()));
                     let _ = p.tx.send(Msg::Close);
                 }
                 keep
@@ -680,8 +712,7 @@ impl Hub {
         let mut was_relay = false;
         self.relay_viewers.lock().unwrap().retain(|v| {
             if v.info.id == id {
-                kicked.push(v.info.name.clone());
-                kicked_ids.push(v.cid.clone());
+                kicked.push((v.info.name.clone(), v.cid.clone()));
                 was_relay = true;
                 false
             } else {
@@ -689,14 +720,20 @@ impl Hub {
             }
         });
         if !kicked.is_empty() {
-            kicked_ids.retain(|c| !c.is_empty());
-            self.banned_ids.lock().unwrap().extend(kicked_ids);
+            let mut banned_ids = self.banned_ids.lock().unwrap();
             let mut allowed = self.allowed.lock().unwrap();
             let mut banned = self.banned.lock().unwrap();
-            for name in kicked {
-                allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
-                if !has_name(&banned, &name) {
-                    banned.push(name);
+            for (name, cid) in kicked {
+                if !cid.is_empty() && !banned_ids.contains(&cid) {
+                    banned_ids.push(cid.clone());
+                }
+                // Do not ban the default unnamed label "Amigo" when we have a viewer id to ban,
+                // otherwise kicking one unnamed viewer locks out every other unnamed viewer.
+                if cid.is_empty() || !name.eq_ignore_ascii_case("Amigo") {
+                    allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
+                    if !has_name(&banned, &name) {
+                        banned.push(name);
+                    }
                 }
             }
         }
@@ -712,24 +749,33 @@ impl Hub {
         // Key first: nothing is ever encrypted with the old one for the new publisher.
         *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&key));
         *self.rotated_key.lock().unwrap() = Some(key);
+        self.key_gen.fetch_add(1, Relaxed);
         self.drop_publisher();
     }
 
     /// Private stream and `name` not accepted yet: keeps them in the waiting list and returns
     /// what their viewer shows while it asks again. None: let them in.
+    #[cfg(test)]
     pub fn knock(&self, name: &str) -> Option<String> {
+        self.knock_with_cid(name, "")
+    }
+
+    pub fn knock_with_cid(&self, name: &str, cid: &str) -> Option<String> {
         let name = clean_name(name);
-        // Refused or kicked: accept_offer turns them away with the reason.
+        let cid = clean_cid(cid);
+        // Refused or kicked (by name or id): admit/accept_offer turns them away with the reason.
         if !self.private.load(Relaxed)
             || has_name(&self.allowed.lock().unwrap(), &name)
-            || has_name(&self.banned.lock().unwrap(), &name)
+            || self.is_viewer_banned(&name, cid)
         {
             return None;
         }
         let mut p = self.pending.lock().unwrap();
-        p.retain(|(n, t)| !n.eq_ignore_ascii_case(&name) && t.elapsed() < Duration::from_secs(10));
+        p.retain(|(n, _, t)| {
+            !n.eq_ignore_ascii_case(&name) && t.elapsed() < Duration::from_secs(10)
+        });
         if p.len() < 20 {
-            p.push((name, Instant::now()));
+            p.push((name, cid.to_string(), Instant::now()));
         }
         Some("Esperando seu amigo aceitar você…".into())
     }
@@ -737,16 +783,31 @@ impl Hub {
     /// Who is waiting to get in (a viewer that stopped asking for 10 s gave up).
     pub fn pending(&self) -> Vec<String> {
         let mut p = self.pending.lock().unwrap();
-        p.retain(|(_, t)| t.elapsed() < Duration::from_secs(10));
-        p.iter().map(|(n, _)| n.clone()).collect()
+        p.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(10));
+        p.iter().map(|(n, _, _)| n.clone()).collect()
     }
 
     /// Accept (they get in on their next ask) or refuse (they are told, and stay out).
     pub fn answer(&self, name: &str, accept: bool) {
-        self.pending
-            .lock()
-            .unwrap()
-            .retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        let mut refused_cids = Vec::new();
+        self.pending.lock().unwrap().retain(|(n, c, _)| {
+            if n.eq_ignore_ascii_case(name) {
+                if !accept && !c.is_empty() {
+                    refused_cids.push(c.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if !refused_cids.is_empty() {
+            let mut bids = self.banned_ids.lock().unwrap();
+            for c in refused_cids {
+                if !bids.contains(&c) {
+                    bids.push(c);
+                }
+            }
+        }
         let list = if accept { &self.allowed } else { &self.banned };
         let mut g = list.lock().unwrap();
         if !has_name(&g, name) {
@@ -799,8 +860,7 @@ impl Hub {
                 };
                 let enc = sfu_payload.get_or_insert_with(|| {
                     let n = self.sframe_ctr.fetch_add(1, Relaxed);
-                    crate::media::e2ee::protect_annex_b(c, &data, n)
-                        .map(|au| [FRAME_START, &au].concat().into())
+                    crate::media::e2ee::protect_annex_b(c, &data, n).map(Arc::from)
                 });
                 let Some(buf) = enc.as_ref() else {
                     // Fail closed: never transmit unencrypted video; wait for a fresh keyframe.
@@ -927,6 +987,21 @@ impl Hub {
             // Checked under the lock `close_all` drains with, so nobody is left behind.
             if self.closed.load(Relaxed) {
                 bail!("A transmissão terminou.");
+            }
+            if self.is_viewer_banned(&clean, cid) {
+                bail!("Quem transmite removeu você ou não liberou sua entrada nesta transmissão.");
+            }
+            // A direct reconnect with the same viewer id replaces their previous direct peer so
+            // they never occupy two active slots at once.
+            if !cid.is_empty() {
+                peers.retain(|p| {
+                    if !p.sframe && p.cid == cid {
+                        let _ = p.tx.send(Msg::Close);
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             peers.push(Peer {
                 tx,
@@ -1586,7 +1661,8 @@ fn supervise_sfu(hub: &Arc<Hub>) {
             // Decided under the lock so a viewer arriving now either sees `starting` or starts a
             // new supervisor.
             let mut g = hub.sfu.lock().unwrap();
-            let needed = !hub.relay_viewers.lock().unwrap().is_empty();
+            let needed = !hub.relay_viewers.lock().unwrap().is_empty()
+                || !hub.joining.lock().unwrap().is_empty();
             if hub.closed.load(Relaxed) || !needed {
                 (g.starting, g.supervised) = (false, false);
                 break;
@@ -1621,6 +1697,12 @@ fn watch_relay(hub: &std::sync::Weak<Hub>, done: &AtomicBool) {
         if hub.closed.load(Relaxed) {
             return;
         }
+        // Evict stale relay entries even when the Worker's status endpoint is unreachable so an
+        // abandoned publisher still winds down after RELAY_IDLE.
+        hub.relay_viewers
+            .lock()
+            .unwrap()
+            .retain(|v| v.confirmed.elapsed() < RELAY_SEAT_TTL * 2);
         let sessions = hub.relay_sessions();
         if !sessions.is_empty() || !hub.joining.lock().unwrap().is_empty() {
             busy = Instant::now();
@@ -1657,6 +1739,7 @@ fn watch_relay(hub: &std::sync::Weak<Hub>, done: &AtomicBool) {
 }
 
 fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
+    let key_gen = hub.key_gen.load(Relaxed);
     let (signal_url, room, auth) = hub.sfu_target()?;
     let answer_hash = hub.sfu.lock().unwrap().answer_hash.clone();
     let mut rtc = RtcConfig::new()
@@ -1711,7 +1794,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
     }
     {
         let mut peers = hub.peers.lock().unwrap();
-        if hub.closed.load(Relaxed) {
+        if hub.closed.load(Relaxed) || hub.key_gen.load(Relaxed) != key_gen {
             return Ok(());
         }
         peers.push(Peer {
@@ -1883,7 +1966,7 @@ mod tests {
     }
 
     #[test]
-    fn relay_frames_start_with_a_delimiter() {
+    fn relay_frames_have_chrome_parseable_slice_header() {
         let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
         hub.configure_sfu(String::new(), "sala".into(), "link".into(), "segredo");
         let (mut peer, rx) = test_peer(0);
@@ -1895,12 +1978,44 @@ mod tests {
             panic!("no frame")
         };
         let nals: Vec<_> = crate::media::encoder::nals(&au).collect();
-        assert_eq!(nals[0], (24, &[24u8, 0, 2, 9, 0xf0][..]));
-        // Unwrapped by the receiver, the delimiter does not get in the way of decryption.
-        let got = [&[0, 0, 0, 1, 9, 0xf0][..], &au[FRAME_START.len()..]].concat();
+        assert_eq!(nals.len(), 1);
+        assert_eq!(nals[0].0, 1);
+        // Top 3 bits `111` parse as first_mb=0, slice_type=0, pps_id=0 in Chromium's depacketizer.
+        assert_eq!(nals[0].1[1] & 0xe0, 0xe0);
         let c = crate::media::e2ee::FrameCryptor::new("link");
-        let plain = crate::media::e2ee::unprotect_annex_b(&c, &got).unwrap();
+        let plain = crate::media::e2ee::unprotect_annex_b(&c, &au).unwrap();
         assert!(plain.ends_with(&[0x41, 0x9a, 1, 2, 3]));
+    }
+
+    #[test]
+    fn empty_cid_cannot_hijack_viewer_and_amigo_kick_only_bans_that_id() {
+        let hub = Hub::new(6000, 0, 1, Arc::new(|| {}));
+        hub.note_relay_viewer("Ana", "cidana001", "s1");
+        // Empty cid must never match a viewer who has a real cid.
+        assert!(hub.admit("Ana", "", true).is_err());
+
+        let hub2 = Hub::new(6000, 0, 3, Arc::new(|| {}));
+        hub2.note_relay_viewer("Amigo", "cidamigo1", "s1");
+        hub2.note_relay_viewer("Amigo", "cidamigo2", "s2");
+        let id1 = hub2.peers()[0].id;
+        hub2.kick(id1);
+        assert!(hub2.admit("Amigo", "cidamigo1", true).is_err());
+        assert!(hub2.admit("Amigo", "cidamigo2", true).is_ok());
+        assert!(
+            hub2.try_note_relay_viewer("Amigo", "cidamigo1", "s3")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn private_knock_respects_banned_ids_and_refusal_bans_cid() {
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.set_private(true);
+        assert!(hub.knock_with_cid("Rui", "cidrui001").is_some());
+        hub.answer("Rui", false);
+        // Same viewer trying again under a new name must not re-enter pending and must be refused.
+        assert!(hub.knock_with_cid("Outro", "cidrui001").is_none());
+        assert!(hub.admit("Outro", "cidrui001", true).is_err());
     }
 
     #[test]

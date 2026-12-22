@@ -1,5 +1,6 @@
 //! Portable (platform-neutral) encoder types and Annex-B helpers.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[cfg_attr(target_os = "linux", allow(dead_code))] // constructed by the Windows backend; Linux backend comes later
@@ -67,9 +68,57 @@ pub(crate) fn has_sps(data: &[u8]) -> bool {
     nals(data).any(|(t, _)| t == 7)
 }
 
+/// Drops all filler NAL units (type 12) that constant-bitrate encoders append when the picture
+/// needs fewer bits than allowed (such as on a still screen). Zero-copy when no filler is present,
+/// and handles multiple fillers, non-final fillers, and trailing zero padding without eating bytes
+/// from preceding NAL units.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn strip_filler(frame: &[u8]) -> Cow<'_, [u8]> {
+    if !nals(frame).any(|(t, _)| t == 12) {
+        return Cow::Borrowed(frame);
+    }
+    let mut out = Vec::with_capacity(frame.len());
+    for (t, nal) in nals(frame) {
+        if t == 12 {
+            continue;
+        }
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(nal);
+    }
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filler_is_dropped_and_pictures_are_kept() {
+        let pic = [0, 0, 0, 1, 0x65, 9, 0xff, 0x80];
+        assert_eq!(&*strip_filler(&pic), &pic);
+        for start in [&[0, 0, 1][..], &[0, 0, 0, 1]] {
+            for n in [0, 1, 500] {
+                let f = [&pic[..], start, &[0x0c], &vec![0xff; n], &[0x80]].concat();
+                assert_eq!(&*strip_filler(&f), &pic);
+                // Trailing zero padding after the filler stop bit is dropped too.
+                let mut fz = f.clone();
+                fz.extend_from_slice(&[0, 0]);
+                assert_eq!(&*strip_filler(&fz), &pic);
+            }
+        }
+        // Multiple fillers and a filler before a slice are all stripped while keeping slices.
+        let s2 = [0, 0, 0, 1, 0x41, 0x9a, 0x00, 0x01];
+        let multi = [
+            &pic[..],
+            &[0, 0, 1, 0x0c, 0xff, 0x80],
+            &s2[..],
+            &[0, 0, 0, 1, 0x0c, 0x80],
+        ]
+        .concat();
+        assert_eq!(&*strip_filler(&multi), &[&pic[..], &s2[..]].concat()[..]);
+        assert_eq!(&*strip_filler(&[]), &[] as &[u8]);
+        assert_eq!(&*strip_filler(&[0xff, 0x80]), &[0xff, 0x80]);
+    }
     #[test]
     fn nal_split() {
         let d = [

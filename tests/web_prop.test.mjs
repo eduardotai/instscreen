@@ -827,7 +827,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.11</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.12</);
   assert.match(
     INDEX_HTML,
     /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
@@ -881,7 +881,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-  assert.match(changelog, /^## v0\.12\.11/m);
+  assert.match(changelog, /^## v0\.12\.12/m);
   assert.match(changelog, /^## v0\.12\.5/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
@@ -908,7 +908,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(iss, /OutputBaseFilename=instscreen-setup/);
   assert.match(iss, /\{localappdata\}\\instScreen/);
   assert.match(iss, /SetupIconFile=instscreen\.ico/);
-  assert.match(iss, /MyAppVersion "0\.12\.11"/);
+  assert.match(iss, /MyAppVersion "0\.12\.12"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);
@@ -1161,6 +1161,15 @@ test("e2ee refuses frames it cannot protect instead of sending them in the clear
   assert.deepEqual(await e.unprotectVideo(key, await e.protectVideo(key, au(254), 1)), au(254));
   assert.equal(await e.protectVideo(key, au(255), 1), null);
   assert.equal(e.sframeRtcConfig([]).encodedInsertableStreams, true, "older Chromium needs the opt-in");
+  // Video payload starts with bits `111` (0xe1) so Chromium parses first_mb=0, slice_type=0, pps=0.
+  const slice = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 1, 2, 3]);
+  const prot = await e.protectVideo(key, slice, 1);
+  assert.equal(prot[5] & 0xe0, 0xe0);
+  assert.deepEqual(await e.unprotectVideo(key, prot), slice);
+  // 64-bit BigInt counter > 2^53 roundtrips in protectOpus / unprotectOpus without precision loss.
+  const bigCtr = (1n << 54n) + 7n;
+  const opus = new Uint8Array([0xfc, 9, 8, 7]);
+  assert.deepEqual(await e.unprotectOpus(key, await e.protectOpus(key, opus, bigCtr)), opus);
 });
 
 test("e2ee worker holds frames until it has a key and never restarts its counters", async () => {
@@ -1338,6 +1347,8 @@ test("browser host: a full room can come back all at once", async () => {
   assert.equal(ana.relay, true);
   assert.equal(bia.relay, true, "Ana on her way back is not a third person");
   assert.match(rui.error, /cheia/);
+  // Empty cid must never hijack a seated viewer's slot by name.
+  assert.match((await h.join("Ana", "")).error, /cheia/);
   h.ctrl.stop();
 });
 

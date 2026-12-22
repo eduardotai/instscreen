@@ -536,7 +536,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>Instalador, uns <span data-exe-size>18 MB</span></p>
             <small>Windows 10 (2004) ou mais novo · não precisa ser administrador</small>
             <a class="lp-btn lp-btn-full" data-dl-nav href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-setup.exe" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar instalador <span data-release>v0.12.11</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar instalador <span data-release>v0.12.12</span>
             </a>
             <p class="lp-dl-portable">ou o <a data-dl-portable href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen.exe" rel="noopener">.exe portátil</a></p>
           </div>
@@ -548,7 +548,7 @@ if (document.documentElement.dataset.mode === "landing") {
             <p>.tar.gz e AUR</p>
             <small>App próprio para Linux</small>
             <a class="lp-btn lp-btn-full" href="https://github.com/eduardotai/instscreen/releases/latest/download/instscreen-linux-x86_64.tar.gz" rel="noopener">
-              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.11</span>
+              <svg width="13" height="13"><use href="#i-download"/></svg>Baixar <span data-release>v0.12.12</span>
             </a>
           </div>
         </div>
@@ -1003,14 +1003,16 @@ async function connectSfu(name, mintedFromHost) {
       sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
     };
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
-    let answered = false;
+    let answered = false, hostRejected = null;
     try {
       const res = await window.relaySignal(ROOM, TOKEN, answerBody, brokers, SIGNAL_URL);
-      if (res && res.error) throw new Error(res.error);
-      if (res && res.ok) answered = true;
+      if (res && res.error) { hostRejected = new Error(res.error); }
+      else if (res && res.ok) answered = true;
     } catch (e) {
       diag.answer_signal = String(e);
     }
+    // Explicit host rejection (kicked or superseded session): never bypass via direct Worker call.
+    if (hostRejected) throw hostRejected;
     // Hosts older than v0.12.3 do not take the answer themselves.
     if (!answered) {
       await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, {

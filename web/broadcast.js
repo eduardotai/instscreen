@@ -391,8 +391,9 @@
       ].map(p => ({ id: p.id, name: p.name }));
 
       const cleanCid = c => (typeof c === "string" && /^[A-Za-z0-9]{8,64}$/.test(c) ? c : "");
-      /** Same person coming back? By id when both sides have one, else by name. */
-      const sameViewer = (cid, name, p) => (cid && p.cid ? cid === p.cid : name.toLowerCase() === p.name.toLowerCase());
+      /** Same person coming back? By id when either side has one (an empty id must never hijack a
+       * seated viewer's slot by name); by name only when both sides are legacy clients without ids. */
+      const sameViewer = (cid, name, p) => (cid || p.cid ? Boolean(cid && p.cid && cid === p.cid) : name.toLowerCase() === p.name.toLowerCase());
       const isBanned = (cid, name) => (cid && bannedIds.has(cid)) || bannedNames.has(name.toLowerCase());
       /** The one door for every viewer, direct or relay. Returns the reason, or "" to let them in. */
       const refusal = (cid, name) => {
@@ -400,12 +401,16 @@
         const direct = [...peers.values()];
         // No news from the relay for 2 min: still listed, but no longer holding a seat.
         const relayed = [...relayViewers.values()].filter(v => Date.now() - v.confirmed < 120000);
-        const own = (direct.some(p => (cid && p.cid === cid) || (!p.connected && sameViewer(cid, name, p))) ? 1 : 0)
-          + (relayed.some(v => sameViewer(cid, name, v)) ? 1 : 0);
+        // Deduplicate viewers temporarily present in both lists during P2P fallback so they do
+        // not double-count against other incoming viewers.
+        const listed = [...direct];
+        for (const v of relayed) {
+          if (!listed.some(p => sameViewer(v.cid, v.name, p))) listed.push(v);
+        }
+        const own = listed.some(p => (cid && p.cid === cid) || (!p.connected && sameViewer(cid, name, p)) || (relayed.includes(p) && sameViewer(cid, name, p))) ? 1 : 0;
         // After a relay drop everybody comes back at once: whoever is on their way back still has
         // their old seat on the list, so they must not count twice. The same viewer asking again
         // does count, so one id cannot bring in a crowd.
-        const listed = [...direct, ...relayed];
         const arriving = [...joining].filter(j => sameViewer(cid, name, j) || !listed.some(p => sameViewer(j.cid, j.name, p))).length;
         if (listed.length - own + arriving >= maxViewers) {
           return `A transmissão está cheia (até ${maxViewers} pessoas).`;
@@ -520,7 +525,10 @@
             const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" }, 12000, hostSecret);
             if (stopped) return { error: "A transmissão terminou." };
             if (isBanned(cid, name)) return { error: refusal(cid, name) };
-            if (minted && minted.sessionId && minted.sessionDescription) {
+            // Re-check key rotation after the async play mint: an mk==0 client must fall back to P2P.
+            if (keyRotated && !(body.mk >= 1)) {
+              // Fall through to direct P2P below.
+            } else if (minted && minted.sessionId && minted.sessionDescription) {
               const now = Date.now();
               const old = [...relayViewers.values()].find(v => sameViewer(cid, name, v));
               const v = old || { id: ++peerSeq };
@@ -542,6 +550,14 @@
           } catch {}
         }
         if (stopped) return { error: "A transmissão terminou." };
+        // Re-check ban before P2P fallback: the viewer may have been kicked during ensurePublish/play.
+        if (isBanned(cid, name)) return { error: refusal(cid, name) };
+        // A direct reconnect with the same viewer id replaces their previous direct peer.
+        if (cid) {
+          for (const p of [...peers.values()]) {
+            if (p.cid === cid) removePeer(p.id);
+          }
+        }
         const id = ++peerSeq;
         const pc = new RTCPeerConnection({ iceServers: ICE });
         const peer = { id, name, cid, pc, videoSender: null, connected: false, discTimer: null };

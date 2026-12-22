@@ -611,11 +611,13 @@ impl Mft {
                             let mut ptr = std::ptr::null_mut();
                             let mut len = 0u32;
                             buf.Lock(&mut ptr, None, Some(&mut len))?;
-                            let slice = if !ptr.is_null() && len > 0 {
+                            let raw = if !ptr.is_null() && len > 0 {
                                 std::slice::from_raw_parts(ptr, len as usize)
                             } else {
                                 &[]
                             };
+                            let stripped = strip_filler(raw);
+                            let slice: &[u8] = &stripped;
                             let ts = sample.GetSampleTime().unwrap_or(0);
                             let key =
                                 sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1;
@@ -634,6 +636,7 @@ impl Mft {
                             } else {
                                 Arc::from(slice)
                             };
+                            drop(stripped);
                             buf.Unlock()?;
                             (data, ts, key)
                         };

@@ -153,6 +153,7 @@ async function workerRequest(signalUrl, room, token, vid, ts, body, timeoutMs, c
     ws.send(JSON.stringify({ v: vid, p: hexEncode(sealed) }));
     return await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error("sem resposta de quem transmite")), timeoutMs);
+      if (cancel) cancel.abortWorker = () => { clearTimeout(t); try { ws.close(); } catch {} reject(new Error("cancelado")); };
       ws.onmessage = async ev => {
         if (cancel && cancel.stopped) return;
         const text = typeof ev.data === "string" ? ev.data : td.decode(ev.data);
@@ -197,6 +198,7 @@ window.relaySignal = async (room, token, body, customBrokers, signalUrl) => {
     const cancel = { stopped: false };
     const finish = (v, err) => {
       if (done) return; done = true; cancel.stopped = true; clearTimeout(timer); clearTimeout(fbTimer);
+      if (cancel.abortWorker) cancel.abortWorker();
       conns.forEach(c => { try { c.ws.close(); } catch {} });
       err ? reject(err) : resolve(v);
     };
@@ -302,7 +304,8 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl, hostSe
               ? `${pubTopic.replace(/\/h$/, "")}/v/${env.v}`
               : `instscreen/v1/${room}/v/${env.v}`;
             const sealed = await seal(key, te.encode(JSON.stringify(reply)), isV2 ? tV : null);
-            for (const conn of state.conns.values()) {
+            for (const [k, conn] of state.conns.entries()) {
+              if (k === "worker") continue;
               if (conn.ws.readyState === 1) {
                 try { conn.ws.send(mPub(tV, sealed)); } catch {}
               }

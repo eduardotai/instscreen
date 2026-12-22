@@ -52,14 +52,12 @@ func newSession(e *Engine, id string, pc *webrtc.PeerConnection) *Session {
 		created:     time.Now(),
 		sources:     make(map[string]struct{}),
 	}
-	connect := e.cfg.ConnectTimeout
-	if connect <= 0 {
-		connect = time.Minute
+	if e.cfg.ConnectTimeout > 0 {
+		s.connTimer = time.AfterFunc(e.cfg.ConnectTimeout, func() {
+			e.log.Info("session never connected", "session", id)
+			e.dropSession(id)
+		})
 	}
-	s.connTimer = time.AfterFunc(connect, func() {
-		e.log.Info("session never connected", "session", id)
-		e.dropSession(id)
-	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		e.log.Info("ice state", "session", id, "state", st.String())
 		switch st {
@@ -69,7 +67,9 @@ func newSession(e *Engine, id string, pc *webrtc.PeerConnection) *Session {
 			s.armIdle()
 		case webrtc.PeerConnectionStateConnected:
 			s.clearIdle()
-			s.connTimer.Stop()
+			if s.connTimer != nil {
+				s.connTimer.Stop()
+			}
 			// Only now can a new viewer receive the keyframe it needs to start.
 			s.requestKeyframes()
 		}
@@ -290,8 +290,22 @@ func (s *Session) addRemote(tracks []TrackObject) (TracksResponse, error) {
 			out = append(out, item)
 			continue
 		}
+		// Register source before attaching so a concurrent dropSession(t.SessionID) never misses
+		// this subscriber during its orphan scan.
+		s.mu.Lock()
+		_, hadSource := s.sources[t.SessionID]
+		s.sources[t.SessionID] = struct{}{}
+		s.mu.Unlock()
+		rollbackSource := func() {
+			if !hadSource {
+				s.mu.Lock()
+				delete(s.sources, t.SessionID)
+				s.mu.Unlock()
+			}
+		}
 		local, err := pub.localTrack()
 		if err != nil {
+			rollbackSource()
 			item.ErrorCode = "internal_error"
 			item.ErrorDescription = err.Error()
 			out = append(out, item)
@@ -299,14 +313,20 @@ func (s *Session) addRemote(tracks []TrackObject) (TracksResponse, error) {
 		}
 		sender, err := s.pc.AddTrack(local)
 		if err != nil {
+			rollbackSource()
 			item.ErrorCode = "internal_error"
 			item.ErrorDescription = err.Error()
 			out = append(out, item)
 			continue
 		}
-		s.mu.Lock()
-		s.sources[t.SessionID] = struct{}{}
-		s.mu.Unlock()
+		if s.engine.publication(t.SessionID, t.TrackName) != pub || pub.closed.Load() {
+			_ = s.pc.RemoveTrack(sender)
+			rollbackSource()
+			item.ErrorCode = "not_found_track_error"
+			item.ErrorDescription = "track closed"
+			out = append(out, item)
+			continue
+		}
 		go s.readSubscriberRTCP(pub, sender)
 		pub.requestKeyframe()
 		added++
@@ -382,7 +402,7 @@ func (s *Session) readSubscriberRTCP(pub *Publication, sender *webrtc.RTPSender)
 		for _, pkt := range pkts {
 			switch pkt.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				pub.requestKeyframe()
+				pub.requestKeyframeThrottled()
 			}
 		}
 	}
@@ -550,7 +570,9 @@ func (s *Session) teardown() {
 		s.ttlTimer.Stop()
 	}
 	s.mu.Unlock()
-	s.connTimer.Stop()
+	if s.connTimer != nil {
+		s.connTimer.Stop()
+	}
 	s.cancel()
 	s.engine.unregisterPubs(s.ID)
 	s.engine.recordFinal(s.ID, s.egressBytes())

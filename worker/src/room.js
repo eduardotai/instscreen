@@ -81,14 +81,16 @@ export class Room extends DurableObject {
       if (delta) month[rec.month] = (month[rec.month] || 0) + delta;
       live = live || !rec.done;
     }
+    // Apply budget deltas before persisting `done: true` / updated `charged`, so a transient
+    // settlement failure is retried on the next alarm instead of permanently lost.
+    for (const [m, delta] of Object.entries(month)) {
+      await this.env.BUDGET.getByName("global").settle(delta, m);
+    }
     if (Object.keys(sessions).length) {
       // Re-read: a play may have been recorded while we were waiting on the SFU.
       const cur = (await this.ctx.storage.get("sfu_sessions")) || {};
       await this.ctx.storage.put("sfu_sessions", { ...cur, ...sessions });
       live = live || Object.keys(cur).some((id) => !(id in sessions));
-    }
-    for (const [m, delta] of Object.entries(month)) {
-      await this.env.BUDGET.getByName("global").settle(delta, m);
     }
     if (live) return this.wakeBy(now + this.settleEveryMs());
     const seen = Number(await this.ctx.storage.get("seen")) || 0;
@@ -114,23 +116,29 @@ export class Room extends DurableObject {
           if (!sessionId) {
             return Response.json({ error: "sessionId" }, { status: 400 });
           }
+          if (typeof body.authHash === "string" && AUTH_RE.test(body.authHash)) {
+            const incoming = body.authHash.toLowerCase();
+            const existing = await this.ctx.storage.get("sfu_auth_hash");
+            if (existing) {
+              if (!timingSafeEqualHex(existing, incoming)) {
+                return Response.json({ error: "não autorizado" }, { status: 403 });
+              }
+            } else {
+              await this.ctx.storage.put("sfu_auth_hash", incoming);
+            }
+          }
           const pub = {
             sessionId,
             video: body.video || "video",
             audio: body.audio || null,
           };
           await this.ctx.storage.put("publisher", pub);
-          if (typeof body.authHash === "string" && AUTH_RE.test(body.authHash)) {
-            const existing = await this.ctx.storage.get("sfu_auth_hash");
-            if (!existing) {
-              await this.ctx.storage.put("sfu_auth_hash", body.authHash.toLowerCase());
-            }
-          }
           // Lets v0.12.7 apps (which answer with a link-derived token) finish a play the host
           // minted for them. It opens nothing else.
           if (typeof body.answerHash === "string" && AUTH_RE.test(body.answerHash)) {
             await this.ctx.storage.put("sfu_answer_hash", body.answerHash.toLowerCase());
           }
+          await this.wakeBy(Date.now() + ROOM_IDLE_MS);
           return Response.json(pub);
         }
       }
@@ -211,9 +219,12 @@ export class Room extends DurableObject {
           month: String(body.month || ""),
         };
         const at = (v) => Number(typeof v === "object" ? v.ts : v) || 0;
+        const isDone = (v) => typeof v !== "object" || Boolean(v.done);
+        // Keep unsettled sessions ahead of already-settled ones so high-churn rooms never evict
+        // an active session before alarm() settles its egress.
         const entries = Object.entries(sessions)
-          .filter(([, v]) => now - at(v) < SESSION_TTL_MS)
-          .sort((a, b) => at(b[1]) - at(a[1]))
+          .filter(([, v]) => !isDone(v) || now - at(v) < SESSION_TTL_MS)
+          .sort((a, b) => Number(isDone(a[1])) - Number(isDone(b[1])) || at(b[1]) - at(a[1]))
           .slice(0, MAX_STORED_SESSIONS);
         await this.ctx.storage.put("sfu_sessions", Object.fromEntries(entries));
         await this.wakeBy(now + this.settleEveryMs());

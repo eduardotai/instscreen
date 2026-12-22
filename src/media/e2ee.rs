@@ -115,6 +115,11 @@ fn nonce(counter: u64, nal_idx: u8) -> [u8; 12] {
 }
 
 const VERSION: u8 = 1;
+/// Video SFrame payload version (`0b1110_0001`): the top three bits `111` parse as H.264
+/// Exp-Golomb `first_mb_in_slice=0, slice_type=0, pic_parameter_set_id=0`, so Chromium's
+/// `VideoRtpDepacketizerH264::ProcessStapAOrSingleNalu` never drops small single-packet or
+/// STAP-A frames and marks every frame as `is_first_packet_in_frame = true` automatically.
+const VIDEO_VERSION: u8 = 0xe1;
 /// Encrypted NALs allowed in one frame. The index is part of the nonce and 0xff belongs to audio,
 /// so going past this would reuse a nonce: such a frame is refused instead.
 const MAX_NAL_IDX: u8 = 0xfe;
@@ -136,10 +141,10 @@ fn protect_payload(
     nal_idx: u8,
     plain: &[u8],
 ) -> Vec<u8> {
-    let aad = [VERSION, header];
+    let aad = [VIDEO_VERSION, header];
     let sealed = c.seal(&nonce(counter, nal_idx), &aad, plain);
     let mut inner = Vec::with_capacity(1 + 8 + sealed.len());
-    inner.push(VERSION);
+    inner.push(VIDEO_VERSION);
     inner.extend_from_slice(&counter.to_be_bytes());
     inner.extend_from_slice(&sealed);
     // RBSP stop bit so Annex-B packetizers that strip trailing zeros cannot eat GCM `0x00`.
@@ -160,13 +165,14 @@ fn unprotect_payload(c: &FrameCryptor, header: u8, nal_idx: u8, blob: &[u8]) -> 
     if inner.len() < 1 + 8 + 16 {
         return None;
     }
-    if inner[0] != VERSION {
+    let ver = inner[0];
+    if ver != VERSION && ver != VIDEO_VERSION {
         return None;
     }
     let mut ctr_bytes = [0u8; 8];
     ctr_bytes.copy_from_slice(&inner[1..9]);
     let counter = u64::from_be_bytes(ctr_bytes);
-    let aad = [VERSION, header];
+    let aad = [ver, header];
     c.open(&nonce(counter, nal_idx), &aad, &inner[9..])
 }
 
@@ -587,5 +593,29 @@ mod tests {
         // Truncated/invalid AVCC length prefix must also fail closed instead of returning plaintext.
         assert!(protect_video(&c, &[0xff, 0xff, 0xff, 0xff, 0x65, 1, 2], 1).is_none());
         assert!(protect_video(&c, b"plain", 1).is_none());
+    }
+
+    #[test]
+    fn video_payload_has_chrome_parseable_slice_header_and_accepts_v1() {
+        let c = FrameCryptor::new("chrome-slice");
+        let au = [0, 0, 0, 1, 0x41, 0x9a, 1, 2, 3];
+        let prot = protect_annex_b(&c, &au, 1).unwrap();
+        let nals = annex_b_nals(&prot, false);
+        assert_eq!(nals.len(), 1);
+        // Byte after the 1-byte NAL header starts with bits `111` (first_mb=0, slice_type=0, pps=0).
+        assert_eq!(nals[0].1[1] & 0xe0, 0xe0);
+        assert_eq!(unprotect_annex_b(&c, &prot).unwrap(), au);
+
+        // Legacy v1 (VERSION = 1) ciphertext still decrypts cleanly.
+        let header = 0x41u8;
+        let aad = [VERSION, header];
+        let sealed = c.seal(&nonce(7, 0), &aad, &[0x9a, 1, 2, 3]);
+        let mut inner = vec![VERSION];
+        inner.extend_from_slice(&7u64.to_be_bytes());
+        inner.extend_from_slice(&sealed);
+        let mut legacy = vec![0, 0, 0, 1, header];
+        legacy.extend_from_slice(&epb_encode(&inner));
+        legacy.push(0x80);
+        assert_eq!(unprotect_annex_b(&c, &legacy).unwrap(), au);
     }
 }

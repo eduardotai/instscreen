@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.12.12
+
+- Still screens now stay at a steady 60 fps instead of dropping to 0 fps on Chrome
+  and 5 fps on the host: both Windows and Linux repeat the last frame at the
+  configured frame rate, CBR filler NALs are stripped cleanly, and the SFrame
+  video header (`0xe1`) parses cleanly in Chromium's H.264 depacketizer for
+  single-packet and STAP-A frames on both desktop and browser hosts.
+- Security, concurrency and reliability fixes across the desktop app, browser
+  host/viewer, Go SFU and Cloudflare Worker (in-flight kick/ban & key-rotation
+  checks, `same_viewer` empty-`cid` hardening, `"Amigo"` kick fix, SFU
+  subscriber error isolation & PLI throttling, Worker settlement ordering &
+  month-rollover billing, Windows 10 power-throttling fallback).
+
 ## v0.12.11
 
 - Streams from Windows 11 no longer drop from 60 to 20 fps. Windows power saving
