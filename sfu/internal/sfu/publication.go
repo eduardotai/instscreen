@@ -83,6 +83,9 @@ func (p *Publication) attachRemote(pc *webrtc.PeerConnection, remote *webrtc.Tra
 }
 
 func (p *Publication) requestKeyframe() {
+	if p.kind == webrtc.RTPCodecTypeAudio {
+		return
+	}
 	p.pendingPLI.Store(true)
 	p.mu.Lock()
 	pc := p.pubPC

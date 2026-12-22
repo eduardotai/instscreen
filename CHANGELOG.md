@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.12.9
+
+Fixes laggy streams and black screens on the relay. The relay server (SFU) must
+be updated too; the Worker does not change.
+
+- Video packets lost between the host and the relay are sent again. The relay did
+  not offer the resend stream (RTX) the app needs, so every loss broke the picture
+  until the next full frame. It also asks for lost packets every 20 ms (was 100).
+- The app asks for a full frame when it starts watching, and again until it gets
+  one. "Live" now means there is a picture, not just data coming in.
+- The relay asks for a full frame when a viewer has really connected, and the host
+  no longer ignores requests that come too close together.
+
 ## v0.12.8
 
 Relay hardening and plain language in the app and pages. Deploy order: SFU, then Worker, then pages and app

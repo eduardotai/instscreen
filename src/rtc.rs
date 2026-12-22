@@ -1388,10 +1388,9 @@ fn run_peer(
                         }
                     }
                     Event::KeyframeRequest(_) => {
-                        if last_kf.elapsed() > Duration::from_millis(500) {
-                            last_kf = Instant::now();
-                            on_keyframe();
-                        }
+                        // Served below, at most every 500 ms: late is fine, ignored is not (whoever
+                        // asked just missed the previous one).
+                        needs_kf.store(true, Relaxed);
                     }
                     Event::PeerStats(s) => {
                         let mut i = info.lock().unwrap();
@@ -1426,8 +1425,8 @@ fn run_peer(
             bail!("conexão perdida");
         }
         if connected
-            && needs_kf.swap(false, Relaxed)
             && last_kf.elapsed() > Duration::from_millis(500)
+            && needs_kf.swap(false, Relaxed)
         {
             last_kf = Instant::now();
             on_keyframe();
