@@ -208,6 +208,7 @@ fn bench(a: &Args) -> Result<()> {
     let p = preset(a)?;
     let secs = a.num("--seconds", 30)?;
     let out = a.get("--out").unwrap_or("teste.h264").to_string();
+    let _timer = prio::HighResTimer::acquire();
     let gpu = Arc::new(gpu::Gpu::new()?);
     let mut file = std::io::BufWriter::new(std::fs::File::create(&out)?);
     let (tx, rx) = std::sync::mpsc::channel::<Arc<[u8]>>();

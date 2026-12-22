@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.11
+
+- Streams from Windows 11 no longer drop from 60 to 20 fps. Windows power saving
+  made the AMD encoder wait about 46 ms per frame, at any quality. The app now opts
+  out of it while sharing, watching or in a call. The host must update; browsers,
+  the relay server and the Worker do not change.
+
 ## v0.12.10
 
 - Browsers watching the app through the relay get every frame. They only showed

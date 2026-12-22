@@ -148,11 +148,14 @@ test("the budget ends up with the bytes the SFU really sent", async () => {
     s2: { connectionState: "closed", egressBytes: 1234 }, // left early: refund
     s3: { connectionState: "connected", egressBytes: over }, // long stream: charged beyond the reservation
   };
-  await withWorker({ states, bindings: { SFU_SETTLE_MS: "150" } }, async ({ sfu, used }) => {
+  await withWorker({ states, bindings: { SFU_SETTLE_MS: "150" } }, async ({ sfu, used, host }) => {
+    // As in real life: without a host, the room is erased once the first viewer is settled.
+    assert.equal((await host("salaUso1", "x")).status, 101);
     const auth = await sfuAuthToken("salaUso1", "x");
     await sfu("salaUso1", { action: "publish", auth, sessionDescription: OFFER, tracks: TRACKS });
-    await sfu("salaUso1", { action: "play", auth });
-    await sfu("salaUso1", { action: "play", auth });
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await sfu("salaUso1", { action: "play", auth })).status, 200);
+    }
     const want = 1234 + over;
     await until(async () => (await used()) === want);
     assert.equal(await used(), want);
