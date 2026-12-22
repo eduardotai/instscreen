@@ -107,14 +107,15 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-/// Key-derived host authentication token for the signaling Durable Object.
-/// The Worker never sees the raw fragment key; it stores `SHA-256(auth)`.
-pub fn host_auth_token(room: &str, token: &str) -> String {
+/// Host authentication for the signaling Durable Object, derived from the host-only
+/// [`Room::secret`]. The Worker stores `SHA-256(auth)`.
+pub fn host_auth_token(room: &str, secret: &str) -> String {
     let msg = format!("instscreen/v3/host-auth/{room}");
-    hex_encode(&hmac_sha256(token.as_bytes(), msg.as_bytes()))
+    hex_encode(&hmac_sha256(secret.as_bytes(), msg.as_bytes()))
 }
 
-/// Key-derived authentication token for the SFU relay mint endpoints.
+/// Authentication for the SFU relay endpoints. With the host secret it can publish and let
+/// viewers in; with the link token it can only finish a play session the host already minted.
 pub fn sfu_auth_token(room: &str, token: &str) -> String {
     let msg = format!("instscreen/v3/sfu-auth/{room}");
     hex_encode(&hmac_sha256(token.as_bytes(), msg.as_bytes()))
@@ -128,10 +129,17 @@ pub fn signal_ws_url(base: &str, room: &str, role: &str, vid: Option<&str>) -> S
     }
 }
 
-pub fn signal_host_ws_url(base: &str, room: &str, token: &str) -> String {
+/// `sfu` is only the hash of the relay credential: it lets the Worker bind it to this room before
+/// anyone has the link.
+pub fn signal_host_ws_url(base: &str, room: &str, secret: &str) -> String {
     let base = base.trim().trim_end_matches('/');
-    let auth = host_auth_token(room, token);
-    format!("{base}/r/{room}?role=host&auth={auth}")
+    let auth = host_auth_token(room, secret);
+    let sfu = sha256_hex(&sfu_auth_token(room, secret));
+    format!("{base}/r/{room}?role=host&auth={auth}&sfu={sfu}")
+}
+
+pub fn sha256_hex(s: &str) -> String {
+    hex_encode(&Sha256::digest(s.as_bytes()))
 }
 
 pub fn hex_encode(bytes: &[u8]) -> String {
@@ -628,14 +636,14 @@ impl Relay {
         let mut threads = Vec::new();
         let mut idx = 0usize;
         if has_worker {
-            let (url, stop_run, handler, connected2, seen, room_id, token) = (
+            let (url, stop_run, handler, connected2, seen, room_id, secret) = (
                 cfg.signal_url.clone(),
                 stop.clone(),
                 handler.clone(),
                 connected.clone(),
                 seen.clone(),
                 room.id.clone(),
-                room.token.clone(),
+                room.secret.clone(),
             );
             let i = idx;
             idx += 1;
@@ -646,7 +654,7 @@ impl Relay {
                 i,
                 move |set_ok| {
                     host_loop_worker(
-                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, set_ok,
+                        &url, &room_id, &secret, &key, &handler, &stop_run, &seen, set_ok,
                     )
                 },
             )?);
@@ -804,6 +812,11 @@ fn host_loop(
     Ok(())
 }
 
+/// Keepalive of the Worker WebSocket. Without the pong check a dead connection (sleep, Wi-Fi
+/// change) looks fine for many minutes and nobody new can get in. Short in tests.
+const PING_EVERY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 20_000 });
+const PONG_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 10_000 });
+
 fn accept_envelope(
     key: &[u8; 32],
     aad: &[u8],
@@ -835,32 +848,39 @@ fn accept_envelope(
 fn host_loop_worker(
     base: &str,
     room: &str,
-    token: &str,
+    secret: &str,
     key: &[u8; 32],
     handler: &Handler,
     stop: &AtomicBool,
     seen: &Mutex<Vec<String>>,
     set_connected: &dyn Fn(bool),
 ) -> Result<()> {
-    let url = signal_host_ws_url(base, room, token);
+    let url = signal_host_ws_url(base, room, secret);
     let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
     set_timeout(&ws, Some(Duration::from_millis(250)));
     set_connected(true);
     let aad_h = aad_host_v3(room);
     let (reply_tx, reply_rx): (Sender<(String, String)>, Receiver<_>) = channel();
     let mut last_ping = Instant::now();
+    let mut awaiting_pong: Option<Instant> = None;
     while !stop.load(Relaxed) {
         while let Ok((vid, payload)) = reply_rx.try_recv() {
             let wire = Wire { v: vid, p: payload };
             ws.send(Message::Text(serde_json::to_string(&wire)?.into()))?;
         }
-        if last_ping.elapsed() > Duration::from_secs(20) {
-            let _ = ws.send(Message::Text("ping".into()));
+        if awaiting_pong.is_some_and(|t| t.elapsed() > PONG_TIMEOUT) {
+            bail!("servidor de sinalização não respondeu ao ping");
+        }
+        if awaiting_pong.is_none() && last_ping.elapsed() > PING_EVERY {
+            ws.send(Message::Text("ping".into()))?;
             last_ping = Instant::now();
+            awaiting_pong = Some(last_ping);
         }
         let Some(text) = read_ws_text(&mut ws)? else {
             continue;
         };
+        // Anything received proves the connection is alive.
+        awaiting_pong = None;
         if text == "ping" || text == "pong" {
             continue;
         }
@@ -1208,6 +1228,7 @@ mod tests {
         let room = Room {
             id: "sala".into(),
             token: "segredo".into(),
+            secret: "so-do-host".into(),
         };
         assert_eq!(
             cfg.link(&room),
@@ -1271,7 +1292,10 @@ mod tests {
         assert_ne!(h1, h2);
         assert_eq!(
             signal_host_ws_url(DEFAULT_SIGNAL_URL, "sala1", "segredo"),
-            format!("wss://sinal.instscreen.com.br/r/sala1?role=host&auth={h1}")
+            format!(
+                "wss://sinal.instscreen.com.br/r/sala1?role=host&auth={h1}&sfu={}",
+                sha256_hex(&s1)
+            )
         );
     }
 }

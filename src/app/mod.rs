@@ -1073,6 +1073,8 @@ impl eframe::App for App {
                 .clone()
                 .or(Some("A transmissão parou.".into()));
             self.stop_share(i);
+            // The device may be the reason (driver reset, GPU removed): the next start opens a new one.
+            self.gpu = None;
         }
         if let Some(s) = self.sessions.get(self.cur)
             && self.hist_at.elapsed() >= Duration::from_secs(1)

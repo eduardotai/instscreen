@@ -1464,7 +1464,7 @@ impl App {
                             cur.hub.kick(id);
                             let msg = if is_relay {
                                 format!(
-                                    "{name} expulso da sala. Para cortar o relé imediatamente, clique em \"Novo link\"."
+                                    "{name} expulso da transmissão. Os outros voltam sozinhos em alguns segundos."
                                 )
                             } else {
                                 format!("{name} expulso da transmissão.")

@@ -1,12 +1,15 @@
 /** Cloudflare Realtime Connection API client. App Secret never leaves this Worker. */
 
-import { clientIp, estimateEgressBytes, json } from "./protocol.js";
+import { clientIp, estimateEgressBytes, hmacSha256Hex, ipBucket, json, monthKey } from "./protocol.js";
 
 /** Code fallback only. Production is pinned in wrangler.jsonc to the Hostinger SP VPS. */
 export const CF_API_DEFAULT = "https://rtc.live.cloudflare.com/v1";
 export const TRACK_VIDEO = "video";
 export const TRACK_AUDIO = "audio";
-/** Conservative reservation per new play session: 30 min at 2.5 Mbps. */
+/**
+ * Reservation per new play session: 30 min at 2.5 Mbps. The Room settles it against the bytes the
+ * SFU really sent (see `settleSession`).
+ */
 export const PLAY_RESERVE_KBPS = 2500;
 export const PLAY_RESERVE_SECONDS = 1800;
 
@@ -75,6 +78,35 @@ export async function renegotiate(env, sessionId, sessionDescription) {
   });
 }
 
+/** State of one SFU session: `{ state, egress }`; `egress` is null when the SFU does not report it. */
+export async function sessionState(env, sessionId) {
+  try {
+    const s = await cfFetch(env, `/sessions/${sessionId}`, { method: "GET" });
+    return {
+      state: String(s.connectionState || "unknown"),
+      egress: Number.isFinite(s.egressBytes) ? s.egressBytes : null,
+    };
+  } catch (e) {
+    if (e.status === 404) return { state: "gone", egress: null };
+    throw e;
+  }
+}
+
+/**
+ * Pure accounting step for a session that reserved `rec.charged` bytes at `rec.ts`.
+ * Returns the record to keep and the correction to apply to the monthly budget.
+ * Never refunds without a final byte count from the SFU.
+ */
+export function settleSession(rec, st, now) {
+  const over = st.state === "closed" || st.state === "gone" || st.state === "failed";
+  let charged = rec.charged;
+  if (st.egress !== null) charged = over ? st.egress : Math.max(charged, st.egress);
+  else if (!over) {
+    charged = Math.max(charged, estimateEgressBytes(PLAY_RESERVE_KBPS, (now - rec.ts) / 1000, 1));
+  }
+  return { rec: { ...rec, charged, done: over }, delta: charged - rec.charged };
+}
+
 export function playReserveBytes() {
   return estimateEgressBytes(PLAY_RESERVE_KBPS, PLAY_RESERVE_SECONDS, 1);
 }
@@ -121,12 +153,21 @@ export async function handleSfu(request, env, roomId, origin) {
 
   const body = await request.json().catch(() => ({}));
   const action = String(body.action || "").toLowerCase();
-  if (!["publish", "play", "answer"].includes(action)) {
-    return json({ error: "action=publish|play|answer" }, 400, origin);
+  if (!["publish", "play", "answer", "status"].includes(action)) {
+    return json({ error: "action=publish|play|answer|status" }, 400, origin);
   }
 
   const auth = extractAuth(request, body);
-  const ip = clientIp(request);
+  // Keyed and dated, so the limiter never stores an address.
+  const day = new Date().toISOString().slice(0, 10);
+  const ip = await hmacSha256Hex(env.REALTIME_APP_SECRET, `ip/${day}/${ipBucket(clientIp(request))}`);
+  if (!(await budget.allow(action, ip))) {
+    return json(
+      { error: "muitas requisições ao relé, aguarde um instante", rate_limited: true },
+      429,
+      origin,
+    );
+  }
   const guardRes = await stub.fetch(
     new Request("https://room/sfu-guard", {
       method: "POST",
@@ -134,14 +175,30 @@ export async function handleSfu(request, env, roomId, origin) {
       body: JSON.stringify({
         action,
         auth,
-        ip,
         sessionId: action === "answer" ? String(body.sessionId || "") : undefined,
+        sessions: action === "status" && Array.isArray(body.sessions) ? body.sessions : undefined,
       }),
     }),
   );
   const guard = await guardRes.json().catch(() => ({}));
   if (!guardRes.ok) {
     return json(guard, guardRes.status, origin);
+  }
+
+  if (action === "status") {
+    // Host-only: which of its relay viewers are still connected.
+    const ids = [...(guard.publisher?.sessionId ? [guard.publisher.sessionId] : []), ...guard.sessions];
+    const states = await Promise.all(ids.map((id) => sessionState(env, id).then((s) => s.state)));
+    const all = Object.fromEntries(ids.map((id, i) => [id, states[i]]));
+    return json(
+      {
+        ok: true,
+        publisher: all[guard.publisher?.sessionId] || "gone",
+        sessions: Object.fromEntries(guard.sessions.map((id) => [id, all[id]])),
+      },
+      200,
+      origin,
+    );
   }
 
   if (action === "publish") {
@@ -175,6 +232,7 @@ export async function handleSfu(request, env, roomId, origin) {
           video: TRACK_VIDEO,
           audio: local.some((t) => t.trackName === TRACK_AUDIO) ? TRACK_AUDIO : null,
           authHash: guard.authHash,
+          answerHash: body.answerHash,
         }),
       }),
     );
@@ -203,14 +261,19 @@ export async function handleSfu(request, env, roomId, origin) {
       remote.push({ location: "remote", sessionId: pub.sessionId, trackName: pub.audio });
     }
     const added = await tracksNew(env, sessionId, { tracks: remote });
+    if (!added.sessionDescription) {
+      // The publisher left between the guard and here: nothing to watch, nothing to charge.
+      return json({ error: "host ainda não publicou no relé", need_publish: true }, 409, origin);
+    }
+    const charged = playReserveBytes();
+    await budget.add(charged);
     await stub.fetch(
       new Request("https://room/sfu-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, charged, month: monthKey() }),
       }),
     );
-    await budget.add(playReserveBytes());
     return json(
       {
         sessionId,

@@ -75,7 +75,7 @@ function loadRelaySandbox(MockWebSocket) {
     clearInterval,
   });
   // Append an internal export hook so we test the REAL file-scoped functions without duplicating them.
-  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, SIGNAL_URL, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal, hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, isSignalUrl, hostAuthToken, sfuAuthToken };`;
+  const instrumented = `${RELAY_SRC}\n;window.__test = { BROKERS, SIGNAL_URL, mPkt, mConnect, mSub, mPub, mNext, mqttOpen, relayKey, topicTagV2, seal, unseal, hexEncode, hexDecode, aadHostV3, aadViewerV3, signalWsUrl, isSignalUrl, hostAuthToken, sfuAuthToken, signalHostWsUrl };`;
   vm.runInContext(instrumented, ctx, { filename: "web/relay.js" });
   return { window: win, ...win.__test };
 }
@@ -936,7 +936,7 @@ test("web/e2ee.js SFrame-style NAL encrypt keeps headers and roundtrips", async 
   const key = await e.mediaKey("tok");
   const au = new Uint8Array([
     0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e,
-    0, 0, 1, 0x65, 0x88, 0x80, 0x00, 0x00, 0x01, 0xff,
+    0, 0, 1, 0x65, 0x88, 0x80, 0x00, 0x00, 0x03, 0x01, 0xff,
   ]);
   const prot = await e.protectAnnexB(key, au, 7);
   assert.equal(prot[4], 0x67);
@@ -1106,4 +1106,251 @@ test("web/relay.js and web/sfu.js HMAC auth tokens match RFC 2104 SHA-256", asyn
   });
   vm.runInContext(SFU_SRC, ctx, { filename: "web/sfu.js" });
   assert.equal(await win.instscreenSfu.sfuAuthToken("sala1", "segredo"), expS);
+});
+
+// =============================================================================
+// Relay hardening: fail-closed encryption, watchdog, host credentials, kick/ban/capacity
+// =============================================================================
+function loadE2ee(extra = {}) {
+  const ctx = vm.createContext({
+    crypto: webcrypto, TextEncoder, TextDecoder, Uint8Array, DataView, BigInt, Number, Math, Promise, ...extra,
+  });
+  ctx.window = ctx;
+  ctx.self = ctx;
+  ctx.globalThis = ctx;
+  vm.runInContext(fs.readFileSync(path.join(WEB_DIR, "e2ee.js"), "utf8"), ctx);
+  return ctx;
+}
+
+test("e2ee refuses frames it cannot protect instead of sending them in the clear", async () => {
+  const e = loadE2ee().instscreenE2ee;
+  const key = await e.mediaKey("tok");
+  // Not H.264 at all (e.g. a VP8 frame), and an auxiliary slice (type 19).
+  assert.equal(await e.protectVideo(key, new Uint8Array([0x9d, 1, 0x2a, 7, 7, 7]), 1), null);
+  assert.equal(await e.protectVideo(key, new Uint8Array([0, 0, 0, 1, 0x73, 1, 2, 3]), 1), null);
+  assert.equal(await e.unprotectVideo(key, new Uint8Array([0, 0, 0, 1, 0x73, 1, 2, 3])), null);
+  // The NAL index is part of the nonce: past the last one the frame is refused.
+  const au = n => new Uint8Array(Array.from({ length: n }, () => [0, 0, 1, 0x65, 0x88, 0x84]).flat());
+  assert.deepEqual(await e.unprotectVideo(key, await e.protectVideo(key, au(254), 1)), au(254));
+  assert.equal(await e.protectVideo(key, au(255), 1), null);
+  assert.equal(e.sframeRtcConfig([]).encodedInsertableStreams, true, "older Chromium needs the opt-in");
+});
+
+test("e2ee worker holds frames until it has a key and never restarts its counters", async () => {
+  const ctx = loadE2ee({ importScripts() {}, TransformStream });
+  vm.runInContext(fs.readFileSync(path.join(WEB_DIR, "e2ee-transform.js"), "utf8"), ctx);
+  const plain = new Uint8Array([0xfc, 1, 2, 3]);
+  const pipe = () => {
+    const ts = new TransformStream();
+    const out = [];
+    ctx.onmessage({ data: { type: "pipe", role: "encrypt", kind: "audio", streams: {
+      readable: ts.readable, writable: new WritableStream({ write(f) { out.push(new Uint8Array(f.data)); } }),
+    } } });
+    return { w: ts.writable.getWriter(), out };
+  };
+  const tick = () => new Promise(r => setTimeout(r, 20));
+  const a = pipe();
+  a.w.write({ data: plain.slice().buffer });
+  await tick();
+  assert.equal(a.out.length, 0, "no key: nothing goes out");
+  ctx.onmessage({ data: { type: "key", token: "um" } });
+  await tick();
+  assert.equal(a.out.length, 1);
+  const e = ctx.instscreenE2ee;
+  assert.deepEqual(await e.unprotectOpus(await e.mediaKey("um"), a.out[0]), plain);
+  // Publishing again reuses the worker: same key, next counter.
+  const b = pipe();
+  b.w.write({ data: plain.slice().buffer });
+  await tick();
+  assert.notDeepEqual(b.out[0].slice(1, 9), a.out[0].slice(1, 9), "a repeated counter would repeat the nonce");
+  ctx.onmessage({ data: { type: "key", token: "dois" } });
+  b.w.write({ data: plain.slice().buffer });
+  await tick();
+  assert.equal(await e.unprotectOpus(await e.mediaKey("um"), b.out[1]), null, "new key after someone is removed");
+  assert.deepEqual(await e.unprotectOpus(await e.mediaKey("dois"), b.out[1]), plain);
+});
+
+test("viewer watchdog tells a dead relay from a still screen", () => {
+  const src = INDEX_HTML.match(/const RELAY_FIRST_FRAME_TICKS[^\n]*\n/)[0] + extractFunction(INDEX_HTML, "relayTick");
+  const ctx = vm.createContext({});
+  vm.runInContext(src + "; this.relayTick = relayTick;", ctx);
+  const run = (w, n, bytes, decoded) => {
+    let last = "";
+    for (let i = 0; i < n && !last; i++) last = ctx.relayTick(w, bytes(i), decoded);
+    return last;
+  };
+  const fresh = hb => ({ hb, live: false, ticks: 0, silent: 0, bytes: 0 });
+  assert.equal(run(fresh(true), 14, i => i + 1, 0), "", "still waiting for the first picture");
+  assert.equal(run(fresh(true), 15, i => i + 1, 0), "no-video", "bytes nobody can decrypt are not video");
+  const w = fresh(true);
+  assert.equal(ctx.relayTick(w, 100, 1), "live");
+  assert.equal(run(w, 6, () => 100, 1), "");
+  assert.equal(run(w, 1, () => 100, 1), "stalled");
+  const quiet = fresh(false);
+  ctx.relayTick(quiet, 100, 1);
+  assert.equal(run(quiet, 500, () => 100, 1), "", "a browser host may be silent on a still screen");
+});
+
+test("browser host signs in with a secret that is not in the link", async () => {
+  const r = loadRelaySandbox(class {});
+  const u = await r.signalHostWsUrl("wss://sinal.instscreen.com.br", "sala1", "so-do-host");
+  const h = createHmac("sha256", "so-do-host").update("instscreen/v3/host-auth/sala1").digest("hex");
+  const s = createHmac("sha256", "so-do-host").update("instscreen/v3/sfu-auth/sala1").digest("hex");
+  assert.equal(u, `wss://sinal.instscreen.com.br/r/sala1?role=host&auth=${h}&sfu=${createHash("sha256").update(s).digest("hex")}`);
+});
+
+/** The real broadcast.js + sfu.js with a fake browser and a fake relay. */
+async function startBrowserHost({ encrypts = true, maxViewers = 3 } = {}) {
+  const calls = [], keys = [], pcs = [], intervals = [];
+  let offer, sessions = 0, seq = 0;
+  const states = {};
+  const track = { kind: "video", label: "Tela", stop() {}, addEventListener() {}, removeEventListener() {} };
+  const stream = { getVideoTracks: () => [track], getAudioTracks: () => [], getTracks: () => [track] };
+  class PC {
+    constructor() { this.connectionState = "new"; this.iceGatheringState = "complete"; this.trs = []; pcs.push(this); }
+    addTransceiver(t) {
+      const tr = { mid: "0", sender: { track: t, getParameters: () => ({}), setParameters: async p => { tr.params = p; }, replaceTrack: async () => {} }, receiver: { track: { kind: "video" } } };
+      this.trs.push(tr); return tr;
+    }
+    getTransceivers() { return this.trs; }
+    async createOffer() { return { type: "offer", sdp: "v=0" }; }
+    async createAnswer() { return { type: "answer", sdp: "v=0" }; }
+    async setLocalDescription(d) { this.localDescription = d; }
+    async setRemoteDescription(d) { if (d.type === "answer") this.set("connected"); }
+    addEventListener() {}
+    set(s) { this.connectionState = s; if (this.onconnectionstatechange) this.onconnectionstatechange(); }
+    close() { this.connectionState = "closed"; }
+    async getStats() { return new Map(); }
+  }
+  const win = {
+    // Distinct lengths tell the room (10), the link token (22) and the secrets (32) apart.
+    relayRandomId: n => (n === 32 ? "segredo" + ++seq : "x" + n).padEnd(n, "a"),
+    relayHost: async (room, token, onOffer, _b, _u, hostSecret) => {
+      offer = onOffer; win.host = { token, hostSecret };
+      return { connectedCount: () => 1, errors: () => "", stop() {} };
+    },
+    instscreenE2ee: {
+      supportsEncodedTransform: () => true, sframeRtcConfig: s => ({ iceServers: s }),
+      e2eeWorker: k => { keys.push(k); return { terminate() {} }; }, setE2eeKey: (_w, k) => keys.push(k),
+      attachSenderE2ee: () => encrypts,
+    },
+  };
+  const ctx = vm.createContext({
+    window: win, location: { href: "https://instscreen.com.br/transmitir.html" }, URL, crypto: webcrypto, TextEncoder,
+    Uint8Array, AbortController, console: { warn() {} }, navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    RTCPeerConnection: PC, performance, setTimeout, clearTimeout,
+    setInterval(fn) { intervals.push(fn); return intervals.length; }, clearInterval() {},
+    fetch: async (url, init) => {
+      const ok = v => ({ ok: true, status: 200, json: async () => v });
+      if (url.endsWith("/health")) return ok({ sfu: true, budget_ok: true });
+      const b = JSON.parse(init.body);
+      calls.push(b);
+      if (b.action === "publish") return ok({ sessionId: "pub", sessionDescription: { type: "answer", sdp: "v=0" } });
+      if (b.action === "play") return ok({ sessionId: "s" + ++sessions, sessionDescription: { type: "offer", sdp: "v=0" } });
+      if (b.action === "status") return ok({ ok: true, publisher: "connected", sessions: Object.fromEntries(b.sessions.map(s => [s, states[s] || "connected"])) });
+      return ok({ ok: true });
+    },
+  });
+  for (const f of ["sfu.js", "broadcast.js"]) vm.runInContext(fs.readFileSync(path.join(WEB_DIR, f), "utf8"), ctx);
+  const ctrl = await win.InstBrowserShare.start({ kind: "camera", preset: 0, maxViewers });
+  const join = (name, cid, more) => offer({ t: win.host.token, name, cid, mk: 1, sframe: true, sdp: { type: "offer", sdp: "v=0" }, ...more });
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  return { ctrl, join, offer, calls, keys, pcs, states, win, tick: () => intervals[0](), wait };
+}
+
+test("browser host: relay viewers are listed, limited, expired, and removed for good", async () => {
+  const h = await startBrowserHost({ maxViewers: 2 });
+  const ana = await h.join("Ana", "cidana0001");
+  assert.equal(ana.relay, true);
+  assert.equal(ana.mk, undefined, "the link key is still the one");
+  assert.equal((await h.join("Bia", "cidbia0001")).relay, true);
+  assert.match((await h.join("Rui", "cidrui0001")).error, /cheia/);
+  assert.equal((await h.join("Ana", "cidana0001")).relay, true, "a reconnect keeps its seat");
+  assert.deepEqual([...h.ctrl.viewers()].map(v => v.name), ["Ana", "Bia"]);
+  assert.equal(h.calls.filter(c => c.action === "publish").length, 1);
+
+  // Every relay request is signed with the host secret, never with the link.
+  const link = createHmac("sha256", h.win.host.token).update("instscreen/v3/sfu-auth/" + h.ctrl.id).digest("hex");
+  const own = createHmac("sha256", h.win.host.hostSecret).update("instscreen/v3/sfu-auth/" + h.ctrl.id).digest("hex");
+  assert.ok(!h.ctrl.link.includes(h.win.host.hostSecret));
+  assert.ok(h.calls.every(c => c.auth === own));
+  assert.equal(h.calls[0].answerHash, createHash("sha256").update(link).digest("hex"));
+
+  // An answer only counts for a session of a current viewer.
+  const ans = id => h.offer({ t: h.win.host.token, sfu_answer: true, sessionId: id, sessionDescription: { type: "answer", sdp: "v=0" } });
+  assert.ok((await ans("s1")).error, "replaced by the reconnect");
+  assert.equal((await ans("s3")).ok, true);
+
+  // Remove Ana: new key, new publication, and she stays out under any name.
+  h.ctrl.kick(h.ctrl.viewers().find(v => v.name === "Ana").id);
+  await h.wait(50);
+  assert.equal(h.calls.filter(c => c.action === "publish").length, 2);
+  assert.equal(h.pcs[0].connectionState, "closed");
+  assert.match((await h.join("Ana", "cidana0001")).error, /removeu/);
+  assert.match((await h.join("Outra", "cidana0001")).error, /removeu/);
+  const bia = await h.join("Bia", "cidbia0001");
+  assert.equal(bia.mk, h.keys.at(-1));
+  assert.notEqual(h.keys.at(-1), h.keys[0]);
+  assert.equal((await h.join("Bia", "cidbia0001", { mk: 0 })).relay, undefined, "cannot learn the new key: direct");
+
+  // Bia closes the tab: the relay says so and she leaves the list.
+  h.states[bia.sessionId] = "closed";
+  for (let i = 0; i < 10; i++) await h.tick();
+  await h.wait(20);
+  assert.equal(h.ctrl.viewerCount(), 0);
+  h.ctrl.stop();
+});
+
+test("browser host: republishes when the relay drops it", async () => {
+  const h = await startBrowserHost();
+  await h.join("Ana", "cidana0001");
+  h.pcs[0].set("failed");
+  await h.wait(1200);
+  assert.equal(h.calls.filter(c => c.action === "publish").length, 2);
+  assert.equal(h.keys.length, 1, "same worker: nonce counters go on");
+  h.ctrl.stop();
+});
+
+test("browser host: without encryption nothing is published", async () => {
+  const h = await startBrowserHost({ encrypts: false });
+  const r = await h.join("Ana", "cidana0001");
+  assert.ok(r.answer && !r.relay, "falls back to a direct connection");
+  assert.equal(h.calls.length, 0);
+  h.ctrl.stop();
+});
+
+test("relay viewer shows the stream when it connects before the host's reply", async () => {
+  const shown = [];
+  const ctx = vm.createContext({
+    $: () => ({ play: async () => {} }), show: s => shown.push(s), supportsSframe: () => true, relayFail: e => { throw e; },
+    ROOM: "r", TOKEN: "t", VIEWER_ID: "v", ICE: [], CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {},
+    MediaStream: class {}, waitGathering: async () => {}, startStats: () => shown.push("stats"),
+    setTimeout: () => 1, clearTimeout: () => {},
+    RTCPeerConnection: class {
+      connectionState = "new"; localDescription = { type: "answer", sdp: "x" };
+      async setRemoteDescription() {} async createAnswer() {} async setLocalDescription() {}
+    },
+  });
+  ctx.window = { instscreenSfu: {}, instscreenE2ee: { sframeRtcConfig: () => ({}), e2eeWorker: () => ({}) },
+    relaySignal: async () => { vm.runInContext('pc.connectionState = "connected"', ctx); return { ok: true }; } };
+  vm.runInContext("var pc, viaRelay, sfuWorker, relayWatch, giveUpTimer, discTimer, statTimer, everConnected;"
+    + extractFunction(INDEX_HTML, "connectSfu").replace(/^(async )?function/, "async function") + "; this.connectSfu = connectSfu;", ctx);
+  await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: {} });
+  assert.deepEqual(shown, ["connecting", "stage", "stats"]);
+});
+
+test("every page's scripts load together, as in a real browser", async () => {
+  for (const [name, html] of [["index.html", INDEX_HTML], ["transmitir.html", TRANSMITIR_HTML]]) {
+    const ctx = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, URL, WebSocket: class {}, location: { href: "https://x/" } });
+    ctx.window = ctx;
+    // Top-level const/let are shared between classic scripts: a repeated name kills the whole file.
+    for (const [, file] of html.matchAll(/<script src="([\w-]+\.js)"><\/script>/g)) {
+      assert.doesNotThrow(() => vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file }), name + ": " + file);
+    }
+    assert.equal(typeof ctx.instscreenE2ee.protectVideo, "function", name);
+    assert.equal(typeof ctx.instscreenSfu.sfuPlan, "function", name);
+  }
+  // &n=Nome connects while the script is still running: its state must already exist.
+  const viewer = INDEX_HTML.slice(INDEX_HTML.indexOf('src="sfu.js"'));
+  assert.ok(viewer.indexOf('waitMsg = ""') < viewer.indexOf('connect($("name").value)'));
 });

@@ -207,12 +207,14 @@
 
       const room = window.relayRandomId(10);
       const token = window.relayRandomId(22);
+      // Never in the link: proves to the server that we are the one sharing.
+      const hostSecret = window.relayRandomId(32);
       const base = opts.viewerBaseUrl || viewerBaseFromLocation();
       const customBrokers = opts.customBrokers || [];
       let link = `${base}#s=${room}&k=${token}&t=${token}`;
       if (customBrokers.length === 1) link += `&b=${encodeURIComponent(customBrokers[0])}`;
 
-      const peers = new Map(); // id -> { id, name, pc, videoSender, connected, discTimer }
+      const peers = new Map(); // id -> { id, name, cid, pc, videoSender, connected, discTimer }
       let stopped = false;
       let sfuPc = null;
       let sfuOk = false;
@@ -223,39 +225,191 @@
 
       const canSfu = () => sfuOk && window.instscreenE2ee && window.instscreenE2ee.supportsEncodedTransform && window.instscreenE2ee.supportsEncodedTransform();
 
-      const ensurePublish = async () => {
-        if (stopped || sfuPc || !canSfu() || !window.instscreenSfu) return;
+      // --- relay: one encrypted copy goes to the SFU, which fans it out ---
+      const relayViewers = new Map(); // id -> { id, name, cid, session, since, confirmed }
+      const bannedIds = new Set(), bannedNames = new Set();
+      let joining = 0;
+      let sfuWorker = null; // one for the whole share: its counters must never restart
+      let mediaKey = token, keyRotated = false;
+      let publishing = null, publishedAt = 0;
+      let republishTimer = null, republishDelay = 1000;
+      let relayIdleSince = 0, pollTicks = 0, pollBusy = false, publisherGone = 0;
+
+      const dropPublisher = () => {
+        const pc = sfuPc;
+        sfuPc = null;
+        if (pc) { try { pc.onconnectionstatechange = null; pc.close(); } catch {} }
+      };
+
+      // Someone is still watching through the relay: keep trying until it is back.
+      const scheduleRepublish = delay => {
+        if (stopped || republishTimer || !relayViewers.size) return;
+        republishTimer = setTimeout(async () => {
+          republishTimer = null;
+          await ensurePublish();
+          if (sfuPc) return;
+          republishDelay = Math.min(republishDelay * 2, 30000);
+          scheduleRepublish(republishDelay);
+        }, delay);
+      };
+
+      const publisherLost = pc => {
+        if (sfuPc !== pc) return;
+        if (Date.now() - publishedAt > 30000) republishDelay = 1000;
+        dropPublisher();
+        scheduleRepublish(republishDelay);
+      };
+
+      const publish = async () => {
+        const e2ee = window.instscreenE2ee, sfu = window.instscreenSfu;
+        const pc = new RTCPeerConnection(e2ee.sframeRtcConfig(ICE));
         try {
-          const worker = window.instscreenE2ee.e2eeWorker(token);
-          sfuPc = new RTCPeerConnection({ iceServers: ICE });
-          const vt = sfuPc.addTransceiver(videoTrack, { direction: "sendonly" });
+          if (!sfuWorker) sfuWorker = e2ee.e2eeWorker(mediaKey);
+          const vt = pc.addTransceiver(videoTrack, { direction: "sendonly" });
           preferH264(vt);
-          window.instscreenE2ee.attachSenderE2ee(vt.sender, worker);
-          if (audioTrack) {
-            const at = sfuPc.addTransceiver(audioTrack, { direction: "sendonly" });
-            window.instscreenE2ee.attachSenderE2ee(at.sender, worker);
+          const senders = [vt.sender];
+          if (audioTrack) senders.push(pc.addTransceiver(audioTrack, { direction: "sendonly" }).sender);
+          for (const s of senders) {
+            // Never publish in the clear: without the encryption hook there is no relay.
+            if (!e2ee.attachSenderE2ee(s, sfuWorker)) throw new Error("navegador sem cifra para o relé");
           }
-          await sfuPc.setLocalDescription(await sfuPc.createOffer());
-          await waitGathering(sfuPc, 2500);
-          const tracks = sfuPc.getTransceivers().map(t => ({
+          await pc.setLocalDescription(await pc.createOffer());
+          await waitGathering(pc, 2500);
+          const tracks = pc.getTransceivers().map(t => ({
             location: "local",
             mid: t.mid,
-            trackName: (t.receiver && t.receiver.track && t.receiver.track.kind) === "audio" ? "audio" : "video",
+            trackName: t.sender && t.sender.track && t.sender.track.kind === "audio" ? "audio" : "video",
           }));
-          const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, {
+          const minted = await sfu.sfuFetch(sigUrl, room, {
             action: "publish",
-            sessionDescription: { type: sfuPc.localDescription.type, sdp: sfuPc.localDescription.sdp },
+            answerHash: await sfu.sfuAuthHash(room, token),
+            sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
             tracks,
-          }, 12000, token);
-          await sfuPc.setRemoteDescription(minted.sessionDescription);
+          }, 12000, hostSecret);
+          await pc.setRemoteDescription(minted.sessionDescription);
+          // Viewers are only sent to the relay once it is really receiving.
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("relé não conectou")), 8000);
+            const check = () => {
+              const st = pc.connectionState;
+              if (st === "connected") { clearTimeout(timer); resolve(); }
+              else if (st === "failed" || st === "closed") { clearTimeout(timer); reject(new Error("relé caiu")); }
+            };
+            pc.onconnectionstatechange = check;
+            check();
+          });
+          if (stopped) throw new Error("transmissão encerrada");
+          setSenderLimits(vt.sender, preset.kbps * 1000);
+          let discTimer = null;
+          pc.onconnectionstatechange = () => {
+            const st = pc.connectionState;
+            clearTimeout(discTimer);
+            if (st === "failed" || st === "closed") publisherLost(pc);
+            else if (st === "disconnected") {
+              discTimer = setTimeout(() => { if (pc.connectionState !== "connected") publisherLost(pc); }, 5000);
+            }
+          };
+          sfuPc = pc;
+          publishedAt = Date.now();
+          relayIdleSince = 0;
+          publisherGone = 0;
         } catch (e) {
-          try { if (sfuPc) sfuPc.close(); } catch {}
-          sfuPc = null;
+          try { pc.onconnectionstatechange = null; pc.close(); } catch {}
+          throw e;
         }
+      };
+
+      const ensurePublish = async () => {
+        if (stopped || sfuPc || !canSfu() || !window.instscreenSfu) return;
+        if (!publishing) {
+          const keyAtStart = mediaKey;
+          publishing = publish()
+            .catch(e => { console.warn("[relay]", (e && e.message) || e); })
+            .finally(() => {
+              publishing = null;
+              // Someone was removed while we were connecting: they may hold a session on this one.
+              if (keyAtStart !== mediaKey && sfuPc) { dropPublisher(); scheduleRepublish(0); }
+            });
+        }
+        await publishing;
+      };
+
+      // The removed person knows the current key: change it and publish again. The SFU drops
+      // everybody and the others come back by themselves with the new key.
+      const rotateMediaKey = () => {
+        mediaKey = window.relayRandomId(32);
+        keyRotated = true;
+        if (sfuWorker) window.instscreenE2ee.setE2eeKey(sfuWorker, mediaKey);
+        dropPublisher();
+        clearTimeout(republishTimer);
+        republishTimer = null;
+        scheduleRepublish(0);
+      };
+
+      // Who is really still on the relay? We have no connection to them, only the SFU knows.
+      const pollRelay = async () => {
+        if (stopped || pollBusy) return;
+        if (relayViewers.size || joining || publishing) relayIdleSince = 0;
+        else if (sfuPc) {
+          // Nobody watching through the relay for 2 min: stop uploading to it.
+          if (!relayIdleSince) relayIdleSince = Date.now();
+          else if (Date.now() - relayIdleSince > 120000) { relayIdleSince = 0; dropPublisher(); }
+        }
+        if (!relayViewers.size || ++pollTicks < 10) return;
+        pollTicks = 0;
+        pollBusy = true;
+        try {
+          const st = await window.instscreenSfu.sfuFetch(sigUrl, room, {
+            action: "status",
+            sessions: [...relayViewers.values()].map(v => v.session),
+          }, 8000, hostSecret);
+          if (stopped) return;
+          let changed = false;
+          for (const v of [...relayViewers.values()]) {
+            const s = st.sessions && st.sessions[v.session];
+            if (s === "connected") v.confirmed = Date.now();
+            else if (s === "gone" || s === "closed" || s === "failed"
+              || ((s === "new" || s === "connecting") && Date.now() - v.since > 45000)) {
+              relayViewers.delete(v.id);
+              changed = true;
+            }
+          }
+          const gone = st.publisher === "gone" || st.publisher === "closed" || st.publisher === "failed";
+          publisherGone = sfuPc && gone ? publisherGone + 1 : 0;
+          if (publisherGone >= 2) { publisherGone = 0; publisherLost(sfuPc); }
+          if (changed) { lastStats.viewers = viewersList().length; notify(); }
+        } catch {
+          // Older Worker or a network hiccup: we just know nothing new.
+        } finally {
+          pollBusy = false;
+        }
+      };
+
+      const viewersList = () => [
+        ...[...peers.values()].filter(p => p.connected),
+        ...relayViewers.values(),
+      ].map(p => ({ id: p.id, name: p.name }));
+
+      const cleanCid = c => (typeof c === "string" && /^[A-Za-z0-9]{8,64}$/.test(c) ? c : "");
+      /** Same person coming back? By id when both sides have one, else by name. */
+      const sameViewer = (cid, name, p) => (cid && p.cid ? cid === p.cid : name.toLowerCase() === p.name.toLowerCase());
+      const isBanned = (cid, name) => (cid && bannedIds.has(cid)) || bannedNames.has(name.toLowerCase());
+      /** The one door for every viewer, direct or relay. Returns the reason, or "" to let them in. */
+      const refusal = (cid, name) => {
+        if (isBanned(cid, name)) return "Quem transmite removeu você desta transmissão.";
+        const direct = [...peers.values()];
+        // No news from the relay for 2 min: still listed, but no longer holding a seat.
+        const relayed = [...relayViewers.values()].filter(v => Date.now() - v.confirmed < 120000);
+        const own = (direct.some(p => (cid && p.cid === cid) || (!p.connected && sameViewer(cid, name, p))) ? 1 : 0)
+          + (relayed.some(v => sameViewer(cid, name, v)) ? 1 : 0);
+        if (direct.length + relayed.length - own + joining >= maxViewers) {
+          return `Sala cheia (máximo ${maxViewers} viewers pelo navegador).`;
+        }
+        return "";
       };
       let statsBusy = false;
       let peerSeq = 0;
-      let prevBytes = 0, prevTs = 0;
+      let prevBytes = 0, prevTs = 0, statsSource = null;
       let lastStats = {
         viewers: 0,
         codec: "H264",
@@ -273,20 +427,23 @@
         }
       };
 
+      const setSenderLimits = (sender, bps) => {
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+          params.encodings[0].maxBitrate = bps;
+          params.encodings[0].maxFramerate = preset.fps;
+          params.degradationPreference = "maintain-framerate";
+          sender.setParameters(params).catch(() => {});
+        } catch {}
+      };
+
       const applyBitrates = () => {
         const active = Math.max(1, [...peers.values()].filter(p => p.connected).length);
         // Browser encodes per-peer: keep total bitrate bounded so CPU/GPU and upload stay usable.
         const perPeerBps = Math.max(400_000, Math.round((preset.kbps * 1000) / Math.max(1, Math.min(active, 3))));
         for (const p of peers.values()) {
-          if (!p.videoSender) continue;
-          try {
-            const params = p.videoSender.getParameters();
-            if (!params.encodings || !params.encodings.length) params.encodings = [{}];
-            params.encodings[0].maxBitrate = perPeerBps;
-            params.encodings[0].maxFramerate = preset.fps;
-            params.degradationPreference = "maintain-framerate";
-            p.videoSender.setParameters(params).catch(() => {});
-          } catch {}
+          if (p.videoSender) setSenderLimits(p.videoSender, perPeerBps);
         }
       };
 
@@ -296,7 +453,7 @@
         clearTimeout(p.discTimer);
         peers.delete(id);
         try { p.pc.onconnectionstatechange = null; p.pc.close(); } catch {}
-        lastStats.viewers = [...peers.values()].filter(x => x.connected).length;
+        lastStats.viewers = viewersList().length;
         if (!stopped) {
           applyBitrates();
           notify();
@@ -310,22 +467,39 @@
           if (!body.sessionId || !body.sessionDescription) {
             return { error: "sessionId e sessionDescription obrigatórios." };
           }
+          // Removed, or replaced by a newer attempt, in the meantime.
+          if (![...relayViewers.values()].some(v => v.session === body.sessionId)) {
+            return { error: "A sessão do relé expirou. Tente de novo." };
+          }
           try {
             await window.instscreenSfu.sfuFetch(sigUrl, room, {
               action: "answer",
               sessionId: body.sessionId,
               sessionDescription: body.sessionDescription,
-            }, 12000, token);
+            }, 12000, hostSecret);
             return { ok: true };
           } catch (e) {
             return { error: (e && e.message) || "resposta do relé recusada." };
           }
         }
         if (!body.sdp || !body.sdp.sdp) return { error: "Oferta SDP inválida." };
-        if (peers.size >= maxViewers) {
-          return { error: `Sala cheia (máximo ${maxViewers} viewers pelo navegador).` };
+        const name = String(body.name || "Amigo").trim().slice(0, 24) || "Amigo";
+        const cid = cleanCid(body.cid);
+        const refused = refusal(cid, name);
+        if (refused) return { error: refused };
+        // The seat is held until they are on a list.
+        joining++;
+        let held = true;
+        const seated = () => { if (held) { held = false; joining--; } };
+        try {
+          return await admitted(body, name, cid, seated);
+        } finally {
+          seated();
         }
-        const incoming = peers.size + 1;
+      };
+
+      const admitted = async (body, name, cid, seated) => {
+        const incoming = peers.size + relayViewers.size + 1;
         if (!sfuOk && window.instscreenSfu) {
           try {
             const h = await window.instscreenSfu.sfuHealth(sigUrl);
@@ -333,26 +507,41 @@
           } catch {}
         }
         const plan = window.instscreenSfu ? window.instscreenSfu.sfuPlan(incoming, canSfu()) : { publish: false, switchNew: false };
-        if (plan.publish || plan.switchNew || body.fallback) {
-          await ensurePublish();
-        }
-        if ((plan.switchNew || body.fallback) && sfuPc && body.sframe !== false && !body.force_p2p) {
+        const wantsRelay = (plan.switchNew || body.fallback) && body.sframe !== false && !body.force_p2p;
+        if (wantsRelay) await ensurePublish();
+        // An older viewer cannot be told a changed key: it gets a direct connection.
+        if (wantsRelay && sfuPc && (!keyRotated || body.mk >= 1)) {
           try {
-            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" }, 12000, token);
+            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" }, 12000, hostSecret);
+            if (stopped) return { error: "A transmissão terminou." };
+            if (isBanned(cid, name)) return { error: refusal(cid, name) };
             if (minted && minted.sessionId && minted.sessionDescription) {
-              return {
+              const now = Date.now();
+              const old = [...relayViewers.values()].find(v => sameViewer(cid, name, v));
+              const v = old || { id: ++peerSeq };
+              Object.assign(v, { name, cid, session: minted.sessionId, since: now, confirmed: now });
+              relayViewers.set(v.id, v);
+              seated();
+              // Their direct attempt, if any, is over.
+              for (const p of [...peers.values()]) if (!p.connected && sameViewer(cid, name, p)) removePeer(p.id);
+              lastStats.viewers = viewersList().length;
+              notify();
+              const res = {
                 relay: true,
                 sessionId: minted.sessionId,
                 sessionDescription: minted.sessionDescription,
               };
+              if (keyRotated) res.mk = mediaKey;
+              return res;
             }
           } catch {}
         }
+        if (stopped) return { error: "A transmissão terminou." };
         const id = ++peerSeq;
-        const name = String(body.name || "Amigo").trim().slice(0, 24) || "Amigo";
         const pc = new RTCPeerConnection({ iceServers: ICE });
-        const peer = { id, name, pc, videoSender: null, connected: false, discTimer: null };
+        const peer = { id, name, cid, pc, videoSender: null, connected: false, discTimer: null };
         peers.set(id, peer);
+        seated();
 
         pc.onconnectionstatechange = () => {
           const st = pc.connectionState;
@@ -361,12 +550,12 @@
             peer.discTimer = null;
             if (!peer.connected) {
               peer.connected = true;
-              lastStats.viewers = [...peers.values()].filter(x => x.connected).length;
+              lastStats.viewers = viewersList().length;
+              // They moved from the relay to a direct connection.
+              for (const v of [...relayViewers.values()]) if (sameViewer(cid, name, v)) relayViewers.delete(v.id);
+              lastStats.viewers = viewersList().length;
               applyBitrates();
               notify();
-              if (window.instscreenSfu && window.instscreenSfu.sfuPlan(lastStats.viewers, canSfu()).publish) {
-                ensurePublish();
-              }
             }
           } else if (st === "failed" || st === "closed") {
             removePeer(id);
@@ -419,7 +608,7 @@
         }
       };
 
-      const relay = await window.relayHost(room, token, handleOffer, customBrokers);
+      const relay = await window.relayHost(room, token, handleOffer, customBrokers, undefined, hostSecret);
       if (relay.connectedCount() === 0) {
         const why = relay.errors();
         relay.stop();
@@ -427,19 +616,39 @@
         throw new Error("Não foi possível conectar aos servidores de sinalização." + (why ? ` (${why})` : ""));
       }
 
+      /** Removes and keeps out: their page would reconnect by itself a moment later. */
+      const kick = id => {
+        const relayed = relayViewers.get(id);
+        const p = relayed || peers.get(id);
+        if (!p) return;
+        if (p.cid) bannedIds.add(p.cid);
+        // "Amigo" is everybody who left the name empty.
+        if (!p.cid || p.name !== "Amigo") bannedNames.add(p.name.toLowerCase());
+        if (!relayed) return removePeer(id);
+        relayViewers.delete(id);
+        rotateMediaKey();
+        lastStats.viewers = viewersList().length;
+        notify();
+      };
+
       const statTimer = setInterval(async () => {
-        if (stopped || statsBusy) return;
-        const first = [...peers.values()].find(p => p.connected);
-        if (!first) {
-          const changed = prevBytes !== 0 || prevTs !== 0 || lastStats.fps !== 0 || lastStats.kbps !== 0 || lastStats.viewers !== 0;
+        if (stopped) return;
+        pollRelay();
+        if (statsBusy) return;
+        const direct = [...peers.values()].find(p => p.connected);
+        const source = direct ? direct.pc : (relayViewers.size ? sfuPc : null);
+        if (source !== statsSource) { statsSource = source; prevBytes = 0; prevTs = 0; }
+        const viewers = viewersList().length;
+        if (!source) {
+          const changed = prevBytes !== 0 || prevTs !== 0 || lastStats.fps !== 0 || lastStats.kbps !== 0 || lastStats.viewers !== viewers;
           prevBytes = 0; prevTs = 0;
-          lastStats.viewers = 0; lastStats.fps = 0; lastStats.kbps = 0;
+          lastStats.viewers = viewers; lastStats.fps = 0; lastStats.kbps = 0;
           if (changed) notify();
           return;
         }
         statsBusy = true;
         try {
-          const rep = await first.pc.getStats();
+          const rep = await source.getStats();
           if (stopped) return;
           let out = null, codec = null;
           rep.forEach(s => { if (s.type === "outbound-rtp" && s.kind === "video") out = s; });
@@ -453,7 +662,7 @@
             prevTs = now;
             const impl = out.encoderImplementation || "";
             const nextStats = {
-              viewers: [...peers.values()].filter(x => x.connected).length,
+              viewers,
               codec: codec && codec.mimeType ? codec.mimeType.replace("video/", "") : "H264",
               encoderImpl: impl,
               hwStatus: classifyEncoder(impl, out.powerEfficientEncoder),
@@ -485,8 +694,10 @@
         try { videoTrack.removeEventListener("ended", stop); } catch {}
         stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
         try { relay.stop(); } catch {}
-        try { if (sfuPc) sfuPc.close(); } catch {}
-        sfuPc = null;
+        clearTimeout(republishTimer);
+        dropPublisher();
+        relayViewers.clear();
+        if (sfuWorker) { try { sfuWorker.terminate(); } catch {} sfuWorker = null; }
         for (const id of [...peers.keys()]) removePeer(id);
         if (typeof opts.onEnd === "function") {
           try { opts.onEnd(controller); } catch {}
@@ -508,10 +719,10 @@
         preset,
         stream,
         hasAudio: !!audioTrack,
-        viewers: () => [...peers.values()].filter(p => p.connected).map(p => ({ id: p.id, name: p.name })),
-        viewerCount: () => [...peers.values()].filter(p => p.connected).length,
+        viewers: viewersList,
+        viewerCount: () => viewersList().length,
         getStats: () => Object.assign({}, lastStats),
-        kick: id => removePeer(id),
+        kick,
         stop,
       };
       notify();

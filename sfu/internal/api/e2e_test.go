@@ -207,14 +207,37 @@ func TestPublishPlayAnswerRTPAndPLI(t *testing.T) {
 		t.Fatalf("get session %d %+v", st, gbody)
 	}
 
-	_ = subA.pc.Close()
-	_ = subB.pc.Close()
+	st, live := cfFetch(t, srv.URL, "GET", "/sessions/"+sidA, nil, testSecret)
+	liveBytes, _ := live["egressBytes"].(float64)
+	if st != 200 || live["connectionState"] != "connected" || liveBytes <= 0 {
+		t.Fatalf("live subscriber state %d %+v", st, live)
+	}
+
+	// Only the publisher leaves: its viewers must be closed too, not left on a frozen picture.
 	_ = pubPC.Close()
 
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		sessions, _ := eng.Stats()
 		if sessions == 0 {
+			var done map[string]any
+			for i := 0; i < 40; i++ {
+				if st, done = cfFetch(t, srv.URL, "GET", "/sessions/"+sidA, nil, testSecret); st == 200 {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			finalBytes, _ := done["egressBytes"].(float64)
+			if st != 200 || done["connectionState"] != "closed" || finalBytes < liveBytes {
+				t.Fatalf("closed subscriber state %d %+v (live %v)", st, done, liveBytes)
+			}
+			gone := time.Now().Add(5 * time.Second)
+			for subA.pc.ConnectionState() == webrtc.PeerConnectionStateConnected {
+				if time.Now().After(gone) {
+					t.Fatal("subscriber still connected after its publisher left")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			res, _ := http.Get(srv.URL + "/health")
 			raw, _ := io.ReadAll(res.Body)
 			res.Body.Close()

@@ -743,7 +743,19 @@ const TOKEN = P.get("k") || P.get("t"), ROOM = P.get("s"), CUSTOM_BROKER = P.get
 const ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
+let sfuWorker = null, relayWatch = null, waitMsg = "";
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
+
+// Same id across reconnects and reloads of this tab, so coming back is not a second viewer.
+// Random, and only the person sharing sees it.
+const VIEWER_ID = (() => {
+  const make = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+  try {
+    let id = sessionStorage.getItem("instscreen.cid");
+    if (!/^[0-9a-f]{16}$/.test(id || "")) sessionStorage.setItem("instscreen.cid", id = make());
+    return id;
+  } catch { return make(); }
+})();
 
 function show(id) {
   for (const s of ["join", "connecting", "stage", "error"]) $(s).hidden = s !== id;
@@ -771,6 +783,7 @@ function cleanup() {
   clearTimeout(waitTimer); waitTimer = null;
   clearTimeout(retryTimer); retryTimer = null;
   if (pc) { pc.onconnectionstatechange = null; pc.close(); pc = null; }
+  if (sfuWorker) { sfuWorker.terminate(); sfuWorker = null; }
   viaRelay = false;
 }
 
@@ -831,7 +844,7 @@ function supportsSframe() {
 
 function mintedFromRelay(res) {
   if (res && res.sessionId && res.sessionDescription && res.sessionDescription.sdp) {
-    return { sessionId: res.sessionId, sessionDescription: res.sessionDescription };
+    return { sessionId: res.sessionId, sessionDescription: res.sessionDescription, mk: res.mk, hb: res.hb };
   }
   return null;
 }
@@ -855,7 +868,6 @@ function attachRemoteTrack(ms, e, worker) {
   tuneReceiverLatency(e.receiver);
 }
 
-let waitMsg = "";
 async function connect(name, opts) {
   myName = name;
   cleanup();
@@ -874,7 +886,7 @@ async function connect(name, opts) {
     await waitGathering(pc, 2500);
     diag.local = candSummary(pc.localDescription.sdp);
     $("connMsg").textContent = waitMsg || "Falando com quem transmite…";
-    const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, t: TOKEN, sframe: supportsSframe() };
+    const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, cid: VIEWER_ID, t: TOKEN, sframe: supportsSframe(), mk: 1 };
     if (opts && opts.forceP2p) body.force_p2p = true;
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
     const res = ROOM ? await window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL) : await httpSignal(body);
@@ -939,6 +951,20 @@ function relayFail(err) {
     ["Tente de novo no mesmo link.", "Se persistir, teste Chrome ou Firefox, ou desative o bloqueador do Opera nesta página."]);
 }
 
+// Is the relay still delivering? One call per stats tick (hidden tabs tick slower, so ticks are
+// counted, not seconds). A closed upstream looks like a healthy connection with nothing in it.
+const RELAY_FIRST_FRAME_TICKS = 15, RELAY_SILENT_TICKS = 7;
+function relayTick(w, bytes, decoded) {
+  w.silent = bytes > w.bytes ? 0 : w.silent + 1;
+  w.bytes = bytes;
+  w.ticks++;
+  if (!w.live) {
+    if (decoded > 0) { w.live = true; return "live"; }
+    return w.ticks >= RELAY_FIRST_FRAME_TICKS ? "no-video" : "";
+  }
+  // Only a host that promised to always send video (hb) can be judged by its silence.
+  return w.hb && w.silent >= RELAY_SILENT_TICKS ? "stalled" : "";
+}
 async function connectSfu(name, mintedFromHost) {
   viaRelay = true;
   show("connecting");
@@ -949,23 +975,20 @@ async function connectSfu(name, mintedFromHost) {
   if (!ROOM || !window.instscreenSfu) {
     return fail("Relé indisponível", "Sem sala de internet para o relé.", []);
   }
-  pc = new RTCPeerConnection({ iceServers: ICE });
+  if (!mintedFromHost) return relayFail(new Error("relé sem sessionDescription"));
+  pc = new RTCPeerConnection(window.instscreenE2ee.sframeRtcConfig(ICE));
   let worker;
-  try { worker = window.instscreenE2ee.e2eeWorker(TOKEN); }
+  // `mk`: the key changed since the link was made (someone was removed).
+  try { worker = sfuWorker = window.instscreenE2ee.e2eeWorker(mintedFromHost.mk || TOKEN); }
   catch (err) { return relayFail(err); }
+  relayWatch = { hb: !!mintedFromHost.hb, live: false, ticks: 0, silent: 0, bytes: 0 };
+  const cur = pc;
   const ms = new MediaStream();
   $("video").srcObject = ms;
   pc.ontrack = e => attachRemoteTrack(ms, e, worker);
   try {
-    // Host-minted play SDP avoids a cross-origin POST to the Worker — that fetch
-    // never reached the SFU in the Opera live test of v0.12.2.
-    let minted = mintedFromHost;
-    if (!minted) {
-      minted = await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, { action: "play" }, 12000, TOKEN);
-    }
-    if (!minted || !minted.sessionId || !minted.sessionDescription) {
-      throw new Error("relé sem sessionDescription");
-    }
+    // Only the host can mint a play session: the link alone does not open the relay.
+    const minted = mintedFromHost;
     await pc.setRemoteDescription(minted.sessionDescription);
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
@@ -973,6 +996,7 @@ async function connectSfu(name, mintedFromHost) {
     const answerBody = {
       t: TOKEN,
       name,
+      cid: VIEWER_ID,
       sfu_answer: true,
       sessionId: minted.sessionId,
       sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
@@ -986,6 +1010,7 @@ async function connectSfu(name, mintedFromHost) {
     } catch (e) {
       diag.answer_signal = String(e);
     }
+    // Hosts older than v0.12.3 do not take the answer themselves.
     if (!answered) {
       await window.instscreenSfu.sfuFetch(SIGNAL, ROOM, {
         action: "answer",
@@ -994,31 +1019,40 @@ async function connectSfu(name, mintedFromHost) {
       }, 12000, TOKEN);
     }
   } catch (err) {
+    if (pc !== cur) return;
     return relayFail(err);
   }
+  if (pc !== cur) return; // replaced meanwhile
   $("connMsg").textContent = "Ligando no relé cifrado…";
   $("route").textContent = "Relé cifrado · SFrame";
-  giveUpTimer = setTimeout(() => { if (pc && pc.connectionState !== "connected") iceFailed(); }, 20000);
+  const noRoute = () => diag.triedRelay ? iceFailed() : relayFail(new Error("sem conexão com o relé"));
+  giveUpTimer = setTimeout(() => { if (pc && pc.connectionState !== "connected") noRoute(); }, 20000);
   pc.onconnectionstatechange = () => {
     const s = pc.connectionState;
     if (s === "connected") {
       clearTimeout(giveUpTimer); giveUpTimer = null;
-      everConnected = true;
-      retries = 0;
+      clearTimeout(discTimer); discTimer = null;
       show("stage");
       $("video").play().catch(() => {});
-      startStats();
+      if (!statTimer) startStats();
     } else if (s === "failed" || s === "closed") {
       clearTimeout(giveUpTimer);
-      everConnected ? ended() : iceFailed();
+      everConnected ? ended() : noRoute();
+    } else if (s === "disconnected") {
+      clearTimeout(discTimer);
+      discTimer = setTimeout(() => {
+        if (pc && pc.connectionState !== "connected") everConnected ? ended() : noRoute();
+      }, 4000);
     }
   };
+  // The media often connects before the reply to our answer gets here: that event is already gone.
+  pc.onconnectionstatechange();
 }
 
 function onIceFailed() {
   if (ROOM && !viaRelay && !diag.triedRelay) {
     diag.triedRelay = true;
-    const body = { sdp: { type: "offer", sdp: (pc && pc.localDescription && pc.localDescription.sdp) || "x" }, name: myName, t: TOKEN, fallback: true };
+    const body = { sdp: { type: "offer", sdp: (pc && pc.localDescription && pc.localDescription.sdp) || "x" }, name: myName, cid: VIEWER_ID, t: TOKEN, sframe: supportsSframe(), mk: 1, fallback: true };
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
     cleanup();
     show("connecting");
@@ -1090,7 +1124,8 @@ function startStats() {
   statTimer = setInterval(async () => {
     if (!pc) return;
     try { pc.getReceivers().forEach(tuneReceiverLatency); } catch {}
-    const rep = await pc.getStats();
+    const cur = pc, rep = await cur.getStats();
+    if (pc !== cur) return; // reconnected meanwhile
     let v, a, pair, codec;
     rep.forEach(s => {
       if (s.type === "inbound-rtp" && s.kind === "video") v = s;
@@ -1121,6 +1156,13 @@ function startStats() {
     };
     hist.push(last); if (hist.length > 3600) hist.shift();
     prev = { bytes: v ? v.bytesReceived : 0, t: now };
+    if (viaRelay && relayWatch) {
+      const verdict = relayTick(relayWatch, prev.bytes, v ? v.framesDecoded || 0 : 0);
+      // Connected to the relay is not enough: it counts once a picture we can read arrives.
+      if (verdict === "live") { everConnected = true; retries = 0; }
+      else if (verdict === "stalled") return ended();
+      else if (verdict === "no-video") return everConnected ? ended() : relayFail(new Error("sem vídeo pelo relé"));
+    }
     $("overlay").textContent =
       `${last.w || "?"}×${last.h || "?"} · ${last.fps || 0} fps\n` +
       `${(last.kbps / 1000).toFixed(1)} Mbps · ${(last.codec || "").replace("video/", "")}\n` +

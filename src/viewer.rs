@@ -172,6 +172,8 @@ pub(crate) enum End {
         local_v6: bool,
         remote_v6: bool,
     },
+    /// The relay did not work out this time: try a direct connection.
+    Relay(String),
     Dropped,
     Stopped,
 }
@@ -235,24 +237,37 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
     // Network blip: reconnect by ourselves a few times before showing the end screen (CP6).
     let mut retries = 0u64;
     let mut ever_live = false;
+    let cid = crate::session::random_id(16);
     loop {
-        let attempt = match session(ctx, link, name, brokers, signal_url) {
-            Err((End::Ice { .. }, false)) if matches!(link, Link::Internet { .. }) => {
+        let who = Who {
+            link,
+            name,
+            cid: &cid,
+            brokers,
+            signal_url,
+        };
+        let attempt = match session(ctx, &who, false) {
+            // Relay offered but no video came through: ask for a direct connection once.
+            Err((End::Relay(e), false)) => {
+                eprintln!("[watch] relé: {e}");
+                session(ctx, &who, true)
+            }
+            Err((ice @ End::Ice { .. }, false)) if matches!(link, Link::Internet { .. }) => {
                 ctx.set(Phase::Connecting(
                     "Conexão direta falhou. Tentando relé cifrado…".into(),
                 ));
-                let token = match link {
-                    Link::Internet { token, .. } | Link::Lan { token, .. } => token.as_str(),
-                };
-                let body = serde_json::json!({
-                    "sdp": { "type": "offer", "sdp": "x" },
-                    "name": name,
-                    "t": token,
-                    "fallback": true,
-                    "sframe": true
-                });
-                let res = signal(link, body, brokers, signal_url).ok();
-                sfu_play(ctx, link, signal_url, res.as_ref())
+                let mut body = who.request(serde_json::json!({ "type": "offer", "sdp": "x" }));
+                body["fallback"] = true.into();
+                match signal(link, body, brokers, signal_url) {
+                    Ok(res) if res["relay"].as_bool() == Some(true) => {
+                        match sfu_play(ctx, &who, &res) {
+                            // Neither way works: the network explanation is the useful one.
+                            Err((End::Relay(_), false)) => Err((ice, false)),
+                            other => other,
+                        }
+                    }
+                    _ => Err((ice, false)),
+                }
             }
             other => other,
         };
@@ -280,7 +295,7 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
 pub(crate) fn end_phase(e: End, link: &Link) -> Phase {
     let (title, text) = match e {
         End::Refused(t) | End::Wait(t) => ("Não deu para entrar".into(), t),
-        End::Signal(detail) => (
+        End::Signal(detail) | End::Relay(detail) => (
             "Não foi possível falar com quem transmite".into(),
             match link {
                 Link::Internet { .. } => format!(
@@ -367,14 +382,35 @@ fn http_post(addr: &str, path: &str, body: &str) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(json)?)
 }
 
+/// Everything needed to ask the host to let us in.
+struct Who<'a> {
+    link: &'a Link,
+    name: &'a str,
+    /// Same id for the whole watch: a reconnect is not a second viewer.
+    cid: &'a str,
+    brokers: &'a [String],
+    signal_url: &'a str,
+}
+
+impl Who<'_> {
+    fn token(&self) -> &str {
+        match self.link {
+            Link::Lan { token, .. } | Link::Internet { token, .. } => token,
+        }
+    }
+
+    /// Offer body. `mk`: we understand a media key that is not the one in the link.
+    fn request(&self, sdp: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "sdp": sdp, "name": self.name, "cid": self.cid, "t": self.token(),
+            "sframe": true, "mk": 1,
+        })
+    }
+}
+
 /// One connection attempt. Err carries (why, was it live).
-fn session(
-    ctx: &Ctx,
-    link: &Link,
-    name: &str,
-    brokers: &[String],
-    signal_url: &str,
-) -> std::result::Result<(), (End, bool)> {
+fn session(ctx: &Ctx, who: &Who, force_p2p: bool) -> std::result::Result<(), (End, bool)> {
+    let link = who.link;
     let sig = |e: anyhow::Error| (End::Signal(format!("{e:#}")), false);
     let _timer = crate::prio::HighResTimer::acquire();
     let mut rtc = RtcConfig::new()
@@ -397,11 +433,11 @@ fn session(
     let amid = api.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
     let (offer, pending) = api.apply().ok_or_else(|| sig(anyhow!("oferta vazia")))?;
     ctx.set(Phase::Connecting("Falando com quem transmite…".into()));
-    let token = match link {
-        Link::Lan { token, .. } | Link::Internet { token, .. } => token,
-    };
-    let body = serde_json::json!({ "sdp": offer, "name": name, "t": token, "sframe": true });
-    let res = signal(link, body, brokers, signal_url).map_err(sig)?;
+    let mut body = who.request(serde_json::to_value(&offer).map_err(|e| sig(e.into()))?);
+    if force_p2p {
+        body["force_p2p"] = true.into();
+    }
+    let res = signal(link, body, who.brokers, who.signal_url).map_err(sig)?;
     if let Some(w) = res["wait"].as_str() {
         return Err((End::Wait(w.chars().take(80).collect()), false));
     }
@@ -409,7 +445,7 @@ fn session(
         return Err((End::Refused(e.to_string()), false));
     }
     if res["relay"].as_bool() == Some(true) {
-        return sfu_play(ctx, link, signal_url, Some(&res));
+        return sfu_play(ctx, who, &res);
     }
     let remote_v6 = res["answer"]["sdp"].as_str().is_some_and(sdp_has_ipv6);
     let answer: SdpAnswer =
@@ -429,34 +465,43 @@ fn session(
         Some(amid),
         local_v6,
         remote_v6,
-        false,
-        token,
+        None,
     )
 }
 
+/// How to read a stream that comes through the relay.
+struct RelayMedia {
+    cryptor: crate::media::e2ee::FrameCryptor,
+    /// The host always sends video, even for a still screen, so silence means a dead connection.
+    heartbeat: bool,
+}
+
+/// No video for this long on a relay whose host promised a heartbeat (5 frames/s when still).
+const RELAY_SILENCE: Duration = Duration::from_secs(6);
+/// The first picture may take longer (keyframe request, slow link).
+const RELAY_FIRST_VIDEO: Duration = Duration::from_secs(15);
+
+/// Did the relay stop delivering? `since`: last good video, or when we connected if none yet.
+fn relay_stalled(got_video: bool, heartbeat: bool, since: Duration) -> bool {
+    if got_video {
+        heartbeat && since > RELAY_SILENCE
+    } else {
+        since > RELAY_FIRST_VIDEO
+    }
+}
+
+/// Watches the play session the host minted for us. Any failure before the first picture is
+/// `End::Relay`, so the caller can try another way.
 fn sfu_play(
     ctx: &Ctx,
-    link: &Link,
-    signal_url: &str,
-    host_minted: Option<&serde_json::Value>,
+    who: &Who,
+    minted: &serde_json::Value,
 ) -> std::result::Result<(), (End, bool)> {
-    let sig = |e: anyhow::Error| (End::Signal(format!("{e:#}")), false);
-    let Link::Internet { room, token } = link else {
-        return Err((End::Signal("relé só na internet".into()), false));
+    let sig = |e: anyhow::Error| (End::Relay(format!("{e:#}")), false);
+    let Link::Internet { room, token } = who.link else {
+        return Err((End::Relay("relé só na internet".into()), false));
     };
     ctx.set(Phase::Connecting("Abrindo relé cifrado…".into()));
-    let minted = match host_minted {
-        Some(h)
-            if h.get("sessionId").and_then(|v| v.as_str()).is_some()
-                && h.get("sessionDescription")
-                    .and_then(|v| v.get("sdp"))
-                    .and_then(|s| s.as_str())
-                    .is_some() =>
-        {
-            h.clone()
-        }
-        _ => crate::sfu::mint_play(signal_url, room, token).map_err(sig)?,
-    };
     let offer: SdpOffer =
         serde_json::from_value(minted["sessionDescription"].clone()).map_err(|e| sig(e.into()))?;
     let session_id = minted["sessionId"]
@@ -478,11 +523,31 @@ fn sfu_play(
         .accept_offer(offer)
         .map_err(|e| sig(anyhow!("SDP: {e}")))?;
     let answer_json = serde_json::to_value(&answer).map_err(|e| sig(e.into()))?;
-    crate::sfu::mint_answer(signal_url, room, token, &session_id, &answer_json).map_err(sig)?;
+    // Through the host, which checks that we are still welcome. Directly only if it is an older
+    // host that does not take answers.
+    let mut body = who.request(serde_json::Value::Null);
+    body["sfu_answer"] = true.into();
+    body["sessionId"] = session_id.as_str().into();
+    body["sessionDescription"] = answer_json.clone();
+    let sent = signal(who.link, body, who.brokers, who.signal_url);
+    if !sent.is_ok_and(|r| r["ok"].as_bool() == Some(true)) {
+        let auth = crate::relay::sfu_auth_token(room, token);
+        crate::sfu::mint_answer(who.signal_url, room, &auth, &session_id, &answer_json)
+            .map_err(sig)?;
+    }
     if ctx.stop.load(Relaxed) {
         return Err((End::Stopped, false));
     }
-    run(ctx, rtc, sockets, None, None, false, false, true, token)
+    let relay = RelayMedia {
+        cryptor: crate::media::e2ee::FrameCryptor::new(minted["mk"].as_str().unwrap_or(token)),
+        heartbeat: minted["hb"].as_u64().is_some_and(|v| v >= 1),
+    };
+    match run(ctx, rtc, sockets, None, None, false, false, Some(relay)) {
+        Err((End::Ice { .. } | End::Dropped | End::Signal(_), false)) => {
+            Err((End::Relay("sem vídeo pelo relé".into()), false))
+        }
+        other => other,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -494,10 +559,11 @@ fn run(
     mut amid: Option<Mid>,
     local_v6: bool,
     remote_v6: bool,
-    sframe: bool,
-    token: &str,
+    relay: Option<RelayMedia>,
 ) -> std::result::Result<(), (End, bool)> {
-    let cryptor = sframe.then(|| crate::media::e2ee::FrameCryptor::new(token));
+    let sframe = relay.is_some();
+    let heartbeat = relay.as_ref().is_some_and(|r| r.heartbeat);
+    let cryptor = relay.map(|r| r.cryptor);
     let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
     let sock_map: Vec<(SocketAddr, Arc<UdpSocket>)> = sockets
         .iter()
@@ -543,6 +609,10 @@ fn run(
         ));
     }
     let mut connected = false;
+    // Direct: live once connected. Relay: only when a picture we can read arrives, because the
+    // SFU connects just the same when there is nothing behind it.
+    let mut live = false;
+    let mut last_video = started;
     let mut disconnected_at: Option<Instant> = None;
     let mut decoder_dead = false;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
@@ -562,7 +632,7 @@ fn run(
                     Output::Event(_) => {}
                 }
             }
-            break Err((End::Stopped, connected));
+            break Err((End::Stopped, live));
         }
         let timeout = loop {
             let out = match rtc.poll_output() {
@@ -580,7 +650,11 @@ fn run(
                     Event::Connected => {
                         connected = true;
                         disconnected_at = None;
-                        ctx.set(Phase::Live);
+                        last_video = Instant::now();
+                        if !sframe {
+                            live = true;
+                            ctx.set(Phase::Live);
+                        }
                     }
                     Event::MediaAdded(m) => {
                         if m.kind == MediaKind::Video {
@@ -596,7 +670,14 @@ fn run(
                         }
                         let payload: Arc<[u8]> = if let Some(c) = cryptor.as_ref() {
                             match crate::media::e2ee::unprotect_video(c, &d.data) {
-                                Some(p) => Arc::from(p),
+                                Some(p) => {
+                                    last_video = Instant::now();
+                                    if !live {
+                                        live = true;
+                                        ctx.set(Phase::Live);
+                                    }
+                                    Arc::from(p)
+                                }
                                 None => {
                                     need_kf.store(true, Relaxed);
                                     continue;
@@ -677,7 +758,7 @@ fn run(
                         remote_v6,
                     }
                 },
-                connected,
+                live,
             ));
         };
         if disconnected_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(4)) {
@@ -690,8 +771,12 @@ fn run(
                         remote_v6,
                     }
                 },
-                connected,
+                live,
             ));
+        }
+        if sframe && connected && relay_stalled(live, heartbeat, last_video.elapsed()) {
+            rtc.disconnect();
+            break Err((End::Dropped, live));
         }
         if !connected && started.elapsed() > Duration::from_secs(20) {
             break Err((
@@ -730,7 +815,7 @@ fn run(
                             remote_v6,
                         }
                     },
-                    connected,
+                    live,
                 ));
             }
             continue;
@@ -789,7 +874,7 @@ fn run(
                         remote_v6,
                     }
                 },
-                connected,
+                live,
             ));
         }
     };
@@ -900,6 +985,19 @@ mod tests {
         assert!(parse_link("javascript:alert(1)#s=r&t=k").is_err());
         assert!(parse_link("https://x/#s=&t=k").is_err());
         assert!(parse_link("http://192.168.0.5:8787\r\n/#t=abc").is_err());
+    }
+
+    #[test]
+    fn relay_watchdog() {
+        let s = Duration::from_secs;
+        assert!(!relay_stalled(false, true, s(10)), "first picture: patient");
+        assert!(relay_stalled(false, false, s(16)));
+        assert!(!relay_stalled(true, true, s(5)));
+        assert!(relay_stalled(true, true, s(7)));
+        assert!(
+            !relay_stalled(true, false, s(600)),
+            "a browser host may be silent while the screen is still"
+        );
     }
 
     #[test]

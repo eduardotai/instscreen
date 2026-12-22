@@ -162,6 +162,11 @@ impl VideoPipeline {
         self.capture.closed.load(Relaxed)
     }
 
+    /// The encoder died: no more frames will come out.
+    pub fn failed(&self) -> bool {
+        self.encoder.failed()
+    }
+
     pub fn dropped(&self) -> u64 {
         self.encoder.dropped.load(Relaxed)
     }

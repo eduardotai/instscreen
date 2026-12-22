@@ -16,7 +16,7 @@ sudo pacman -S --needed xdg-desktop-portal-hyprland gst-libav libva-utils
 ```
 
 - **GPU com VA-API** (AMD/Intel) para encode e decode por hardware. Confira com `vainfo`. Sem VA-API o app cai para OpenH264 (CPU).
-- Para compilar: Rust estável (rustc ≥ 1.85), `clang`, `pkgconf`.
+- Para compilar: Rust (o `rust-toolchain.toml` fixa a versão), `clang`, `pkgconf`.
 - `just doctor` confere o que falta (sai com código 1 só se faltar algo obrigatório):
 
 ```bash

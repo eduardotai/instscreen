@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { startWorker } from "./support/worker.mjs";
 import { parseRoomPath, estimateEgressBytes, sfuAuthToken } from "../src/protocol.js";
 import { playReserveBytes, PLAY_RESERVE_KBPS, PLAY_RESERVE_SECONDS } from "../src/sfu.js";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function dummyOffer() {
   return { type: "offer", sdp: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" };
@@ -44,16 +40,7 @@ function mockRealtime() {
 }
 
 async function mf(extra = {}) {
-  return new Miniflare({
-    modules: true,
-    modulesRoot: path.join(ROOT, "src"),
-    scriptPath: path.join(ROOT, "src", "index.js"),
-    modulesRules: [{ type: "ESModule", include: ["**/*.js"] }],
-    compatibilityDate: "2025-09-20",
-    durableObjects: {
-      ROOM: { className: "Room", useSQLite: true },
-      BUDGET: { className: "Budget", useSQLite: true },
-    },
+  return startWorker({
     bindings: {
       REALTIME_APP_ID: extra.appId ?? "app-test",
       REALTIME_APP_SECRET: extra.secret ?? "secret-test",

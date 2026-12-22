@@ -419,13 +419,14 @@ proptest! {
             Just("https://example.org/watch".to_string()),
         ],
     ) {
-        let room = Room { id: room_id.clone(), token: token.clone() };
+        let room = Room { id: room_id.clone(), token: token.clone(), secret: "host-only".into() };
         let cfg = RelayConfig {
             viewer_url: base.clone(),
             brokers: vec![],
             signal_url: String::new(),
         };
         let link = cfg.link(&room);
+        prop_assert!(!link.contains("host-only"), "the host secret never goes in the link");
         prop_assert_eq!(
             parse_link(&link).ok(),
             Some(Link::Internet { room: room_id.clone(), token: token.clone() })

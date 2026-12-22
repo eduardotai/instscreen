@@ -31,7 +31,11 @@ pub struct SessionConfig {
 
 pub struct Room {
     pub id: String,
+    /// Goes in the link: encrypts signaling and lets a viewer in.
     pub token: String,
+    /// Never leaves this process except as a keyed hash: proves to the Worker that we are the
+    /// host, so having the link is not enough to publish or take the room over.
+    pub secret: String,
 }
 
 pub fn random_id(n: usize) -> String {
@@ -158,13 +162,19 @@ impl Session {
         let room = Room {
             id: random_id(10),
             token: random_id(22),
+            secret: random_id(32),
         };
         let http =
             crate::signal::HttpServer::start(cfg.http_port, hub.clone(), room.token.clone())?;
         let lan_links = http.lan_links(&room.token);
         let (relay, internet_link) = match &cfg.relay {
             Some(rc) => {
-                hub.configure_sfu(rc.signal_url.clone(), room.id.clone(), room.token.clone());
+                hub.configure_sfu(
+                    rc.signal_url.clone(),
+                    room.id.clone(),
+                    room.token.clone(),
+                    &room.secret,
+                );
                 let hub_health = hub.clone();
                 let _ = std::thread::Builder::new()
                     .name("instscreen-sfu-health".into())
@@ -234,7 +244,7 @@ impl Session {
                         }
                         let target = hub.target_kbps();
                         let viewers = hub.len();
-                        let (snap, source_closed) = {
+                        let (snap, source_closed, encoder_failed) = {
                             let guard = pipeline.lock().unwrap();
                             let Some(p) = guard.as_ref() else { break };
                             if preview_kf.swap(false, Relaxed) {
@@ -270,11 +280,20 @@ impl Session {
                             (
                                 sampler.sample(&p.stats, p.dropped(), viewers, current),
                                 p.source_closed(),
+                                p.failed(),
                             )
                         };
                         *last.lock().unwrap() = snap;
                         if source_closed {
                             *end_reason.lock().unwrap() = Some(closed_msg.into());
+                            stopped.store(true, Relaxed);
+                        } else if encoder_failed {
+                            // Driver reset, GPU removed...: say so instead of showing "live" with a
+                            // frozen picture on the other side.
+                            *end_reason.lock().unwrap() = Some(
+                                "O encoder de vídeo da placa parou. Inicie a transmissão de novo."
+                                    .into(),
+                            );
                             stopped.store(true, Relaxed);
                         }
                     }

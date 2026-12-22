@@ -8,10 +8,15 @@ import {
   sha256Hex,
   timingSafeEqualHex,
 } from "./protocol.js";
+import { sessionState, settleSession } from "./sfu.js";
 
 const RATE_WINDOW_MS = 60_000;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_STORED_SESSIONS = 128;
+const MAX_STATUS_SESSIONS = 16;
+const SETTLE_EVERY_MS_DEFAULT = 5 * 60 * 1000;
+/** An unused room forgets everything after this long. */
+const ROOM_IDLE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * One Durable Object per share-link route id (`#s=`).
@@ -25,43 +30,71 @@ export class Room extends DurableObject {
     this.rateBuckets = new Map();
   }
 
-  rateLimit(action, ip) {
+  /** Per-room limit. The per-IP limit is global (Budget.allow): room names are free to invent. */
+  rateLimit(action) {
     const env = this.env || {};
     const roomLimits = {
       publish: Number(env.SFU_RL_ROOM_PUBLISH) || 10,
-      play: Number(env.SFU_RL_ROOM_PLAY) || 30,
-      answer: Number(env.SFU_RL_ROOM_ANSWER) || 30,
-    };
-    const ipLimits = {
-      publish: Number(env.SFU_RL_IP_PUBLISH) || 5,
-      play: Number(env.SFU_RL_IP_PLAY) || 10,
-      answer: Number(env.SFU_RL_IP_ANSWER) || 15,
+      play: Number(env.SFU_RL_ROOM_PLAY) || 60,
+      answer: Number(env.SFU_RL_ROOM_ANSWER) || 60,
+      status: Number(env.SFU_RL_ROOM_STATUS) || 20,
     };
     const now = Date.now();
-    const roomKey = `room:${action}`;
-    const ipKey = `ip:${action}:${ip || "unknown"}`;
-    const check = (key, max) => {
-      let b = this.rateBuckets.get(key);
-      if (!b || now >= b.resetAt) {
-        b = { count: 0, resetAt: now + RATE_WINDOW_MS };
-        this.rateBuckets.set(key, b);
-      }
-      return b.count < max;
-    };
-    const roomMax = roomLimits[action] || 30;
-    const ipMax = ipLimits[action] || 15;
-    if (!check(roomKey, roomMax) || !check(ipKey, ipMax)) {
-      return false;
+    let b = this.rateBuckets.get(action);
+    if (!b || now >= b.resetAt) {
+      b = { count: 0, resetAt: now + RATE_WINDOW_MS };
+      this.rateBuckets.set(action, b);
     }
-    this.rateBuckets.get(roomKey).count += 1;
-    this.rateBuckets.get(ipKey).count += 1;
-    // Periodically prune stale buckets so memory stays bounded.
-    if (this.rateBuckets.size > 256) {
-      for (const [k, v] of this.rateBuckets) {
-        if (now >= v.resetAt) this.rateBuckets.delete(k);
-      }
-    }
+    if (b.count >= roomLimits[action]) return false;
+    b.count += 1;
     return true;
+  }
+
+  settleEveryMs() {
+    return Number(this.env.SFU_SETTLE_MS) || SETTLE_EVERY_MS_DEFAULT;
+  }
+
+  /** Wake up at `at`, or earlier if an alarm is already set for sooner. */
+  async wakeBy(at) {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Settle relay sessions against real traffic, then forget a room nobody uses. */
+  async alarm() {
+    const now = Date.now();
+    const sessions = (await this.ctx.storage.get("sfu_sessions")) || {};
+    const month = {};
+    let live = false;
+    for (const [id, raw] of Object.entries(sessions)) {
+      // Before v0.12.8 the value was only a timestamp: already charged, nothing to settle.
+      if (typeof raw !== "object" || raw.done) continue;
+      let st;
+      try {
+        st = await sessionState(this.env, id);
+      } catch {
+        live = now - raw.ts < SESSION_TTL_MS || live; // SFU unreachable: try again later
+        continue;
+      }
+      const { rec, delta } = settleSession(raw, st, now);
+      sessions[id] = rec;
+      if (delta) month[rec.month] = (month[rec.month] || 0) + delta;
+      live = live || !rec.done;
+    }
+    if (Object.keys(sessions).length) {
+      // Re-read: a play may have been recorded while we were waiting on the SFU.
+      const cur = (await this.ctx.storage.get("sfu_sessions")) || {};
+      await this.ctx.storage.put("sfu_sessions", { ...cur, ...sessions });
+      live = live || Object.keys(cur).some((id) => !(id in sessions));
+    }
+    for (const [m, delta] of Object.entries(month)) {
+      await this.env.BUDGET.getByName("global").settle(delta, m);
+    }
+    if (live) return this.wakeBy(now + this.settleEveryMs());
+    const seen = Number(await this.ctx.storage.get("seen")) || 0;
+    if (this.ctx.getWebSockets().length > 0) return this.wakeBy(now + ROOM_IDLE_MS);
+    if (now - seen < ROOM_IDLE_MS) return this.wakeBy(seen + ROOM_IDLE_MS);
+    await this.ctx.storage.deleteAll();
   }
 
   async fetch(request) {
@@ -93,17 +126,21 @@ export class Room extends DurableObject {
               await this.ctx.storage.put("sfu_auth_hash", body.authHash.toLowerCase());
             }
           }
+          // Lets v0.12.7 apps (which answer with a link-derived token) finish a play the host
+          // minted for them. It opens nothing else.
+          if (typeof body.answerHash === "string" && AUTH_RE.test(body.answerHash)) {
+            await this.ctx.storage.put("sfu_answer_hash", body.answerHash.toLowerCase());
+          }
           return Response.json(pub);
         }
       }
       if (url.pathname.endsWith("/sfu-guard") && request.method === "POST") {
         const body = await request.json().catch(() => ({}));
         const action = String(body.action || "").toLowerCase();
-        const ip = String(body.ip || "unknown");
-        if (!["publish", "play", "answer"].includes(action)) {
-          return Response.json({ error: "action=publish|play|answer" }, { status: 400 });
+        if (!["publish", "play", "answer", "status"].includes(action)) {
+          return Response.json({ error: "action=publish|play|answer|status" }, { status: 400 });
         }
-        if (!this.rateLimit(action, ip)) {
+        if (!this.rateLimit(action)) {
           return Response.json(
             { error: "muitas requisições ao relé, aguarde um instante", rate_limited: true },
             { status: 429 },
@@ -134,8 +171,20 @@ export class Room extends DurableObject {
           }
           return Response.json({ ok: true, publisher: pub });
         }
+        const isHost = Boolean(storedSfuHash) && timingSafeEqualHex(storedSfuHash, authHash);
+        if (action === "status") {
+          if (!isHost) return Response.json({ error: "não autorizado" }, { status: 403 });
+          const known = (await this.ctx.storage.get("sfu_sessions")) || {};
+          const ids = (Array.isArray(body.sessions) ? body.sessions : [])
+            .map(String)
+            .filter((id) => Object.prototype.hasOwnProperty.call(known, id))
+            .slice(0, MAX_STATUS_SESSIONS);
+          const publisher = (await this.ctx.storage.get("publisher")) || {};
+          return Response.json({ ok: true, publisher, sessions: ids });
+        }
         // action === "answer"
-        if (!storedSfuHash || !timingSafeEqualHex(storedSfuHash, authHash)) {
+        const answerHash = await this.ctx.storage.get("sfu_answer_hash");
+        if (!isHost && !(answerHash && timingSafeEqualHex(answerHash, authHash))) {
           return Response.json({ error: "não autorizado" }, { status: 403 });
         }
         const sessionId = String(body.sessionId || "");
@@ -156,12 +205,18 @@ export class Room extends DurableObject {
         }
         const now = Date.now();
         const sessions = (await this.ctx.storage.get("sfu_sessions")) || {};
-        sessions[sessionId] = now;
+        sessions[sessionId] = {
+          ts: now,
+          charged: Math.max(0, Number(body.charged) || 0),
+          month: String(body.month || ""),
+        };
+        const at = (v) => Number(typeof v === "object" ? v.ts : v) || 0;
         const entries = Object.entries(sessions)
-          .filter(([, ts]) => now - Number(ts) < SESSION_TTL_MS)
-          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .filter(([, v]) => now - at(v) < SESSION_TTL_MS)
+          .sort((a, b) => at(b[1]) - at(a[1]))
           .slice(0, MAX_STORED_SESSIONS);
         await this.ctx.storage.put("sfu_sessions", Object.fromEntries(entries));
+        await this.wakeBy(now + this.settleEveryMs());
         return Response.json({ ok: true });
       }
       return new Response("Upgrade: websocket required", { status: 426 });
@@ -183,6 +238,14 @@ export class Room extends DurableObject {
       } else {
         await this.ctx.storage.put("host_auth_hash", authHash);
       }
+      // Bind the relay credential now, before anyone has the link. Otherwise the first person to
+      // publish would own the room's relay.
+      const sfu = url.searchParams.get("sfu") || "";
+      if (AUTH_RE.test(sfu) && !(await this.ctx.storage.get("sfu_auth_hash"))) {
+        await this.ctx.storage.put("sfu_auth_hash", sfu.toLowerCase());
+      }
+      await this.ctx.storage.put("seen", Date.now());
+      await this.wakeBy(Date.now() + ROOM_IDLE_MS);
       return this.accept("host", "host");
     }
     if (role === "viewer") {

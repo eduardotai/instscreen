@@ -108,6 +108,11 @@ function hostAuthToken(room, token) {
 function sfuAuthToken(room, token) {
   return hmacSha256Hex(token, `instscreen/v3/sfu-auth/${room}`);
 }
+/** `&sfu=`: hash of the relay credential, so the Worker binds it before anyone has the link. */
+async function signalHostWsUrl(base, room, hostSecret) {
+  const sfu = hexEncode(new Uint8Array(await crypto.subtle.digest("SHA-256", te.encode(await sfuAuthToken(room, hostSecret)))));
+  return signalWsUrl(base, room, "host", null, await hostAuthToken(room, hostSecret)) + "&sfu=" + sfu;
+}
 function signalWsUrl(base, room, role, vid, auth) {
   const b = String(base || SIGNAL_URL).replace(/\/+$/, "");
   let q = `role=${role}`;
@@ -235,7 +240,8 @@ window.relayRandomId = n => {
   return Array.from(crypto.getRandomValues(new Uint8Array(n)), b => A[b % A.length]).join("");
 };
 
-window.relayHost = async (room, token, onOffer, customBrokers, signalUrl) => {
+// `hostSecret` never goes in the link: with the link alone nobody can take the room over.
+window.relayHost = async (room, token, onOffer, customBrokers, signalUrl, hostSecret) => {
   if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
   const list = extra.length ? extra : BROKERS;
@@ -329,13 +335,21 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl) => {
       while (!state.stopped) {
         let ws = null, ping = null;
         try {
-          const auth = await hostAuthToken(room, token);
-          ws = await workerOpen(signalWsUrl(own, room, "host", null, auth));
+          ws = await workerOpen(await signalHostWsUrl(own, room, hostSecret || token));
           if (state.stopped) { try { ws.close(); } catch {} return; }
           const openedAt = Date.now();
           state.conns.set("worker", { ws });
-          ping = setInterval(() => { if (ws.readyState === 1) try { ws.send("ping"); } catch {} }, 20000);
+          // No answer since the last ping: the connection is dead even if the browser has not
+          // noticed (sleep, network change), and nobody new could get in.
+          let alive = true, giveUp;
+          const dead = new Promise(resolve => { giveUp = resolve; });
+          ping = setInterval(() => {
+            if (!alive) return giveUp();
+            alive = false;
+            if (ws.readyState === 1) try { ws.send("ping"); } catch {}
+          }, 20000);
           ws.onmessage = async ev => {
+            alive = true;
             if (state.stopped) return;
             const text = typeof ev.data === "string" ? ev.data : td.decode(ev.data);
             if (text === "ping" || text === "pong") return;
@@ -365,6 +379,7 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl) => {
           await new Promise(resolve => {
             ws.addEventListener("close", resolve, { once: true });
             ws.addEventListener("error", resolve, { once: true });
+            dead.then(resolve);
           });
           if (Date.now() - openedAt > 15000) backoff = 1000;
         } catch (e) { state.errs.set("worker", (e && e.message) || "erro"); }

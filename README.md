@@ -10,7 +10,7 @@
 
 Compartilhamento de tela, áudio, texto e voz entre amigos — **grátis, de código aberto**, escrito em Rust para Windows e Linux.
 
-Na internet, desde o 1º amigo, o vídeo passa por um **relé da Cloudflare cifrado de ponta a ponta (SFrame)** (quando o SFU está no ar e dentro do orçamento): o relé encaminha mas não consegue ver a imagem. Na LAN, sai **do seu PC direto (P2P)**, cifrado com DTLS-SRTP. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
+Na internet, desde o 1º amigo, o vídeo passa por um **relé próprio (VPS em São Paulo) cifrado de ponta a ponta (SFrame)**, quando ele está no ar e dentro do orçamento: o relé encaminha mas não consegue ver a imagem. Na LAN, sai **do seu PC direto (P2P)**, cifrado com DTLS-SRTP. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. Quem transmite usa o app nativo (recomendado para jogos) ou o próprio navegador; quem assiste abre um link no navegador, ou o app.
 
 ## Por que existe
 
@@ -61,14 +61,14 @@ Na internet o app tenta o **relé cifrado** desde o 1º amigo. Se o Worker/SFU n
 
 1. **Ativar o IPv6 no roteador**, de um dos dois lados (o fallback P2P fecha melhor).
 2. Testar outra rede (ex.: o roteador do celular).
-3. Esperar o dono publicar o Worker + o app Realtime ([DEPLOY.md](DEPLOY.md)).
+3. Esperar o dono publicar o Worker e o relé ([DEPLOY.md](DEPLOY.md)).
 
 ## Compilar o app nativo (Windows)
 
 Requisitos:
 
 - Windows 10 2004 ou superior (API `Windows.Graphics.Capture`).
-- [Rust estável](https://rustup.rs/) com toolchain **MSVC** e suporte a `edition = "2024"` (rustc ≥ 1.85).
+- [Rust](https://rustup.rs/) com toolchain **MSVC**. O `rust-toolchain.toml` fixa a versão (as dependências pedem rustc ≥ 1.95) e o rustup baixa sozinho.
 - Não precisa de cmake, Node, nem SDK extra além do Windows.
 
 ```bat
@@ -78,7 +78,7 @@ cargo build --release
 target\release\instscreen.exe
 ```
 
-O CI (`.github/workflows/ci.yml`) roda `cargo test --locked` em `windows-latest` e valida o script Inno Setup (`iscc`). O release (tag `v*`) roda `cargo build --release --locked`, gera `instscreen-setup.exe` e anexa o instalador, o `.exe` portátil e o tarball Linux. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
+O CI (`.github/workflows/ci.yml`) roda clippy e testes em `windows-latest` e no Arch Linux, os testes das páginas e do Worker, e valida o script Inno Setup (`iscc`). O release (tag `v*`) roda `cargo build --release --locked`, gera `instscreen-setup.exe` e anexa o instalador, o `.exe` portátil e o tarball Linux. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
 
 **Atualizações do binário baixado:** ao abrir, o app pergunta ao GitHub se existe versão nova (requisição anônima). O botão **Atualizar para vX** baixa, confere o SHA-256 publicado e troca o `.exe`. Nada é baixado sem o clique.
 
@@ -103,10 +103,6 @@ instscreen bench [--monitor 0] [--window TITULO] [--seconds 30]
 instscreen loadgen [--seconds 30]
 instscreen upload-test
 instscreen relay-test "<link de internet>"
-instscreen voz-host [--port 47800] [--name N] [--tone] [--say TEXTO]
-                    [--send ARQUIVO] [--seconds N]
-instscreen voz "<código>" [--name N] [--tone] [--say TEXTO]
-                          [--send ARQUIVO] [--seconds N]
 ```
 
 Faixas aceitas pelo CLI: `--height` 144–4320, `--fps` 1–240, `--kbps` 200–50000, `--port` 1024–65520, `--max-viewers` 1–10. Presets da UI (`src/pipeline.rs`): 720p30 / 720p60 / 1080p60 / 1440p60.
@@ -135,13 +131,13 @@ Não há `package.json` nem passo de build. A pasta `web/` é HTML/JS estático:
 | `web/landing.css` | Estilo da landing; só é pedido quando não há fragmento de sala. |
 | `web/servidor.html` | Aviso de que a aba Servidor saiu (v0.11); redireciona o viewer. |
 | `web/relay.js` | Sinalização: Worker próprio + MQTT de reserva, a mesma do `src/relay.rs`. |
-| `web/e2ee.js` / `web/sfu.js` | SFrame (RFC 9605) e mint do relé Realtime. |
+| `web/e2ee.js` / `web/sfu.js` | Cifra SFrame (inspirada na RFC 9605) e sessões do relé. |
 | `worker/` | Cloudflare Worker + Durable Object (`wss://sinal.instscreen.com.br`). Ver [DEPLOY.md](DEPLOY.md). |
 
 **Como roda de verdade**
 
 - **Rede local:** o próprio `instscreen.exe` serve `index.html` e `relay.js` por HTTP (`tiny_http`, porta padrão 8787, `src/signal.rs`). O link LAN aponta para o PC de quem transmite.
-- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A página estática **não** carrega o vídeo. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora. Vídeo e áudio sobem cifrados (SFrame) ao relé Cloudflare Realtime desde o 1º amigo quando o SFU está no ar; LAN fica em P2P; se o relé falhar, cai no P2P.
+- **Internet:** o host está atrás de CGNAT e não consegue servir HTTP para fora. A página pública é `https://instscreen.com.br/` (GitHub Pages; o endereço antigo `https://eduardotai.github.io/instscreen/` continua abrindo). O workflow `.github/workflows/pages.yml` publica a pasta `web/` a cada push em `master` que altere `web/**` (em **Settings → Pages**, Source = GitHub Actions). A página estática **não** carrega o vídeo. SDP/ICE vai cifrado (AES-256-GCM, chave no `#k=` / legado `#t=`) pelo Worker de sinalização, com os brokers MQTT públicos de reserva se o Worker estiver fora. Vídeo e áudio sobem cifrados (SFrame) ao relé próprio (`rele.instscreen.com.br`, código em `sfu/`) desde o 1º amigo quando o SFU está no ar; LAN fica em P2P; se o relé falhar, cai no P2P.
 
 Para apontar o link de internet para outro host, troque `viewer_url` em `%APPDATA%\instScreen\config.json` (e, se for o caso, o campo equivalente na página).
 
@@ -187,7 +183,7 @@ Isso está no código, não só no texto:
 | Sem B-frames, low-latency, Baseline | `src/encoder.rs` | Compatível com Firefox/OpenH264; menos atraso. |
 | 1 encode, fan-out dos mesmos NALs | `src/rtc.rs` | Custo de encode não cresce com o nº de viewers. |
 | Threads abaixo do normal | `src/prio.rs` | MMCSS “Capture” subiria a prioridade e disputaria o jogo. |
-| Relé só com SFrame | `src/media/e2ee.rs`, PRD N7 | Cloudflare encaminha, não vê a imagem. |
+| Relé só com SFrame | `src/media/e2ee.rs`, PRD N7 | O relé encaminha, não vê a imagem. |
 
 **Números medidos** (não inventados). PC de desenvolvimento em 2026-11-28, Ryzen 7 5700X3D + RX 9070 XT (AMF / `AMDh264Encoder`), stream 1080p60 6 Mbps. Tabela completa e protocolo A/B em [METRICS.md](METRICS.md). CSVs em `bench/results/`.
 
@@ -215,12 +211,12 @@ Não use os números de proxy (`loadgen`) como “não pesa em qualquer jogo”.
 Issues e PRs em [eduardotai/instscreen](https://github.com/eduardotai/instscreen). O princípio que guia o código: **o jogo tem prioridade** (PRD §3). Captura, encode e rede não podem ganhar da thread do jogo.
 
 1. Fork e branch a partir de `master`.
-2. App nativo: Windows + `cargo test --release --locked` (é o que o CI roda). `cargo fmt` / `clippy` ainda não estão no workflow.
+2. App nativo: `just verify` (fmt, clippy, testes, web e Worker), o mesmo que o CI cobra. Mudou o relé? `just relay-e2e` roda host e viewers de verdade contra o Worker e o SFU locais.
 3. Páginas web: edite `web/index.html` (landing + viewer), `web/landing.css` e `web/relay.js`. Worker: `cd worker && npm test`. O `include_str!` em `src/signal.rs` embute o HTML no `.exe` — mude os dois lados se o protocolo de sinalização mudar. Links novos são `…/#s=…&k=…` (`#t=` ainda é aceito); LAN continua `http://ip:porta/#t=`. Nunca escrever “nada passa por servidor”.
 4. Métricas novas: protocolo em METRICS.md; CSVs em `bench/results/`. Não invente números no README.
 5. Backlog conhecido: [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
-Testes unitários vivem nos próprios módulos (`#[cfg(test)]` em `src/*.rs`). O binário é específico de Windows; o CI não roda em Linux/macOS.
+Testes unitários vivem nos próprios módulos (`#[cfg(test)]` em `src/*.rs`). O CI roda em Windows e Linux.
 
 ## Code signing policy
 
@@ -239,7 +235,7 @@ instScreen is maintained by a single person, [Eduardo Tai de Salles Rodrigues (@
 
 See [Privacy and network communication](docs/privacy.md) (English + PT-BR) and the site page [instscreen.com.br/privacidade.html](https://instscreen.com.br/privacidade.html).
 
-instScreen has no accounts, ads or telemetry. It contacts other networked systems only as described in the privacy statement: the instScreen signaling Worker on Cloudflare (`wss://sinal.instscreen.com.br`) with public MQTT brokers as fallback, both carrying AES-256-GCM connection setup; STUN servers (Google, Cloudflare) to discover the public address for the direct connection; Cloudflare's speed-test endpoint when the user clicks **Medir**; and GitHub to check for updates when the app starts and to download an update when the user clicks **Atualizar**. The automatic update check is the only network request the app makes without a user action.
+instScreen has no accounts, ads or telemetry. It contacts other networked systems only as described in the privacy statement: the instScreen signaling Worker on Cloudflare (`wss://sinal.instscreen.com.br`) with public MQTT brokers as fallback, both carrying AES-256-GCM connection setup; the instScreen relay (`rele.instscreen.com.br`, self-hosted in São Paulo), which forwards SFrame-encrypted video and audio it cannot decrypt; STUN servers (Google, Cloudflare) to discover the public address for the direct connection; Cloudflare's speed-test endpoint when the user clicks **Medir**; and GitHub to check for updates when the app starts and to download an update when the user clicks **Atualizar**. The automatic update check is the only network request the app makes without a user action.
 
 ## Licença
 

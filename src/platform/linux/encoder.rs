@@ -200,6 +200,11 @@ impl Encoder {
         }
     }
 
+    /// The worker thread ended by itself (it only does so when it cannot go on).
+    pub(crate) fn failed(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.is_finished())
+    }
+
     pub fn set_bitrate(&self, bps: u32) {
         if let Ok(mut p) = self.pending.lock() {
             p.bitrate = Some(bps);
