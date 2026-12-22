@@ -499,7 +499,8 @@ mod tests {
         });
 
         drop(ana);
-        until("Ana left the list", 40, &|| names() == ["Bia"]);
+        // The production relay waits 60 s of silence before it gives up on someone.
+        until("Ana left the list", 200, &|| names() == ["Bia"]);
         let rui = watch("Rui");
         until("Rui live", 20, &|| live(&rui));
 

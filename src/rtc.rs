@@ -240,7 +240,7 @@ pub struct Hub {
     /// Lock-free peer count so 60 fps video and 50 Hz audio skip locking/allocating with 0 viewers.
     peer_count: AtomicUsize,
     /// In-flight `accept_offer` calls (closes admission TOCTOU race during STUN gathering).
-    joining: AtomicUsize,
+    joining: Mutex<Vec<Joining>>,
     /// Makes "count, then reserve" one step in [`Hub::admit`].
     admit_lock: Mutex<()>,
     /// The share ended: nothing may be added anymore.
@@ -273,13 +273,18 @@ pub(crate) fn has_name(list: &[String], name: &str) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// A seat reserved while a viewer is still getting in.
-pub(crate) struct JoinGuard<'a>(&'a AtomicUsize, bool);
+/// A viewer still getting in.
+struct Joining {
+    id: u64,
+    cid: String,
+    name: String,
+}
+
+/// Their seat, reserved while this lives.
+pub(crate) struct JoinGuard<'a>(&'a Mutex<Vec<Joining>>, u64);
 impl Drop for JoinGuard<'_> {
     fn drop(&mut self) {
-        if self.1 {
-            self.0.fetch_sub(1, Relaxed);
-        }
+        self.0.lock().unwrap().retain(|j| j.id != self.1);
     }
 }
 
@@ -293,7 +298,7 @@ impl Hub {
         Arc::new(Self {
             peers: Mutex::new(Vec::new()),
             peer_count: AtomicUsize::new(0),
-            joining: AtomicUsize::new(0),
+            joining: Mutex::new(Vec::new()),
             admit_lock: Mutex::new(()),
             closed: AtomicBool::new(false),
             banned: Mutex::new(Vec::new()),
@@ -402,10 +407,12 @@ impl Hub {
         let _one_at_a_time = self.admit_lock.lock().unwrap();
         // A viewer coming back does not take a second seat (at most one per list, so repeating an
         // id does not open room for a crowd).
+        let mut listed: Vec<(String, String)> = Vec::new();
         let (mut direct, mut own) = (0usize, 0usize);
         for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
             let i = p.info.lock().unwrap();
             direct += 1;
+            listed.push((p.cid.clone(), i.name.clone()));
             let by_id = !cid.is_empty() && p.cid == cid;
             if by_id || (!i.connected && same_viewer(cid, &name, &p.cid, &i.name)) {
                 own = 1;
@@ -417,19 +424,38 @@ impl Hub {
                 continue;
             }
             relayed += 1;
+            listed.push((v.cid.clone(), v.info.name.clone()));
             if same_viewer(cid, &name, &v.cid, &v.info.name) {
                 own_relay = 1;
             }
         }
-        let active = direct + relayed - own - own_relay + self.joining.load(Relaxed);
+        // After a relay drop everybody comes back at once: whoever is on their way back still has
+        // their old seat on the list, so they must not count twice. The same viewer asking again
+        // does count, so one id cannot bring in a crowd.
+        let mut joining = self.joining.lock().unwrap();
+        let arriving = joining
+            .iter()
+            .filter(|j| {
+                same_viewer(cid, &name, &j.cid, &j.name)
+                    || !listed
+                        .iter()
+                        .any(|(c, n)| same_viewer(&j.cid, &j.name, c, n))
+            })
+            .count();
+        let active = direct + relayed - own - own_relay + arriving;
         let fanout = relay || self.sfu.lock().unwrap().publisher_up;
         let upload =
             crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
         if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
             return Err(reason);
         }
-        self.joining.fetch_add(1, Relaxed);
-        Ok(JoinGuard(&self.joining, true))
+        let id = self.next_id.fetch_add(1, Relaxed);
+        joining.push(Joining {
+            id,
+            cid: cid.to_string(),
+            name,
+        });
+        Ok(JoinGuard(&self.joining, id))
     }
 
     /// Key a relay viewer needs when it is not the one in the link anymore.
@@ -852,7 +878,7 @@ impl Hub {
         let clean = clean_name(name);
         let cid = clean_cid(cid);
         // Reserve a seat before the slow STUN gathering so concurrent offers cannot exceed max_peers.
-        let mut guard = self.admit(name, cid, false).map_err(|e| anyhow!(e))?;
+        let guard = self.admit(name, cid, false).map_err(|e| anyhow!(e))?;
         let offer: SdpOffer = serde_json::from_str(offer_json).context("oferta SDP inválida")?;
         // No BWE: its pacer queues up to ~2 s when the encoder overshoots the estimate. We prefer loss to lag.
         let mut rtc = RtcConfig::new()
@@ -905,8 +931,7 @@ impl Hub {
                 cid: cid.into(),
             });
             self.peer_count.store(peers.len(), Relaxed);
-            guard.1 = false;
-            self.joining.fetch_sub(1, Relaxed);
+            drop(guard); // on the list now
         }
         // They moved from the relay to a direct connection.
         self.relay_viewers
@@ -1591,7 +1616,7 @@ fn watch_relay(hub: &std::sync::Weak<Hub>, done: &AtomicBool) {
             return;
         }
         let sessions = hub.relay_sessions();
-        if !sessions.is_empty() || hub.joining.load(Relaxed) > 0 {
+        if !sessions.is_empty() || !hub.joining.lock().unwrap().is_empty() {
             busy = Instant::now();
         } else if busy.elapsed() > RELAY_IDLE {
             busy = Instant::now();
@@ -1849,6 +1874,27 @@ mod tests {
         assert!(hub.admit("Leo", "cidleo001", true).is_err());
         drop(seat);
         assert!(hub.admit("Leo", "cidleo001", true).is_ok());
+    }
+
+    #[test]
+    fn full_room_comes_back_all_at_once() {
+        let hub = Hub::new(6000, 0, 2, Arc::new(|| {}));
+        hub.note_relay_viewer("Ana", "cidana001", "s1");
+        hub.note_relay_viewer("Bia", "cidbia001", "s2");
+        let bia = hub.admit("Bia", "cidbia001", true);
+        assert!(bia.is_ok());
+        let ana = hub.admit("Ana", "cidana001", true);
+        assert!(ana.is_ok(), "Bia on her way back is not a third person");
+        assert!(hub.admit("Rui", "cidrui001", true).is_err());
+        assert!(
+            hub.admit("Bia", "cidbia001", true).is_err(),
+            "one id, one seat"
+        );
+        // Their old sessions end meanwhile: the seats stay theirs.
+        hub.apply_relay_status(&[("s1".into(), "closed".into()), ("s2".into(), "gone".into())]);
+        assert!(hub.admit("Rui", "cidrui001", true).is_err());
+        drop((ana, bia));
+        assert!(hub.admit("Rui", "cidrui001", true).is_ok());
     }
 
     #[test]

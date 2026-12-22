@@ -228,7 +228,7 @@
       // --- relay: one encrypted copy goes to the SFU, which fans it out ---
       const relayViewers = new Map(); // id -> { id, name, cid, session, since, confirmed }
       const bannedIds = new Set(), bannedNames = new Set();
-      let joining = 0;
+      const joining = new Set();
       let sfuWorker = null; // one for the whole share: its counters must never restart
       let mediaKey = token, keyRotated = false;
       let publishing = null, publishedAt = 0;
@@ -349,7 +349,7 @@
       // Who is really still on the relay? We have no connection to them, only the SFU knows.
       const pollRelay = async () => {
         if (stopped || pollBusy) return;
-        if (relayViewers.size || joining || publishing) relayIdleSince = 0;
+        if (relayViewers.size || joining.size || publishing) relayIdleSince = 0;
         else if (sfuPc) {
           // Nobody watching through the relay for 2 min: stop uploading to it.
           if (!relayIdleSince) relayIdleSince = Date.now();
@@ -402,7 +402,12 @@
         const relayed = [...relayViewers.values()].filter(v => Date.now() - v.confirmed < 120000);
         const own = (direct.some(p => (cid && p.cid === cid) || (!p.connected && sameViewer(cid, name, p))) ? 1 : 0)
           + (relayed.some(v => sameViewer(cid, name, v)) ? 1 : 0);
-        if (direct.length + relayed.length - own + joining >= maxViewers) {
+        // After a relay drop everybody comes back at once: whoever is on their way back still has
+        // their old seat on the list, so they must not count twice. The same viewer asking again
+        // does count, so one id cannot bring in a crowd.
+        const listed = [...direct, ...relayed];
+        const arriving = [...joining].filter(j => sameViewer(cid, name, j) || !listed.some(p => sameViewer(j.cid, j.name, p))).length;
+        if (listed.length - own + arriving >= maxViewers) {
           return `A transmissão está cheia (até ${maxViewers} pessoas).`;
         }
         return "";
@@ -488,9 +493,9 @@
         const refused = refusal(cid, name);
         if (refused) return { error: refused };
         // The seat is held until they are on a list.
-        joining++;
-        let held = true;
-        const seated = () => { if (held) { held = false; joining--; } };
+        const seat = { cid, name };
+        joining.add(seat);
+        const seated = () => { joining.delete(seat); };
         try {
           return await admitted(body, name, cid, seated);
         } finally {

@@ -1328,6 +1328,19 @@ test("browser host: relay viewers are listed, limited, expired, and removed for 
   h.ctrl.stop();
 });
 
+test("browser host: a full room can come back all at once", async () => {
+  const h = await startBrowserHost({ maxViewers: 2 });
+  await h.join("Ana", "cidana0001");
+  await h.join("Bia", "cidbia0001");
+  const [ana, bia, rui] = await Promise.all([
+    h.join("Ana", "cidana0001"), h.join("Bia", "cidbia0001"), h.join("Rui", "cidrui0001"),
+  ]);
+  assert.equal(ana.relay, true);
+  assert.equal(bia.relay, true, "Ana on her way back is not a third person");
+  assert.match(rui.error, /cheia/);
+  h.ctrl.stop();
+});
+
 test("browser host: republishes when the relay drops it", async () => {
   const h = await startBrowserHost();
   await h.join("Ana", "cidana0001");

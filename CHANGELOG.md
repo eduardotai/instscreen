@@ -14,7 +14,8 @@ Relay hardening and plain language in the app and pages. Deploy order: SFU, then
 - Removed or refused people and the room limit now also apply to the relay, and
   viewers who leave disappear from the list.
 - Relay streams survive a dropped publisher: the host publishes again and viewers
-  reconnect when the picture stops. Sessions last up to 12 h (was 30 min).
+  reconnect when the picture stops, even a full room all at once. Sessions last up
+  to 12 h (was 30 min).
 - Having the link is no longer enough to publish on the relay or to take over the
   host connection on the Worker: that needs a secret that never leaves the host.
   Removing someone from the relay also changes the media key.
