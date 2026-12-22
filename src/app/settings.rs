@@ -127,11 +127,11 @@ impl App {
             });
         });
         ui.label(muted(
-            "Até 5 no uso típico (teto 10), conforme o teu upload. O vídeo vai direto do teu PC.",
+            "Costuma ir bem com até 5 amigos. O limite é 10 e depende da sua internet.",
             11.5,
         ));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Teu upload").size(13.0));
+            ui.label(RichText::new("Sua internet (upload)").size(13.0));
             let r = ui.add(
                 egui::DragValue::new(&mut self.cfg.upload_mbps)
                     .range(0.0..=2000.0)
@@ -158,7 +158,7 @@ impl App {
         ui.separator();
         self.capture_and_replay(ui);
         ui.separator();
-        ui.label(muted("Saída de áudio (Assistir)", 12.5));
+        ui.label(muted("Onde sai o som quando você assiste", 12.5));
         self.output_picker(ui);
         #[cfg(target_os = "linux")]
         {
@@ -174,8 +174,8 @@ impl App {
     fn settings_privacy(&mut self, ui: &mut egui::Ui) {
         ui.label(sb("PRIVACIDADE", 11.0).color(dim()));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Pedir pra entrar").size(13.0));
-            ui.label(muted("Tu aceita cada pessoa", 11.5).color(dim()));
+            ui.label(RichText::new("Pedir para entrar").size(13.0));
+            ui.label(muted("Você aceita cada pessoa", 11.5).color(dim()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if switch(ui, self.cfg.private_stream).clicked() {
                     self.cfg.private_stream = !self.cfg.private_stream;
@@ -187,12 +187,12 @@ impl App {
             });
         });
         ui.label(muted(
-            "Quem tem o link consegue assistir e decifrar. Trata o link como senha.",
+            "Quem tem o link consegue assistir. Cuide dele como uma senha.",
             11.5,
         ));
         ui.add_space(6.0);
         ui.label(muted(
-            "Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não consegue ver a imagem. Na LAN, vai direto do teu PC (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial passa pelo servidor de sinalização (Worker), cifrada com a chave do link; se ele estiver fora, cai nos brokers de reserva. O servidor vê dados cifrados, o IP e o horário; no relé, também o volume de tráfego.",
+            "Pela internet, o vídeo sai do seu PC já criptografado e passa por um servidor nosso, que só repassa: não consegue ver a imagem nem ouvir o som. Se o servidor estiver indisponível ou na rede local, o vídeo vai direto para o seu amigo, também criptografado.\n\nOs servidores que conectam vocês sabem apenas o endereço de internet (IP), o horário e a quantidade de dados. Nunca o conteúdo.",
             11.5,
         ));
     }
@@ -207,7 +207,7 @@ impl App {
             ),
             (
                 "Ctrl + Shift + G",
-                "Jogo em foco + som dele",
+                "Transmitir o jogo aberto, com o som dele",
                 self.hotkey_status[1],
             ),
             ("Ctrl + Shift + R", "Salvar replay", self.hotkey_status[4]),
@@ -232,17 +232,17 @@ impl App {
     fn settings_network(&mut self, ui: &mut egui::Ui) {
         ui.label(sb("REDE", 11.0).color(dim()));
         ui.label(muted(
-            "Sinalização: Worker próprio (wss://, porta 443) com brokers MQTT de reserva. Só veem dados cifrados, o IP e o horário.",
+            "Opções avançadas. Se está tudo funcionando, não precisa mexer aqui.",
             11.5,
         ));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Porta HTTP local (LAN)").size(13.0));
+            ui.label(RichText::new("Porta na rede local").size(13.0));
             let r = ui.add(egui::DragValue::new(&mut self.cfg.http_port).range(1024..=65520));
             if r.drag_stopped() || r.lost_focus() {
                 self.cfg.save();
             }
         });
-        ui.label(muted("URL da página de quem assiste", 12.5));
+        ui.label(muted("Página que seus amigos abrem", 12.5));
         let url_r = ui.add(
             egui::TextEdit::singleline(&mut self.cfg.viewer_url)
                 .font(egui::TextStyle::Monospace)
@@ -252,7 +252,7 @@ impl App {
             self.net_dirty = true;
         }
         ui.label(muted(
-            "Servidor de sinalização (wss://…, vazio = padrão)",
+            "Servidor que conecta vocês (wss://…, vazio = padrão)",
             12.5,
         ));
         if ui
@@ -266,7 +266,7 @@ impl App {
             self.net_dirty = true;
         }
         ui.label(muted(
-            "Brokers MQTT de reserva (um por linha, wss://…)",
+            "Servidores reserva MQTT (um por linha, wss://…)",
             12.5,
         ));
         if ui
@@ -280,7 +280,10 @@ impl App {
         {
             self.net_dirty = true;
         }
-        ui.label(muted("STUN (opcional, host:porta)", 12.5));
+        ui.label(muted(
+            "Servidores STUN, para a conexão direta (opcional, host:porta)",
+            12.5,
+        ));
         if ui
             .add(
                 egui::TextEdit::multiline(&mut self.net_stun_draft)
@@ -293,7 +296,7 @@ impl App {
             self.net_dirty = true;
         }
         ui.horizontal(|ui| {
-            if primary(ui, "Salvar rede").clicked() {
+            if primary(ui, "Salvar").clicked() {
                 let brokers: Vec<String> = self
                     .net_brokers_draft
                     .lines()
@@ -333,7 +336,7 @@ impl App {
                 self.toasts
                     .push(("Configurações de rede salvas.".into(), Instant::now()));
             }
-            if ghost(ui, "Padrões", 44.0).clicked() {
+            if ghost(ui, "Voltar ao padrão", 44.0).clicked() {
                 self.cfg.http_port = 8787;
                 self.cfg.viewer_url = crate::relay::DEFAULT_VIEWER_URL.into();
                 self.cfg.brokers = crate::relay::DEFAULT_BROKERS
@@ -358,7 +361,10 @@ impl App {
             format!("instScreen v{}", env!("CARGO_PKG_VERSION")),
             16.0,
         ));
-        ui.label(muted("MIT · compartilhamento de tela entre amigos.", 12.5));
+        ui.label(muted(
+            "Compartilhe sua tela com os amigos. Grátis e de código aberto (MIT).",
+            12.5,
+        ));
         self.update_button(ui);
         if let Some(e) = &self.update_err {
             ui.label(RichText::new(e).size(12.0).color(warn()));
@@ -416,10 +422,10 @@ impl App {
             }
         }
         let Some(r) = self.update.lock().unwrap().clone() else {
-            ui.label(muted("Estás na versão atual.", 12.5));
+            ui.label(muted("Você já está na versão mais nova.", 12.5));
             return;
         };
-        let mut tip = "Baixa do GitHub, confere a integridade e reabre o app. A transmissão fecha."
+        let mut tip = "Baixa a versão nova, confere o arquivo e reabre o app. Se você estiver transmitindo, a transmissão para."
             .to_string();
         if let Some(e) = &self.update_err {
             tip = format!("A última tentativa falhou: {e}\n\n{tip}");

@@ -178,7 +178,7 @@ async function workerRequest(signalUrl, room, token, vid, ts, body, timeoutMs, c
 }
 
 window.relaySignal = async (room, token, body, customBrokers, signalUrl) => {
-  if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
+  if (!crypto.subtle) throw new Error("Abra esta página por um endereço que comece com https://.");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
   const list = extra.length ? extra : BROKERS;
   const own = resolveSignalUrl(signalUrl);
@@ -242,7 +242,7 @@ window.relayRandomId = n => {
 
 // `hostSecret` never goes in the link: with the link alone nobody can take the room over.
 window.relayHost = async (room, token, onOffer, customBrokers, signalUrl, hostSecret) => {
-  if (!crypto.subtle) throw new Error("navegador sem WebCrypto (abra o link em https)");
+  if (!crypto.subtle) throw new Error("Abra esta página por um endereço que comece com https://.");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));
   const list = extra.length ? extra : BROKERS;
   const own = resolveSignalUrl(signalUrl);
@@ -294,7 +294,7 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl, hostSe
             try {
               res = await onOffer(env.body || {});
             } catch (e) {
-              res = { error: (e && e.message) || "Erro ao aceitar viewer." };
+              res = { error: (e && e.message) || "Não deu para entrar. Tente de novo." };
             }
             if (state.stopped) return;
             const reply = { ts: Math.floor(Date.now() / 1000), status: res && res.error ? 409 : 200, res };
@@ -370,7 +370,7 @@ window.relayHost = async (room, token, onOffer, customBrokers, signalUrl, hostSe
             if (seen.length > 256) seen.shift();
             let res;
             try { res = await onOffer(env.body || {}); }
-            catch (e) { res = { error: (e && e.message) || "Erro ao aceitar viewer." }; }
+            catch (e) { res = { error: (e && e.message) || "Não deu para entrar. Tente de novo." }; }
             if (state.stopped) return;
             const reply = { ts: Math.floor(Date.now() / 1000), status: res && res.error ? 409 : 200, res };
             const sealed = await seal(key, te.encode(JSON.stringify(reply)), aadViewerV3(room, env.v));

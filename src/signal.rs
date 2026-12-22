@@ -88,8 +88,7 @@ pub fn handle_offer_ex(
     if !token_eq(&req.t, token) {
         return (
             403,
-            r#"{"error":"Link inválido ou expirado. Peça um link novo para quem transmite."}"#
-                .into(),
+            r#"{"error":"Esse link não vale mais. Peça um link novo para quem transmite."}"#.into(),
         );
     }
     if req.sfu_answer {
@@ -107,7 +106,7 @@ pub fn handle_offer_ex(
         if !hub.has_relay_session(sid) {
             return (
                 409,
-                r#"{"error":"A sessão do relé expirou. Tente de novo."}"#.into(),
+                r#"{"error":"A conexão demorou demais. Tente de novo."}"#.into(),
             );
         }
         return match hub.mint_answer_session(sid, &req.session_description) {
@@ -595,7 +594,10 @@ mod tests {
             "accepted: in"
         );
         assert!(
-            ask("Bia")["error"].as_str().unwrap().contains("recusou"),
+            ask("Bia")["error"]
+                .as_str()
+                .unwrap()
+                .contains("não liberou"),
             "refused: told so"
         );
         hub.set_private(false);

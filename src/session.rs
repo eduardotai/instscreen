@@ -133,7 +133,7 @@ impl Session {
                 }
             }
         })
-        .context("falha ao iniciar captura/encoder")?;
+        .context("Não deu para começar a transmitir")?;
         let _ = encoder.set(pipeline.encoder.clone());
         let encoder_name = pipeline.encoder.name.clone();
         #[cfg(target_os = "linux")]
@@ -291,7 +291,7 @@ impl Session {
                             // Driver reset, GPU removed...: say so instead of showing "live" with a
                             // frozen picture on the other side.
                             *end_reason.lock().unwrap() = Some(
-                                "O encoder de vídeo da placa parou. Inicie a transmissão de novo."
+                                "A placa de vídeo parou de responder. Inicie a transmissão de novo."
                                     .into(),
                             );
                             stopped.store(true, Relaxed);

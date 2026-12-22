@@ -395,7 +395,7 @@ impl Hub {
         if has_name(&self.banned.lock().unwrap(), &name)
             || self.banned_ids.lock().unwrap().iter().any(|b| b == cid)
         {
-            return Err("Quem transmite removeu ou recusou você nesta transmissão.".into());
+            return Err("Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into());
         }
         let _one_at_a_time = self.admit_lock.lock().unwrap();
         // A viewer coming back does not take a second seat (at most one per list, so repeating an
@@ -697,7 +697,7 @@ impl Hub {
         if p.len() < 20 {
             p.push((name, Instant::now()));
         }
-        Some("Aguardando quem transmite aceitar você…".into())
+        Some("Esperando seu amigo aceitar você…".into())
     }
 
     /// Who is waiting to get in (a viewer that stopped asking for 10 s gave up).
@@ -1116,10 +1116,12 @@ pub fn target_kbps(preset: u32, bwes: &[Option<u32>], upload: u32, n: usize) -> 
 
 pub fn admission(n: usize, max: usize, upload: u32) -> Option<String> {
     if n >= max {
-        return Some(format!("A sala está cheia ({max} viewers)."));
+        return Some(format!(
+            "A transmissão está cheia (até {max} pessoas). Tente de novo quando alguém sair."
+        ));
     }
     if upload > 0 && (upload as u64 * 7 / 10 / (n as u64 + 1)) < MIN_KBPS as u64 {
-        return Some("O upload de quem transmite não comporta mais um viewer.".into());
+        return Some("A internet de quem transmite não aguenta mais uma pessoa agora.".into());
     }
     None
 }
