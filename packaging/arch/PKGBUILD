@@ -1,7 +1,7 @@
 # Maintainer: eduardotai (https://github.com/eduardotai)
 
 pkgname=instscreen
-pkgver=0.12.11
+pkgver=0.12.12
 pkgrel=1
 pkgdesc='Screen, audio and voice sharing between friends over P2P WebRTC (native Linux/Wayland build)'
 arch=('x86_64')
