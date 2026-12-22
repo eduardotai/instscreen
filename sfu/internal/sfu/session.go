@@ -70,6 +70,8 @@ func newSession(e *Engine, id string, pc *webrtc.PeerConnection) *Session {
 		case webrtc.PeerConnectionStateConnected:
 			s.clearIdle()
 			s.connTimer.Stop()
+			// Only now can a new viewer receive the keyframe it needs to start.
+			s.requestKeyframes()
 		}
 	})
 	pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
@@ -347,6 +349,20 @@ func (s *Session) addRemote(tracks []TrackObject) (TracksResponse, error) {
 		SessionDescription:             apiSDP(local),
 		Tracks:                         out,
 	}, nil
+}
+
+func (s *Session) requestKeyframes() {
+	s.mu.Lock()
+	refs := make([]remoteRef, 0, len(s.remoteByMid))
+	for _, r := range s.remoteByMid {
+		refs = append(refs, r)
+	}
+	s.mu.Unlock()
+	for _, r := range refs {
+		if pub := s.engine.publication(r.sessionID, r.trackName); pub != nil {
+			pub.requestKeyframe()
+		}
+	}
 }
 
 func (s *Session) readSubscriberRTCP(pub *Publication, sender *webrtc.RTPSender) {

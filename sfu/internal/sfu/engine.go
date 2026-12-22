@@ -18,6 +18,7 @@ import (
 	"github.com/eduardotai/instscreen/sfu/internal/config"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -53,7 +54,7 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 		return nil, fmt.Errorf("codecs: %w", err)
 	}
 	ir := &interceptor.Registry{}
-	if err := webrtc.RegisterDefaultInterceptors(media, ir); err != nil {
+	if err := registerInterceptors(media, ir); err != nil {
 		return nil, fmt.Errorf("interceptors: %w", err)
 	}
 
@@ -267,6 +268,31 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// registerInterceptors is webrtc.RegisterDefaultInterceptors with a faster NACK: pion asks for lost
+// packets every 100 ms, which is six frames of a 60 fps stream.
+func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry) error {
+	generator, err := nack.NewGeneratorInterceptor(
+		nack.GeneratorInterval(20*time.Millisecond),
+		nack.GeneratorMaxNacksPerPacket(10),
+	)
+	if err != nil {
+		return err
+	}
+	responder, err := nack.NewResponderInterceptor()
+	if err != nil {
+		return err
+	}
+	ir.Add(responder)
+	ir.Add(generator)
+	if err := webrtc.ConfigureRTCPReports(ir); err != nil {
+		return err
+	}
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
+		return err
+	}
+	return webrtc.ConfigureTWCCSender(m, ir)
+}
+
 func registerCodecs(m *webrtc.MediaEngine) error {
 	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -304,6 +330,18 @@ func registerCodecs(m *webrtc.MediaEngine) error {
 				RTCPFeedback: feedback,
 			},
 			PayloadType: p.pt,
+		}, webrtc.RTPCodecTypeVideo); err != nil {
+			return err
+		}
+		// The desktop app (str0m) only resends lost packets over RTX: without it every loss on the
+		// way here broke the picture until the next keyframe.
+		if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeRTX,
+				ClockRate:   90000,
+				SDPFmtpLine: fmt.Sprintf("apt=%d", p.pt),
+			},
+			PayloadType: p.pt + 10,
 		}, webrtc.RTPCodecTypeVideo); err != nil {
 			return err
 		}

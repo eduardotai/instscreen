@@ -578,7 +578,8 @@ fn run(
         .map_err(|e| (End::Signal(format!("{e:#}")), false))?;
 
     // Decode off the network thread; a full queue (2 frames ≈ 33 ms) drops the frame and asks for a keyframe.
-    let need_kf = Arc::new(AtomicBool::new(false));
+    // Set until a keyframe arrives: we join mid-stream, and nothing can be drawn before one.
+    let need_kf = Arc::new(AtomicBool::new(true));
     let (vtx, vrx) = sync_channel::<Arc<[u8]>>(2);
     let decoder = {
         let (frame, stats, repaint, need_kf) = (
@@ -619,6 +620,7 @@ fn run(
     let mut last_video = started;
     let mut disconnected_at: Option<Instant> = None;
     let mut decoder_dead = false;
+    let mut have_picture = false;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut bytes = 0u64;
     let mut mark = Instant::now();
@@ -669,17 +671,11 @@ fn run(
                     }
                     Event::MediaData(d) if vmid == Some(d.mid) => {
                         bytes += d.data.len() as u64;
-                        if !d.contiguous && !decoder_dead {
-                            need_kf.store(true, Relaxed);
-                        }
+                        let whole = d.contiguous;
                         let payload: Arc<[u8]> = if let Some(c) = cryptor.as_ref() {
                             match crate::media::e2ee::unprotect_video(c, &d.data) {
                                 Some(p) => {
                                     last_video = Instant::now();
-                                    if !live {
-                                        live = true;
-                                        ctx.set(Phase::Live);
-                                    }
                                     Arc::from(p)
                                 }
                                 None => {
@@ -690,6 +686,20 @@ fn run(
                         } else {
                             d.data
                         };
+                        if crate::media::encoder::nals(&payload).any(|(t, _)| t == 5) {
+                            have_picture = true;
+                            need_kf.store(false, Relaxed);
+                            // Relay: "live" is a picture on screen, not just data coming in.
+                            if !live {
+                                live = true;
+                                ctx.set(Phase::Live);
+                            }
+                        } else if !whole {
+                            need_kf.store(true, Relaxed);
+                        }
+                        if !have_picture {
+                            continue;
+                        }
                         if !decoder_dead {
                             match vtx.try_send(payload) {
                                 Ok(()) => {}
@@ -799,7 +809,7 @@ fn run(
             && let Some(mut w) = rtc.writer(mid)
             && w.request_keyframe(None, KeyframeRequestKind::Pli).is_ok()
         {
-            need_kf.store(false, Relaxed);
+            // Asked again until it comes: the request or the keyframe itself can get lost.
             last_kf = Instant::now();
         }
         if mark.elapsed() >= Duration::from_secs(1) {
