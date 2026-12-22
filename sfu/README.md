@@ -28,7 +28,7 @@ Do **not** put a trailing slash on `REALTIME_API_BASE`. The Worker appends `/app
 
 ## Build
 
-Go 1.22+. Static Linux binary:
+Go 1.25+ (see `go.mod`). Static Linux binary:
 
 ```bash
 cd sfu
@@ -60,7 +60,8 @@ UDP_PORT_MAX=50999
 # Alternatively, one UDP port instead of the range:
 # UDP_MUX_PORT=50000
 IDLE_TIMEOUT=60s
-SESSION_TTL=30m
+CONNECT_TIMEOUT=60s
+SESSION_TTL=12h
 ```
 
 systemd:
@@ -96,7 +97,8 @@ Health (no auth): `GET https://rele.instscreen.com.br/health` → `{"ok":true,"s
 | `ICE_LITE` | `true` | ICE-Lite (clients do full ICE) |
 | `INCLUDE_LOOPBACK` | `false` | Advertise `127.0.0.1` (tests only) |
 | `IDLE_TIMEOUT` | `60s` | Close after ICE disconnected |
-| `SESSION_TTL` | `30m` | Hard cap per session |
+| `CONNECT_TIMEOUT` | `60s` | Close if ICE never connects |
+| `SESSION_TTL` | `12h` | Hard cap per session (safety net) |
 | `GATHER_TIMEOUT` | `5s` | ICE gather wait before returning SDP |
 
 `REALTIME_*` aliases exist so the same names as the Worker can be copied into the env file.
@@ -116,7 +118,9 @@ Base: `/v1`. Auth on `/v1/apps/{appId}/...`: Bearer secret + matching app id.
 
 Errors use `{errorCode, errorDescription, error}` so `worker/src/sfu.js` (`errorDescription \|\| error`) keeps working.
 
-Byte accounting: the Worker **estimates** play-session egress itself (`playReserveBytes`) and does not query this process. `GET /sessions/{id}` still reports `bytesReceived` / `bytesSent` for ops.
+Byte accounting: the Worker reserves an estimate per play session (`playReserveBytes`), then reads the real `egressBytes` from `GET /sessions/{id}` every few minutes and settles the difference. A closed session keeps answering `{"connectionState":"closed","egressBytes":N}` (last 4096 sessions, in memory).
+
+When a publisher session ends, its subscriber sessions are closed too, so viewers reconnect instead of staying on a frozen picture.
 
 ## VPS notes (Hostinger São Paulo)
 

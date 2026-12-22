@@ -52,6 +52,12 @@ struct OfferReq {
     /// After a failed relay attempt the viewer asks for a P2P answer instead.
     #[serde(default)]
     force_p2p: bool,
+    /// Random id the viewer keeps while it is open, so a reconnect is not a second person.
+    #[serde(default)]
+    cid: String,
+    /// 1 = understands `mk` (a media key that is not the one in the link).
+    #[serde(default)]
+    mk: u8,
 }
 
 /// Constant-time compare so the token can't be guessed byte by byte.
@@ -82,8 +88,7 @@ pub fn handle_offer_ex(
     if !token_eq(&req.t, token) {
         return (
             403,
-            r#"{"error":"Link inválido ou expirado. Peça um link novo para quem transmite."}"#
-                .into(),
+            r#"{"error":"Esse link não vale mais. Peça um link novo para quem transmite."}"#.into(),
         );
     }
     if req.sfu_answer {
@@ -95,6 +100,13 @@ pub fn handle_offer_ex(
             return (
                 400,
                 r#"{"error":"sessionId e sessionDescription obrigatórios"}"#.into(),
+            );
+        }
+        // Removed (or replaced by a newer attempt) in the meantime: do not let the session start.
+        if !hub.has_relay_session(sid) {
+            return (
+                409,
+                r#"{"error":"A conexão demorou demais. Tente de novo."}"#.into(),
             );
         }
         return match hub.mint_answer_session(sid, &req.session_description) {
@@ -113,10 +125,19 @@ pub fn handle_offer_ex(
     }
     let skip_relay = req.force_p2p || req.sframe == Some(false);
     if allow_relay && !skip_relay {
+        // Same door as a direct viewer, before anything is spent on them. The seat is held until
+        // they are on the list.
+        let _seat = match hub.admit(&req.name, &req.cid, true) {
+            Ok(s) => s,
+            Err(reason) => return (409, serde_json::json!({ "error": reason }).to_string()),
+        };
         let n_after = hub.len() + 1;
         hub.maybe_publish_sfu(n_after, req.fallback);
         let want = hub.wants_relay() || req.fallback;
-        if want && hub.wait_sfu_publisher(Duration::from_secs(12)) {
+        let key = hub.rotated_media_key();
+        // An older viewer cannot be told the new key: it gets a direct connection.
+        let can_decrypt = key.is_none() || req.mk >= 1;
+        if want && can_decrypt && hub.wait_sfu_publisher(Duration::from_secs(12)) {
             match hub.mint_play_session() {
                 Ok(minted) => {
                     let sid = minted
@@ -129,16 +150,20 @@ pub fn handle_offer_ex(
                             .as_ref()
                             .is_some_and(|v| v.get("sdp").and_then(|s| s.as_str()).is_some())
                     {
-                        hub.note_relay_viewer(&req.name);
-                        return (
-                            200,
-                            serde_json::json!({
-                                "relay": true,
-                                "sessionId": sid,
-                                "sessionDescription": sd,
-                            })
-                            .to_string(),
-                        );
+                        hub.note_relay_viewer(&req.name, &req.cid, sid);
+                        // `hb`: we always send video (a still screen repeats its last frame), so
+                        // silence means the connection is dead and the viewer should come back.
+                        let mut res = serde_json::json!({
+                            "relay": true,
+                            "sessionId": sid,
+                            "sessionDescription": sd,
+                            "hb": 1,
+                        });
+                        // Read now, not before the wait: someone may have been removed meanwhile.
+                        if let Some(k) = hub.rotated_media_key() {
+                            res["mk"] = k.into();
+                        }
+                        return (200, res.to_string());
                     }
                     eprintln!("[sfu] play sem sessionDescription");
                 }
@@ -146,7 +171,7 @@ pub fn handle_offer_ex(
             }
         }
     }
-    match hub.accept_offer(&req.sdp.to_string(), &req.name) {
+    match hub.accept_offer(&req.sdp.to_string(), &req.name, &req.cid) {
         Ok(answer) => {
             if allow_relay {
                 hub.maybe_publish_sfu(hub.len(), false);
@@ -340,6 +365,168 @@ mod tests {
     }
 
     #[test]
+    fn relay_path_refuses_removed_viewers_and_a_full_room() {
+        let hub = crate::rtc::Hub::new(4000, 0, 2, std::sync::Arc::new(|| {}));
+        hub.test_force_relay(true);
+        let ask = |name: &str, cid: &str, mk: u8| {
+            let body = serde_json::json!({
+                "sdp": {"type":"offer","sdp":"x"}, "name": name, "t": "tok", "cid": cid, "mk": mk,
+            });
+            let (st, r) = super::handle_offer_ex(&hub, "tok", &body.to_string(), true);
+            (st, serde_json::from_str::<serde_json::Value>(&r).unwrap())
+        };
+        let (_, first) = ask("Ana", "cidana001", 1);
+        assert_eq!(first["hb"], 1);
+        assert!(first.get("mk").is_none(), "the link key is still the one");
+        assert_eq!(ask("Bia", "cidbia001", 1).0, 200);
+        let (st, r) = ask("Rui", "cidrui001", 1);
+        assert_eq!(st, 409, "full");
+        assert!(r["error"].as_str().unwrap().contains("cheia"));
+        assert_eq!(ask("Ana", "cidana001", 1).0, 200, "a reconnect is not new");
+
+        let ana = hub.peers().into_iter().find(|p| p.name == "Ana").unwrap();
+        hub.kick(ana.id);
+        let (st, r) = ask("Ana", "cidana001", 1);
+        assert_eq!(st, 409);
+        assert!(r["error"].as_str().unwrap().contains("removeu"));
+        assert_eq!(ask("Ana 2", "cidana001", 1).0, 409, "new name, same viewer");
+
+        let (st, r) = ask("Bia", "cidbia001", 1);
+        assert_eq!(st, 200);
+        assert_eq!(
+            r["mk"].as_str(),
+            hub.rotated_media_key().as_deref(),
+            "who stays gets the new key"
+        );
+        // An app that does not know `mk` could not decrypt: straight to P2P (junk SDP fails there).
+        let (_, r) = ask("Bia", "cidbia001", 0);
+        assert!(r.get("relay").is_none());
+        assert!(r["error"].as_str().unwrap().contains("SDP"));
+    }
+
+    #[test]
+    fn relay_answer_needs_a_current_session() {
+        let hub = crate::rtc::Hub::new(4000, 0, 2, std::sync::Arc::new(|| {}));
+        hub.test_force_relay(true);
+        let ans = serde_json::json!({
+            "t": "tok", "sfu_answer": true, "sessionId": "sess-test",
+            "sessionDescription": { "type": "answer", "sdp": "v=0" },
+        });
+        let (st, _) = super::handle_offer_ex(&hub, "tok", &ans.to_string(), true);
+        assert_eq!(st, 409);
+    }
+
+    /// Real host and viewers through the real Worker and SFU on this machine:
+    /// `node worker/test/support/local-stack.mjs <instscreen-sfu> cargo test relay_end_to_end -- --ignored`
+    #[test]
+    #[ignore = "needs the local Worker + SFU stack"]
+    fn relay_end_to_end() {
+        use crate::viewer::{Phase, Watch};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let url = std::env::var("INSTSCREEN_TEST_SIGNAL").expect("run through local-stack.mjs");
+        let hub = crate::rtc::Hub::new(4000, 0, 2, Arc::new(|| {}));
+        let room = crate::session::Room {
+            id: crate::session::random_id(10),
+            token: crate::session::random_id(22),
+            secret: crate::session::random_id(32),
+        };
+        hub.configure_sfu(
+            url.clone(),
+            room.id.clone(),
+            room.token.clone(),
+            &room.secret,
+        );
+        let cfg = super::RelayConfig {
+            brokers: vec![],
+            viewer_url: "https://example.org/".into(),
+            signal_url: url.clone(),
+        };
+        let relay = super::Relay::start(cfg.clone(), &room, {
+            let (hub, token) = (hub.clone(), room.token.clone());
+            Arc::new(move |body: &str| super::handle_offer_ex(&hub, &token, body, true))
+        })
+        .unwrap();
+        let until = |what: &str, secs: u64, ok: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !ok() {
+                assert!(t.elapsed() < Duration::from_secs(secs), "timeout: {what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            eprintln!("[e2e] {what}: {:?}", t.elapsed());
+        };
+        until("host online", 10, &|| relay.connected.lock().unwrap()[0]);
+
+        // Anyone with only the link: cannot open the relay by themselves.
+        let link_auth = crate::relay::sfu_auth_token(&room.id, &room.token);
+        assert!(crate::sfu::mint_play(&url, &room.id, &link_auth).is_err());
+
+        let feeding = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let feeder = {
+            let (hub, feeding) = (hub.clone(), feeding.clone());
+            std::thread::spawn(move || {
+                let mut au = vec![
+                    0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xd9, 0, 0, 0, 1, 0x68, 0xce,
+                ];
+                au.extend_from_slice(&[0x3c, 0x80, 0, 0, 1, 0x65]);
+                au.extend((0..6000u32).map(|i| (i % 250) as u8 + 4));
+                let au: Arc<[u8]> = au.into();
+                while feeding.load(super::Relaxed) {
+                    hub.send_video(au.clone(), crate::rtc::qpc_now_100ns(), true);
+                    std::thread::sleep(Duration::from_millis(33));
+                }
+            })
+        };
+        let link = cfg.link(&room);
+        let watch = |name: &str| {
+            Watch::start(&link, name, vec![], url.clone(), 0.0, Arc::new(|| {})).unwrap()
+        };
+        let names = || {
+            let mut v: Vec<_> = hub.peers().into_iter().map(|p| p.name).collect();
+            v.sort();
+            v
+        };
+        let live = |w: &Watch| w.phase() == Phase::Live;
+
+        let ana = watch("Ana");
+        until("Ana live", 20, &|| live(&ana));
+        assert!(hub.peers().iter().all(|p| p.delivery == "relay"));
+        let bia = watch("Bia");
+        until("Bia live", 20, &|| live(&bia));
+        let late = watch("Rui");
+        until("full room refuses Rui", 20, &|| {
+            matches!(late.phase(), Phase::Ended { .. })
+        });
+
+        drop(ana);
+        until("Ana left the list", 40, &|| names() == ["Bia"]);
+        let rui = watch("Rui");
+        until("Rui live", 20, &|| live(&rui));
+
+        hub.test_drop_publisher();
+        until("Rui noticed the drop", 15, &|| !live(&rui));
+        until("both back after republish", 30, &|| {
+            live(&rui) && live(&bia)
+        });
+
+        let id = hub.peers().iter().find(|p| p.name == "Bia").unwrap().id;
+        hub.kick(id);
+        until("Bia is out", 30, &|| {
+            matches!(bia.phase(), Phase::Ended { .. })
+        });
+        until("Rui back with the new key", 30, &|| live(&rui));
+        assert!(hub.rotated_media_key().is_some());
+        assert_eq!(names(), ["Rui"]);
+        assert!(hub.peers().iter().all(|p| p.delivery == "relay"));
+
+        drop(rui);
+        feeding.store(false, super::Relaxed);
+        feeder.join().unwrap();
+        drop(relay);
+        hub.close_all();
+    }
+
+    #[test]
     fn internet_offer_stays_p2p_when_sfu_publisher_cannot_start() {
         let hub = crate::rtc::Hub::new(4000, 0, 5, std::sync::Arc::new(|| {}));
         hub.test_mark_sfu_ready();
@@ -407,7 +594,10 @@ mod tests {
             "accepted: in"
         );
         assert!(
-            ask("Bia")["error"].as_str().unwrap().contains("recusou"),
+            ask("Bia")["error"]
+                .as_str()
+                .unwrap()
+                .contains("não liberou"),
             "refused: told so"
         );
         hub.set_private(false);

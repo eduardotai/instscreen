@@ -213,7 +213,8 @@ jobs:
 
       - name: Rust toolchain
         run: |
-          rustup default stable
+          # Version comes from rust-toolchain.toml.
+          rustup toolchain install
           rustup show
 
       # No rust-cache: same origin-verification constraint as build-windows.

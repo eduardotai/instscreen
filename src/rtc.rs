@@ -1,6 +1,6 @@
 //! WebRTC fan-out: one str0m `Rtc` per viewer, all fed from the SAME encoded frames (D6).
-//! LAN stays DTLS-SRTP P2P. Internet viewers use Cloudflare Realtime from the first one when
-//! the SFU is up; that hop is SFrame-encrypted so the SFU never sees video. P2P is the fallback.
+//! LAN stays DTLS-SRTP P2P. Internet viewers go through our SFU (relay) from the first one when
+//! it is up; that hop is SFrame-encrypted so the SFU never sees video. P2P is the fallback.
 
 use anyhow::{Context, Result, anyhow, bail};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use str0m::bwe::BweKind;
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaKind, MediaTime, Mid, Pt};
@@ -25,6 +24,14 @@ const MAX_QUEUED_VIDEO: usize = 2;
 /// Max unsent bytes / age in str0m's SendQueue before dropping inter-frames to stay low-latency.
 const MAX_SEND_QUEUE_BYTES: usize = 180_000;
 const MAX_SEND_QUEUE_AGE: Duration = Duration::from_millis(100);
+/// How often the host asks the relay which of its viewers are still there.
+const RELAY_POLL: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+/// A relay viewer that has not connected this long after getting its session gave up.
+const RELAY_JOIN_GRACE: Duration = Duration::from_secs(45);
+/// Without news from the relay for this long, an entry no longer holds a seat (it stays listed).
+const RELAY_SEAT_TTL: Duration = Duration::from_secs(120);
+/// Stop uploading to the relay after this long without relay viewers.
+const RELAY_IDLE: Duration = Duration::from_secs(120);
 /// UDP send/receive kernel buffer size for WebRTC sockets (prevents Windows 64 KB drops on IDR bursts).
 const WEBRTC_UDP_BUF_BYTES: i32 = 512 * 1024;
 
@@ -148,7 +155,7 @@ pub struct PeerInfo {
     pub sent_kbps: u32,
 }
 
-/// Host viewer-list / native watcher label for the SFrame SFU path (self-hosted VPS, not Cloudflare Realtime).
+/// Host viewer-list / native watcher label for the SFrame SFU path (self-hosted VPS).
 pub const RELAY_ROUTE: &str = "relé cifrado";
 
 enum Msg {
@@ -171,16 +178,54 @@ struct Peer {
     needs_kf: Arc<AtomicBool>,
     /// SFU publisher: frames are SFrame-encrypted before write. Hidden from the viewer list.
     sframe: bool,
+    /// Random id the viewer keeps across reconnects ("" when it does not send one).
+    cid: String,
+}
+
+/// Someone watching through the relay. We have no connection to them, so what we know comes from
+/// the relay's status.
+struct RelayViewer {
+    info: PeerInfo,
+    cid: String,
+    session: String,
+    since: Instant,
+    /// Last time the viewer or the relay told us this entry is alive.
+    confirmed: Instant,
+}
+
+/// Same viewer coming back? By id when both sides have one, else by name.
+fn same_viewer(cid: &str, name: &str, other_cid: &str, other_name: &str) -> bool {
+    if cid.is_empty() || other_cid.is_empty() {
+        name.eq_ignore_ascii_case(other_name)
+    } else {
+        cid == other_cid
+    }
+}
+
+/// Our viewers send short random ids; anything else is treated as "no id".
+fn clean_cid(cid: &str) -> &str {
+    if (8..=64).contains(&cid.len()) && cid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        cid
+    } else {
+        ""
+    }
 }
 
 #[derive(Default)]
 struct SfuCtl {
     signal_url: String,
     room: String,
-    token: String,
+    /// Host credential (from the host-only secret).
+    auth: String,
+    /// Hash of the credential derived from the link: only good for finishing a play session.
+    answer_hash: String,
     ready: bool,
+    /// Connected to the SFU and sending.
     publisher_up: bool,
+    /// The supervisor is trying to get the publisher up (first time or after a drop).
     starting: bool,
+    /// The supervisor thread is running.
+    supervised: bool,
     switch_new: bool,
     /// Unit-test stub so `handle_offer` can return a minted play SDP without a live Worker.
     #[cfg(test)]
@@ -196,8 +241,14 @@ pub struct Hub {
     peer_count: AtomicUsize,
     /// In-flight `accept_offer` calls (closes admission TOCTOU race during STUN gathering).
     joining: AtomicUsize,
+    /// Makes "count, then reserve" one step in [`Hub::admit`].
+    admit_lock: Mutex<()>,
+    /// The share ended: nothing may be added anymore.
+    closed: AtomicBool,
     /// Names kicked this session: refused on (auto-)reconnect.
     banned: Mutex<Vec<String>>,
+    /// Same, by viewer id: changing the name alone does not get them back in.
+    banned_ids: Mutex<Vec<String>>,
     /// Private: only names the streamer accepted get in; the others wait in `pending`.
     pub private: AtomicBool,
     allowed: Mutex<Vec<String>>,
@@ -213,14 +264,17 @@ pub struct Hub {
     sfu: Mutex<SfuCtl>,
     cryptor: Mutex<Option<crate::media::e2ee::FrameCryptor>>,
     sframe_ctr: AtomicU64,
-    relay_viewers: Mutex<Vec<PeerInfo>>,
+    /// Media key now in use when it is no longer the one in the link (someone was removed).
+    rotated_key: Mutex<Option<String>>,
+    relay_viewers: Mutex<Vec<RelayViewer>>,
 }
 
 pub(crate) fn has_name(list: &[String], name: &str) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-struct JoinGuard<'a>(&'a AtomicUsize, bool);
+/// A seat reserved while a viewer is still getting in.
+pub(crate) struct JoinGuard<'a>(&'a AtomicUsize, bool);
 impl Drop for JoinGuard<'_> {
     fn drop(&mut self) {
         if self.1 {
@@ -240,7 +294,10 @@ impl Hub {
             peers: Mutex::new(Vec::new()),
             peer_count: AtomicUsize::new(0),
             joining: AtomicUsize::new(0),
+            admit_lock: Mutex::new(()),
+            closed: AtomicBool::new(false),
             banned: Mutex::new(Vec::new()),
+            banned_ids: Mutex::new(Vec::new()),
             private: Default::default(),
             allowed: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
@@ -253,16 +310,18 @@ impl Hub {
             sfu: Mutex::new(SfuCtl::default()),
             cryptor: Mutex::new(None),
             sframe_ctr: AtomicU64::new(1),
+            rotated_key: Mutex::new(None),
             relay_viewers: Mutex::new(Vec::new()),
         })
     }
 
-    pub fn configure_sfu(&self, signal_url: String, room: String, token: String) {
+    pub fn configure_sfu(&self, signal_url: String, room: String, token: String, secret: &str) {
         {
             let mut g = self.sfu.lock().unwrap();
+            g.auth = crate::relay::sfu_auth_token(&room, secret);
+            g.answer_hash = crate::relay::sha256_hex(&crate::relay::sfu_auth_token(&room, &token));
             g.signal_url = signal_url;
             g.room = room;
-            g.token = token.clone();
         }
         *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&token));
     }
@@ -271,24 +330,111 @@ impl Hub {
         self.sfu.lock().unwrap().switch_new
     }
 
-    pub fn note_relay_viewer(&self, name: &str) {
+    /// Records (or refreshes, when the same viewer reconnects) someone watching through the relay.
+    pub fn note_relay_viewer(&self, name: &str, cid: &str, session: &str) {
         let name = clean_name(name);
+        let cid = clean_cid(cid);
+        let now = Instant::now();
+        // Their earlier direct attempt is over: free it now instead of in 30 s.
+        for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
+            let i = p.info.lock().unwrap();
+            if !i.connected && same_viewer(cid, &name, &p.cid, &i.name) {
+                let _ = p.tx.send(Msg::Close);
+            }
+        }
         let mut list = self.relay_viewers.lock().unwrap();
-        if let Some(existing) = list.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&name)) {
-            existing.connected = true;
-            existing.route = RELAY_ROUTE.into();
-            existing.delivery = "relay".into();
+        if let Some(v) = list
+            .iter_mut()
+            .find(|v| same_viewer(cid, &name, &v.cid, &v.info.name))
+        {
+            v.info.name = name;
+            v.info.connected = true;
+            v.cid = cid.into();
+            v.session = session.into();
+            v.since = now;
+            v.confirmed = now;
             return;
         }
-        let id = self.next_id.fetch_add(1, Relaxed);
-        list.push(PeerInfo {
-            id,
-            name,
-            connected: true,
-            route: RELAY_ROUTE.into(),
-            delivery: "relay".into(),
-            ..Default::default()
+        list.push(RelayViewer {
+            info: PeerInfo {
+                id: self.next_id.fetch_add(1, Relaxed),
+                name,
+                connected: true,
+                route: RELAY_ROUTE.into(),
+                delivery: "relay".into(),
+                ..Default::default()
+            },
+            cid: cid.into(),
+            session: session.into(),
+            since: now,
+            confirmed: now,
         });
+    }
+
+    /// Is this play session one of our current relay viewers?
+    pub fn has_relay_session(&self, session: &str) -> bool {
+        self.relay_viewers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v.session == session)
+    }
+
+    /// The one door for every viewer, direct or relay: refused/removed people stay out and the
+    /// room size holds. The seat is reserved while the returned guard lives.
+    ///
+    /// `relay`: the SFU fans out, so the per-viewer upload cap does not apply.
+    pub(crate) fn admit(
+        &self,
+        name: &str,
+        cid: &str,
+        relay: bool,
+    ) -> Result<JoinGuard<'_>, String> {
+        let name = clean_name(name);
+        let cid = clean_cid(cid);
+        if has_name(&self.banned.lock().unwrap(), &name)
+            || self.banned_ids.lock().unwrap().iter().any(|b| b == cid)
+        {
+            return Err(
+                "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
+            );
+        }
+        let _one_at_a_time = self.admit_lock.lock().unwrap();
+        // A viewer coming back does not take a second seat (at most one per list, so repeating an
+        // id does not open room for a crowd).
+        let (mut direct, mut own) = (0usize, 0usize);
+        for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
+            let i = p.info.lock().unwrap();
+            direct += 1;
+            let by_id = !cid.is_empty() && p.cid == cid;
+            if by_id || (!i.connected && same_viewer(cid, &name, &p.cid, &i.name)) {
+                own = 1;
+            }
+        }
+        let (mut relayed, mut own_relay) = (0usize, 0usize);
+        for v in self.relay_viewers.lock().unwrap().iter() {
+            if v.confirmed.elapsed() >= RELAY_SEAT_TTL {
+                continue;
+            }
+            relayed += 1;
+            if same_viewer(cid, &name, &v.cid, &v.info.name) {
+                own_relay = 1;
+            }
+        }
+        let active = direct + relayed - own - own_relay + self.joining.load(Relaxed);
+        let fanout = relay || self.sfu.lock().unwrap().publisher_up;
+        let upload =
+            crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
+        if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
+            return Err(reason);
+        }
+        self.joining.fetch_add(1, Relaxed);
+        Ok(JoinGuard(&self.joining, true))
+    }
+
+    /// Key a relay viewer needs when it is not the one in the link anymore.
+    pub fn rotated_media_key(&self) -> Option<String> {
+        self.rotated_key.lock().unwrap().clone()
     }
 
     /// Mint a subscriber session on the signaling Worker (host-side). The browser viewer
@@ -301,14 +447,8 @@ impl Hub {
                 return Ok(v);
             }
         }
-        let (signal_url, room, token) = {
-            let g = self.sfu.lock().unwrap();
-            (g.signal_url.clone(), g.room.clone(), g.token.clone())
-        };
-        if signal_url.is_empty() || room.is_empty() {
-            bail!("relé sem sala");
-        }
-        crate::sfu::mint_play(&signal_url, &room, &token)
+        let (signal_url, room, auth) = self.sfu_target()?;
+        crate::sfu::mint_play(&signal_url, &room, &auth)
     }
 
     pub fn mint_answer_session(
@@ -322,14 +462,17 @@ impl Hub {
                 return Ok(serde_json::json!({ "ok": true }));
             }
         }
-        let (signal_url, room, token) = {
-            let g = self.sfu.lock().unwrap();
-            (g.signal_url.clone(), g.room.clone(), g.token.clone())
-        };
-        if signal_url.is_empty() || room.is_empty() {
+        let (signal_url, room, auth) = self.sfu_target()?;
+        crate::sfu::mint_answer(&signal_url, &room, &auth, session_id, answer)
+    }
+
+    /// (signaling URL, room, host credential)
+    fn sfu_target(&self) -> Result<(String, String, String)> {
+        let g = self.sfu.lock().unwrap();
+        if g.signal_url.is_empty() || g.room.is_empty() {
             bail!("relé sem sala");
         }
-        crate::sfu::mint_answer(&signal_url, &room, &token, session_id, answer)
+        Ok((g.signal_url.clone(), g.room.clone(), g.auth.clone()))
     }
 
     /// If the plan says so, start publishing to the SFU. Uses the last `/health` probe,
@@ -382,20 +525,53 @@ impl Hub {
     fn start_sfu_publisher(self: &Arc<Self>) {
         {
             let mut g = self.sfu.lock().unwrap();
-            if g.publisher_up || g.starting || !g.ready || g.signal_url.is_empty() {
+            if g.publisher_up
+                || g.supervised
+                || !g.ready
+                || g.signal_url.is_empty()
+                || self.closed.load(Relaxed)
+            {
                 return;
             }
             g.starting = true;
+            g.supervised = true;
         }
         let hub = Arc::clone(self);
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("instscreen-sfu".into())
-            .spawn(move || {
-                if let Err(e) = run_sfu_publisher(&hub) {
-                    eprintln!("[sfu] publicação: {e:#}");
+            .spawn(move || supervise_sfu(&hub));
+        if spawned.is_err() {
+            let mut g = self.sfu.lock().unwrap();
+            (g.starting, g.supervised) = (false, false);
+        }
+    }
+
+    /// Disconnects from the SFU. The supervisor publishes again if someone still needs it.
+    fn drop_publisher(&self) {
+        for p in self.peers.lock().unwrap().iter().filter(|p| p.sframe) {
+            let _ = p.tx.send(Msg::Close);
+        }
+    }
+
+    fn relay_sessions(&self) -> Vec<String> {
+        let list = self.relay_viewers.lock().unwrap();
+        list.iter().map(|v| v.session.clone()).collect()
+    }
+
+    /// Removes who left, and refreshes who is still there, from the relay's own word.
+    fn apply_relay_status(&self, sessions: &[(String, String)]) {
+        self.relay_viewers.lock().unwrap().retain_mut(|v| {
+            let state = sessions.iter().find(|(id, _)| *id == v.session);
+            match state.map(|(_, s)| s.as_str()) {
+                Some("connected") => {
+                    v.confirmed = Instant::now();
+                    true
                 }
-                hub.sfu.lock().unwrap().starting = false;
-            });
+                Some("gone" | "closed" | "failed") => false,
+                Some("new" | "connecting") => v.since.elapsed() < RELAY_JOIN_GRACE,
+                _ => true,
+            }
+        });
     }
 
     pub fn peers(&self) -> Vec<PeerInfo> {
@@ -407,7 +583,8 @@ impl Hub {
             .filter(|p| !p.sframe)
             .map(|p| p.info.lock().unwrap().clone())
             .collect();
-        out.extend(self.relay_viewers.lock().unwrap().iter().cloned());
+        let relay = self.relay_viewers.lock().unwrap();
+        out.extend(relay.iter().map(|v| v.info.clone()));
         out
     }
 
@@ -424,17 +601,21 @@ impl Hub {
 
     /// Bitrate the encoder should use now (D6, D8).
     pub fn target_kbps(&self) -> u32 {
-        let peers = self.peers();
-        let fanout = self.sfu.lock().unwrap().publisher_up;
-        let bwes: Vec<Option<u32>> = peers
+        // Every stream we upload: direct viewers plus the one copy that goes to the relay.
+        let bwes: Vec<Option<u32>> = self
+            .peers
+            .lock()
+            .unwrap()
             .iter()
-            .filter(|p| p.connected && p.delivery != "relay")
-            .map(|p| p.bwe_kbps)
+            .filter_map(|p| {
+                let i = p.info.lock().unwrap();
+                i.connected.then_some(i.bwe_kbps)
+            })
             .collect();
-        let n = if fanout { 1 } else { bwes.len() };
+        let fanout = self.sfu.lock().unwrap().publisher_up;
         let upload =
             crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
-        target_kbps(*self.preset_kbps.lock().unwrap(), &bwes, upload, n)
+        target_kbps(*self.preset_kbps.lock().unwrap(), &bwes, upload, bwes.len())
     }
 
     #[cfg(test)]
@@ -449,6 +630,7 @@ impl Hub {
 
     pub fn kick(&self, id: u64) {
         let mut kicked = Vec::new();
+        let mut kicked_ids = Vec::new();
         {
             let mut peers = self.peers.lock().unwrap();
             peers.retain(|p| {
@@ -456,21 +638,27 @@ impl Hub {
                 let keep = info.id != id;
                 if !keep {
                     kicked.push(info.name.clone());
+                    kicked_ids.push(p.cid.clone());
                     let _ = p.tx.send(Msg::Close);
                 }
                 keep
             });
             self.peer_count.store(peers.len(), Relaxed);
         }
-        self.relay_viewers.lock().unwrap().retain(|p| {
-            if p.id == id {
-                kicked.push(p.name.clone());
+        let mut was_relay = false;
+        self.relay_viewers.lock().unwrap().retain(|v| {
+            if v.info.id == id {
+                kicked.push(v.info.name.clone());
+                kicked_ids.push(v.cid.clone());
+                was_relay = true;
                 false
             } else {
                 true
             }
         });
         if !kicked.is_empty() {
+            kicked_ids.retain(|c| !c.is_empty());
+            self.banned_ids.lock().unwrap().extend(kicked_ids);
             let mut allowed = self.allowed.lock().unwrap();
             let mut banned = self.banned.lock().unwrap();
             for name in kicked {
@@ -480,6 +668,19 @@ impl Hub {
                 }
             }
         }
+        if was_relay {
+            self.rotate_media_key();
+        }
+    }
+
+    /// Someone left the relay against their will, and they know the current key: use a new one and
+    /// publish again. The SFU drops everybody and the others come back by themselves in seconds.
+    fn rotate_media_key(&self) {
+        let key = crate::session::random_id(32);
+        // Key first: nothing is ever encrypted with the old one for the new publisher.
+        *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&key));
+        *self.rotated_key.lock().unwrap() = Some(key);
+        self.drop_publisher();
     }
 
     /// Private stream and `name` not accepted yet: keeps them in the waiting list and returns
@@ -498,7 +699,7 @@ impl Hub {
         if p.len() < 20 {
             p.push((name, Instant::now()));
         }
-        Some("Aguardando quem transmite aceitar você…".into())
+        Some("Esperando seu amigo aceitar você…".into())
     }
 
     /// Who is waiting to get in (a viewer that stopped asking for 10 s gave up).
@@ -536,6 +737,7 @@ impl Hub {
     }
 
     pub fn close_all(&self) {
+        self.closed.store(true, Relaxed);
         let mut peers = self.peers.lock().unwrap();
         for p in peers.drain(..) {
             let _ = p.tx.send(Msg::Close);
@@ -641,26 +843,16 @@ impl Hub {
     }
 
     /// Takes a browser SDP offer (JSON `{type, sdp}`), returns the answer JSON. Spawns the peer.
-    pub fn accept_offer(self: &Arc<Self>, offer_json: &str, name: &str) -> Result<String> {
+    pub fn accept_offer(
+        self: &Arc<Self>,
+        offer_json: &str,
+        name: &str,
+        cid: &str,
+    ) -> Result<String> {
         let clean = clean_name(name);
-        if has_name(&self.banned.lock().unwrap(), &clean) {
-            bail!("Quem transmite removeu ou recusou você nesta transmissão.");
-        }
-        // Atomically reserve a slot before slow STUN gathering so concurrent offers cannot exceed max_peers.
-        let mut guard = {
-            let viewers = self.len();
-            let active = viewers + self.joining.load(Relaxed);
-            let fanout = self.sfu.lock().unwrap().publisher_up;
-            let upload = crate::media::hybrid::admission_upload_kbps(
-                *self.upload_kbps.lock().unwrap(),
-                fanout,
-            );
-            if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
-                bail!(reason);
-            }
-            self.joining.fetch_add(1, Relaxed);
-            JoinGuard(&self.joining, true)
-        };
+        let cid = clean_cid(cid);
+        // Reserve a seat before the slow STUN gathering so concurrent offers cannot exceed max_peers.
+        let mut guard = self.admit(name, cid, false).map_err(|e| anyhow!(e))?;
         let offer: SdpOffer = serde_json::from_str(offer_json).context("oferta SDP inválida")?;
         // No BWE: its pacer queues up to ~2 s when the encoder overshoots the estimate. We prefer loss to lag.
         let mut rtc = RtcConfig::new()
@@ -681,7 +873,7 @@ impl Hub {
         let id = self.next_id.fetch_add(1, Relaxed);
         let info = Arc::new(Mutex::new(PeerInfo {
             id,
-            name: clean,
+            name: clean.clone(),
             delivery: "direct".into(),
             ..Default::default()
         }));
@@ -699,6 +891,10 @@ impl Hub {
         // Register the peer before spawning so fast exit cleanup can never miss it.
         {
             let mut peers = self.peers.lock().unwrap();
+            // Checked under the lock `close_all` drains with, so nobody is left behind.
+            if self.closed.load(Relaxed) {
+                bail!("A transmissão terminou.");
+            }
             peers.push(Peer {
                 tx,
                 info: info.clone(),
@@ -706,11 +902,17 @@ impl Hub {
                 queued_audio: queued_audio.clone(),
                 needs_kf: needs_kf.clone(),
                 sframe: false,
+                cid: cid.into(),
             });
             self.peer_count.store(peers.len(), Relaxed);
             guard.1 = false;
             self.joining.fetch_sub(1, Relaxed);
         }
+        // They moved from the relay to a direct connection.
+        self.relay_viewers
+            .lock()
+            .unwrap()
+            .retain(|v| !same_viewer(cid, &clean, &v.cid, &v.info.name));
         let hub = Arc::downgrade(self);
         let info2 = info.clone();
         let kf = self.on_keyframe.clone();
@@ -730,6 +932,7 @@ impl Hub {
                     queued_video,
                     queued_audio,
                     needs_kf,
+                    None,
                 ) {
                     eprintln!("[peer {id}] encerrado: {e:#}");
                 }
@@ -855,6 +1058,50 @@ pub(crate) fn shed_video_frame(
     }
 }
 
+/// Finds a bitrate the path can take from packet loss alone. str0m's own estimator stays off
+/// because its pacer adds up to 2 s of delay; without any reaction, a slow uplink just loses
+/// packets until the picture falls apart.
+#[derive(Default)]
+pub(crate) struct LossEstimator {
+    limit: Option<u32>,
+    /// What we were sending when the trouble began: above this the limit is not needed.
+    clear_at: u32,
+    bad: u8,
+}
+
+impl LossEstimator {
+    const HIGH: f32 = 0.08;
+    const LOW: f32 = 0.03;
+
+    /// Once per second. Returns the current limit in kbps, None when the path is fine.
+    pub(crate) fn tick(&mut self, loss: Option<f32>, sent_kbps: u32) -> Option<u32> {
+        let loss = loss.unwrap_or(0.0);
+        let floor = MIN_KBPS / 2;
+        if loss > Self::HIGH && sent_kbps >= floor {
+            // One bad second is often just Wi-Fi; two in a row is a path that cannot keep up.
+            self.bad += 1;
+            if self.bad >= 2 {
+                self.bad = 0;
+                self.clear_at = self.clear_at.max(sent_kbps);
+                let base = self.limit.map_or(sent_kbps, |l| l.min(sent_kbps));
+                self.limit = Some((base as u64 * 85 / 100).max(floor as u64) as u32);
+            }
+        } else {
+            self.bad = 0;
+            if loss < Self::LOW
+                && let Some(l) = self.limit
+            {
+                let up = (l as u64 * 108 / 100).min(u32::MAX as u64) as u32;
+                self.limit = (up < self.clear_at).then_some(up);
+                if self.limit.is_none() {
+                    self.clear_at = 0;
+                }
+            }
+        }
+        self.limit
+    }
+}
+
 /// min(preset, worst connected peer's BWE, 70% of upload / N), never below min(MIN_KBPS/2, preset).
 pub fn target_kbps(preset: u32, bwes: &[Option<u32>], upload: u32, n: usize) -> u32 {
     let floor = (MIN_KBPS / 2).min(preset);
@@ -871,10 +1118,12 @@ pub fn target_kbps(preset: u32, bwes: &[Option<u32>], upload: u32, n: usize) -> 
 
 pub fn admission(n: usize, max: usize, upload: u32) -> Option<String> {
     if n >= max {
-        return Some(format!("A sala está cheia ({max} viewers)."));
+        return Some(format!(
+            "A transmissão está cheia (até {max} pessoas). Tente de novo quando alguém sair."
+        ));
     }
     if upload > 0 && (upload as u64 * 7 / 10 / (n as u64 + 1)) < MIN_KBPS as u64 {
-        return Some("O upload de quem transmite não comporta mais um viewer.".into());
+        return Some("A internet de quem transmite não aguenta mais uma pessoa agora.".into());
     }
     None
 }
@@ -1038,6 +1287,14 @@ pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
     best.map(|(_, pt)| pt)
 }
 
+/// What `run_peer` needs to know when we made the offer (SFU) instead of answering one.
+struct Publisher {
+    video: Mid,
+    audio: Mid,
+    /// Called once connected.
+    on_up: Box<dyn FnOnce() + Send>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_peer(
     mut rtc: Rtc,
@@ -1049,6 +1306,7 @@ fn run_peer(
     queued_video: Arc<AtomicUsize>,
     queued_audio: Arc<AtomicUsize>,
     needs_kf: Arc<AtomicBool>,
+    publisher: Option<Publisher>,
 ) -> Result<()> {
     let sock_map: Vec<(SocketAddr, Arc<UdpSocket>)> = sockets
         .into_iter()
@@ -1056,12 +1314,24 @@ fn run_peer(
         .collect();
     let mut video: Option<(Mid, Pt)> = None;
     let mut audio: Option<(Mid, Pt)> = None;
+    let mut on_up = None;
+    if let Some(p) = publisher {
+        // str0m only announces media (`MediaAdded`) to the side that receives the offer. Here we
+        // made it, so without this nothing would ever be sent.
+        video = pick_pt(&mut rtc, p.video, Codec::H264).map(|pt| (p.video, pt));
+        audio = pick_pt(&mut rtc, p.audio, Codec::Opus).map(|pt| (p.audio, pt));
+        if video.is_none() {
+            bail!("o relé não aceitou H.264");
+        }
+        on_up = Some(p.on_up);
+    }
     let mut connected = false;
     let mut awaiting_kf = false;
     let mut disconnected_at: Option<Instant> = None;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut sent_bytes = 0u64;
     let mut sent_mark = (Instant::now(), 0u64);
+    let mut loss = LossEstimator::default();
     let started = Instant::now();
     // Kick str0m's ICE agent immediately (poll_timeout stays None until the first Timeout input,
     // which otherwise stalls ICE connectivity checks for the full 1 s stats interval).
@@ -1080,6 +1350,9 @@ fn run_peer(
                         connected = true;
                         disconnected_at = None;
                         info.lock().unwrap().connected = true;
+                        if let Some(f) = on_up.take() {
+                            f();
+                        }
                         on_keyframe();
                     }
                     Event::MediaAdded(m) => {
@@ -1095,11 +1368,6 @@ fn run_peer(
                             on_keyframe();
                         }
                     }
-                    Event::EgressBitrateEstimate(
-                        BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. },
-                    ) => {
-                        info.lock().unwrap().bwe_kbps = Some((estimate.as_u64() / 1000) as u32);
-                    }
                     Event::PeerStats(s) => {
                         let mut i = info.lock().unwrap();
                         if let Some(pair) = &s.selected_candidate_pair {
@@ -1112,6 +1380,7 @@ fn run_peer(
                             i.rtt_ms = Some(rtt.as_millis() as u32);
                         }
                         i.loss_pct = s.egress_loss_fraction.map(|f| f * 100.0);
+                        i.bwe_kbps = loss.tick(s.egress_loss_fraction, i.sent_kbps);
                     }
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         disconnected_at.get_or_insert_with(Instant::now);
@@ -1263,11 +1532,102 @@ fn run_peer(
     }
 }
 
+/// Keeps the relay publisher up while someone needs it: publishes again after a drop (network,
+/// SFU restart, session limit, key change) and stops once no relay viewer is left.
+fn supervise_sfu(hub: &Arc<Hub>) {
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (hub, done) = (Arc::downgrade(hub), done.clone());
+        let _ = std::thread::Builder::new()
+            .name("instscreen-sfu-watch".into())
+            .spawn(move || watch_relay(&hub, &done));
+    }
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        hub.sfu.lock().unwrap().starting = true;
+        let started = Instant::now();
+        let r = run_sfu_publisher(hub);
+        let was_up = std::mem::replace(&mut hub.sfu.lock().unwrap().publisher_up, false);
+        if let Err(e) = &r {
+            eprintln!("[sfu] publicação: {e:#}");
+        }
+        {
+            // Decided under the lock so a viewer arriving now either sees `starting` or starts a
+            // new supervisor.
+            let mut g = hub.sfu.lock().unwrap();
+            let needed = !hub.relay_viewers.lock().unwrap().is_empty();
+            if hub.closed.load(Relaxed) || !needed {
+                (g.starting, g.supervised) = (false, false);
+                break;
+            }
+            // Relay really down: let people in directly instead of making each one wait for it.
+            g.starting = backoff <= Duration::from_secs(2);
+        }
+        if was_up && started.elapsed() > Duration::from_secs(30) {
+            backoff = Duration::from_secs(1);
+        }
+        // A deliberate restart (key change) should not make people wait.
+        if r.is_err() || !was_up {
+            let until = Instant::now() + backoff;
+            while Instant::now() < until && !hub.closed.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+    }
+    done.store(true, Relaxed);
+}
+
+/// Follows the relay while the supervisor runs: forgets viewers who left, notices a publisher the
+/// SFU no longer has, and ends an upload nobody watches.
+fn watch_relay(hub: &std::sync::Weak<Hub>, done: &AtomicBool) {
+    let mut polled = Instant::now();
+    let mut busy = Instant::now();
+    let mut lost = 0u8;
+    while !done.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(500));
+        let Some(hub) = hub.upgrade() else { return };
+        if hub.closed.load(Relaxed) {
+            return;
+        }
+        let sessions = hub.relay_sessions();
+        if !sessions.is_empty() || hub.joining.load(Relaxed) > 0 {
+            busy = Instant::now();
+        } else if busy.elapsed() > RELAY_IDLE {
+            busy = Instant::now();
+            hub.drop_publisher();
+            continue;
+        }
+        if polled.elapsed() < RELAY_POLL || sessions.is_empty() {
+            continue;
+        }
+        polled = Instant::now();
+        let Ok((url, room, auth)) = hub.sfu_target() else {
+            continue;
+        };
+        // An older Worker has no `status`: the error only means we know nothing new.
+        let Ok(st) = crate::sfu::status(&url, &room, &auth, &sessions) else {
+            continue;
+        };
+        hub.apply_relay_status(&st.sessions);
+        let up = hub.sfu.lock().unwrap().publisher_up;
+        if up && matches!(st.publisher.as_str(), "gone" | "closed" | "failed") {
+            // Twice, so a republish in progress is not mistaken for a loss.
+            lost += 1;
+            if lost >= 2 {
+                lost = 0;
+                eprintln!("[sfu] o relé perdeu a publicação; publicando de novo");
+                hub.drop_publisher();
+            }
+        } else {
+            lost = 0;
+        }
+    }
+}
+
 fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
-    let (signal_url, room, token) = {
-        let g = hub.sfu.lock().unwrap();
-        (g.signal_url.clone(), g.room.clone(), g.token.clone())
-    };
+    let (signal_url, room, auth) = hub.sfu_target()?;
+    let answer_hash = hub.sfu.lock().unwrap().answer_hash.clone();
     let mut rtc = RtcConfig::new()
         .clear_codecs()
         .enable_h264(true)
@@ -1285,7 +1645,14 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         serde_json::json!({"location":"local","mid": vmid.to_string(), "trackName": "video"}),
         serde_json::json!({"location":"local","mid": amid.to_string(), "trackName": "audio"}),
     ];
-    let minted = crate::sfu::mint_publish(&signal_url, &room, &token, &offer_json, &tracks)?;
+    let minted = crate::sfu::mint_publish(
+        &signal_url,
+        &room,
+        &auth,
+        &answer_hash,
+        &offer_json,
+        &tracks,
+    )?;
     let answer: SdpAnswer = serde_json::from_value(minted["sessionDescription"].clone())
         .context("resposta SFU sem SDP")?;
     rtc.sdp_api()
@@ -1313,6 +1680,9 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
     }
     {
         let mut peers = hub.peers.lock().unwrap();
+        if hub.closed.load(Relaxed) {
+            return Ok(());
+        }
         peers.push(Peer {
             tx,
             info: info.clone(),
@@ -1320,16 +1690,21 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
             queued_audio: queued_audio.clone(),
             needs_kf: needs_kf.clone(),
             sframe: true,
+            cid: String::new(),
         });
         hub.peer_count.store(peers.len(), Relaxed);
     }
-    {
-        let mut g = hub.sfu.lock().unwrap();
-        g.publisher_up = true;
-        g.starting = false;
-        g.switch_new = crate::media::hybrid::plan(hub.len(), g.ready).switch_new;
-    }
-    (hub.on_keyframe)();
+    // Only once media can really flow are viewers sent to the relay.
+    let on_up = {
+        let hub = Arc::downgrade(hub);
+        Box::new(move || {
+            if let Some(hub) = hub.upgrade() {
+                let mut g = hub.sfu.lock().unwrap();
+                g.publisher_up = true;
+                g.starting = false;
+            }
+        })
+    };
     let r = run_peer(
         rtc,
         sockets,
@@ -1340,8 +1715,12 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         queued_video,
         queued_audio,
         needs_kf,
+        Some(Publisher {
+            video: vmid,
+            audio: amid,
+            on_up,
+        }),
     );
-    hub.sfu.lock().unwrap().publisher_up = false;
     let mut peers = hub.peers.lock().unwrap();
     peers.retain(|p| p.info.lock().unwrap().id != id);
     hub.peer_count.store(peers.len(), Relaxed);
@@ -1361,6 +1740,10 @@ impl Hub {
                 "sessionDescription": { "type": "offer", "sdp": "v=0\r\n" },
             })
         });
+    }
+
+    pub fn test_drop_publisher(&self) {
+        self.drop_publisher();
     }
 
     /// SFU looks available in `/health`, but no publisher is running (setup will fail).
@@ -1407,13 +1790,116 @@ mod tests {
     #[test]
     fn kick_removes_and_bans_relay_viewer() {
         let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
-        hub.note_relay_viewer("Maria");
+        hub.note_relay_viewer("Maria", "cidmaria1", "s1");
         let peers = hub.peers();
         assert_eq!(peers.len(), 1);
         assert_eq!(peers[0].delivery, "relay");
         hub.kick(peers[0].id);
         assert!(hub.peers().is_empty());
         assert!(hub.is_banned("Maria"));
+        assert!(!hub.has_relay_session("s1"), "a late answer is refused");
+        assert!(
+            hub.admit("Outra", "cidmaria1", true).is_err(),
+            "same viewer under another name stays out"
+        );
+        assert!(hub.admit("Ana", "cidana001", true).is_ok());
+    }
+
+    #[test]
+    fn kicking_a_relay_viewer_changes_the_key_and_republishes() {
+        use crate::media::e2ee::{FrameCryptor, protect_opus, unprotect_opus};
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.configure_sfu(String::new(), "sala".into(), "link".into(), "segredo");
+        let (mut peer, rx) = test_peer(0);
+        peer.sframe = true;
+        hub.peers.lock().unwrap().push(peer);
+        hub.peer_count.store(1, Relaxed);
+        hub.note_relay_viewer("Maria", "cidmaria1", "s1");
+        assert!(hub.rotated_media_key().is_none(), "the link key until then");
+        let id = hub.peers()[0].id;
+        hub.kick(id);
+        let key = hub.rotated_media_key().expect("new key");
+        assert!(
+            matches!(rx.try_recv(), Ok(Msg::Close)),
+            "publisher restarts"
+        );
+        let c = hub.cryptor.lock().unwrap().clone().unwrap();
+        let sealed = protect_opus(&c, b"som", 9);
+        assert!(unprotect_opus(&FrameCryptor::new("link"), &sealed).is_none());
+        assert_eq!(
+            unprotect_opus(&FrameCryptor::new(&key), &sealed).as_deref(),
+            Some(&b"som"[..])
+        );
+    }
+
+    #[test]
+    fn full_room_applies_to_the_relay_and_reconnects_keep_their_seat() {
+        let hub = Hub::new(6000, 0, 2, Arc::new(|| {}));
+        hub.note_relay_viewer("Ana", "cidana001", "s1");
+        hub.note_relay_viewer("Bia", "cidbia001", "s2");
+        assert!(hub.admit("Rui", "cidrui001", true).is_err());
+        assert!(hub.admit("Rui", "cidrui001", false).is_err());
+        assert!(hub.admit("Ana", "cidana001", true).is_ok());
+        // Someone else using Ana's name is not Ana.
+        assert!(hub.admit("Ana", "cidoutra1", true).is_err());
+        // A reservation in progress counts too.
+        hub.apply_relay_status(&[("s2".into(), "closed".into())]);
+        let seat = hub.admit("Rui", "cidrui001", true);
+        assert!(seat.is_ok());
+        assert!(hub.admit("Leo", "cidleo001", true).is_err());
+        drop(seat);
+        assert!(hub.admit("Leo", "cidleo001", true).is_ok());
+    }
+
+    #[test]
+    fn relay_status_removes_only_who_left() {
+        let hub = Hub::new(6000, 0, 9, Arc::new(|| {}));
+        for (n, s) in [("Ana", "s1"), ("Bia", "s2"), ("Rui", "s3"), ("Leo", "s4")] {
+            hub.note_relay_viewer(n, "", s);
+        }
+        let st = |id: &str, s: &str| (id.to_string(), s.to_string());
+        hub.apply_relay_status(&[
+            st("s1", "connected"),
+            st("s2", "gone"),
+            st("s3", "connecting"),
+        ]);
+        let names: Vec<_> = hub.peers().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Ana", "Rui", "Leo"], "no news about Leo: keep");
+    }
+
+    #[test]
+    fn loss_estimator_backs_off_and_recovers() {
+        let mut e = LossEstimator::default();
+        assert_eq!(
+            e.tick(Some(0.5), 6000),
+            None,
+            "one bad second is not enough"
+        );
+        assert_eq!(e.tick(Some(0.0), 6000), None);
+        assert_eq!(e.tick(Some(0.2), 6000), None);
+        assert_eq!(e.tick(Some(0.2), 6000), Some(5100));
+        assert_eq!(e.tick(Some(0.05), 5100), Some(5100), "some loss: hold");
+        assert_eq!(e.tick(Some(0.0), 5100), Some(5508));
+        assert_eq!(e.tick(None, 5500), Some(5948));
+        assert_eq!(e.tick(None, 5900), None, "back to normal");
+        // A nearly idle screen says nothing about the path.
+        assert_eq!(e.tick(Some(0.9), 100), None);
+        assert_eq!(e.tick(Some(0.9), 100), None);
+        // Never below the floor.
+        for _ in 0..100 {
+            e.tick(Some(0.9), 800);
+        }
+        assert_eq!(e.tick(Some(0.05), 800), Some(MIN_KBPS / 2));
+    }
+
+    #[test]
+    fn nobody_gets_in_after_the_share_ends() {
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.test_mark_sfu_ready();
+        hub.sfu.lock().unwrap().signal_url = "ws://127.0.0.1:9".into();
+        hub.close_all();
+        hub.start_sfu_publisher();
+        assert!(!hub.sfu.lock().unwrap().supervised);
     }
 
     #[test]
@@ -1432,16 +1918,17 @@ mod tests {
     #[test]
     fn note_relay_viewer_dedupes_reconnects_by_name() {
         let hub = Hub::new(4000, 0, 5, Arc::new(|| {}));
-        hub.note_relay_viewer("mito");
-        hub.note_relay_viewer("Mito");
-        hub.note_relay_viewer("mito");
+        hub.note_relay_viewer("mito", "", "s1");
+        hub.note_relay_viewer("Mito", "", "s2");
+        hub.note_relay_viewer("mito", "", "s3");
+        assert!(hub.has_relay_session("s3") && !hub.has_relay_session("s1"));
         let peers = hub.peers();
         assert_eq!(peers.len(), 1, "retry/reconnect must not duplicate the row");
         assert_eq!(peers[0].name, "mito");
         assert_eq!(peers[0].route, RELAY_ROUTE);
         assert_eq!(peers[0].delivery, "relay");
         assert!(peers[0].connected);
-        hub.note_relay_viewer("Ana");
+        hub.note_relay_viewer("Ana", "", "s4");
         assert_eq!(hub.peers().len(), 2);
     }
     #[test]
@@ -1482,6 +1969,7 @@ mod tests {
                 queued_audio: Arc::new(AtomicUsize::new(queued_audio)),
                 needs_kf: Arc::new(AtomicBool::new(false)),
                 sframe: false,
+                cid: String::new(),
             },
             rx,
         )

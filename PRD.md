@@ -28,10 +28,10 @@ Isso se traduz em três regras técnicas:
 | D1 | Transmitir um **monitor inteiro** ou **uma janela específica**. |
 | D2 | Transmitir **o áudio do sistema** ou **o áudio de um único processo** (só o jogo, sem o Discord e sem a sua voz). |
 | D3 | Os amigos assistem **pelo navegador**, abrindo um link, sem instalar nada. |
-| D4 | Funcionar **pela internet**: o host publica **uma** cópia cifrada (SFrame) no relé Cloudflare Realtime **desde o 1º viewer** (quando o SFU está no ar e dentro do orçamento) e os amigos puxam de lá. LAN fica em **P2P**. Se o SFU estiver fora, o orçamento estourar, ou a sessão do relé falhar, cai no P2P (IPv6 quando existir, hole punching STUN em IPv4). |
+| D4 | Funcionar **pela internet**: o host publica **uma** cópia cifrada (SFrame) no relé próprio (SFU em `sfu/`, VPS Hostinger SP) **desde o 1º viewer** (quando o SFU está no ar e dentro do orçamento) e os amigos puxam de lá. LAN fica em **P2P**. Se o SFU estiver fora, o orçamento estourar, ou a sessão do relé falhar, cai no P2P (IPv6 quando existir, hole punching STUN em IPv4). |
 | D5 | Latência ponta a ponta **< 300 ms** em condições normais. |
 | D6 | Até **5 viewers** por padrão (teto 10). **Um único encode**. Na internet o host sobe **uma** vez ao relé desde o 1º viewer e o upload deixa de crescer com cada amigo. Na LAN (e no fallback P2P) o bitrate é **≈ 70% do upload ÷ nº de viewers**. |
-| D13 | **Custo de infraestrutura R$ 0 no uso previsto**: sinalização e relé no plano grátis da Cloudflare. A guarda de orçamento recusa sessão nova de relé perto de 900 GB/mês (o free é 1 000 GB, depois US$ 0,05/GB). Sem cartão na conta, o relé simplesmente para. |
+| D13 | **Custo de infraestrutura fixo e baixo**: sinalização no plano grátis da Cloudflare, relé num VPS com franquia de 8 TB/mês. A guarda de orçamento recusa sessão nova de relé perto de 7 500 GB/mês, contando o tráfego que o SFU realmente enviou. |
 | D7 | Qualidade configurável: 720p/1080p/1440p, 30/60 fps, e bitrate. |
 | D8 | **Adaptação automática**: com perda de pacotes ou falta de banda, reduz o bitrate sozinho em vez de travar. |
 | D9 | Sala protegida: link com token aleatório; o host vê quem entrou e pode expulsar. |
@@ -62,7 +62,7 @@ Medidas com [PresentMon](https://github.com/GameTechDev/PresentMon) / CapFrameX 
 | N4 | Fazer encode por software (x264 na CPU) como padrão. | Disputa a CPU com o jogo. Fica apenas como fallback explícito, com aviso. |
 | N5 | Transmitir sem indicador visível, ou começar a transmitir sozinho. | Privacidade. |
 | N6 | Alguém entrar na sala sem o link/token, ou ver a lista de salas. | Privacidade. Não existe descoberta pública. |
-| N7 | Relé de mídia **sem** cifra de ponta a ponta (SFrame / RFC 9605). | A Cloudflare encaminha, mas não pode ver o vídeo. P2P continua DTLS-SRTP. O Worker guarda o App Secret; o cliente só recebe SDP. |
+| N7 | Relé de mídia **sem** cifra de ponta a ponta (SFrame / RFC 9605). | O relé encaminha, mas não pode ver o vídeo. P2P continua DTLS-SRTP. O Worker guarda o App Secret; o cliente só recebe SDP. |
 | N11 | Depender de serviço que pede cartão, CNPJ ou cobra por uso. | D13. |
 | N8 | Viewer controlar o PC do host (mouse/teclado). | Está fora do escopo e é um risco de segurança. |
 | N9 | Telemetria ou envio de dados para terceiros. | — |
@@ -70,7 +70,7 @@ Medidas com [PresentMon](https://github.com/GameTechDev/PresentMon) / CapFrameX 
 
 ## 6. Fora do escopo do MVP (pode entrar depois)
 
-Chat de texto ou voz (vocês continuam usando o Discord para voz), gravação local, transmitir webcam, macOS como host, HEVC/AV1, controle remoto, contas de usuário. Relé TURN próprio (o relé atual é o Cloudflare Realtime SFU com SFrame).
+Chat de texto ou voz (vocês continuam usando o Discord para voz), gravação local, transmitir webcam, macOS como host, HEVC/AV1, controle remoto, contas de usuário. Relé TURN próprio (o relé atual é um SFU próprio com SFrame).
 
 ## 7. Arquitetura proposta
 
@@ -109,7 +109,7 @@ Link da sala: `https://<pages>/#sala=<id>&t=<token>`. O token vai no **fragmento
 | Transporte | `str0m` (WebRTC em Rust, sans-IO) | Permite viewer no navegador, NAT traversal, criptografia, controle de congestionamento (TWCC) e pacotes NACK/PLI. |
 | Signaling | **Rede local:** HTTP do próprio app (`POST /offer`). **Internet:** Cloudflare Worker + Durable Object (`wss://sinal.instscreen.com.br`, só 443), AES-256-GCM com a chave no `#k=` (legado `#t=`). Brokers MQTT públicos de reserva se o Worker estiver fora. | O Worker só vê o id de rota `#s=` e o ciphertext. MQTT fica até o Worker estar no ar (merge-safe). |
 | Página do viewer | HTML/JS estático no GitHub Pages | Grátis. O host atrás de CGNAT não consegue servir HTTP para a internet. |
-| NAT / relé | IPv6 + STUN público; relé Cloudflare Realtime SFU (SFrame) desde o 1º viewer na internet; P2P na LAN e se o SFU falhar | Muitas operadoras brasileiras já entregam IPv6. O relé cobre CGNAT nos dois lados sem TURN. |
+| NAT / relé | IPv6 + STUN público; relé SFU próprio (SFrame) desde o 1º viewer na internet; P2P na LAN e se o SFU falhar | Muitas operadoras brasileiras já entregam IPv6. O relé cobre CGNAT nos dois lados sem TURN. |
 | UI | Tray (`tray-icon`) + janela de config pequena (`egui`) | É leve; UI pesada roda junto com o jogo. |
 
 ### 7.1 Preparado para uma VPS futura (ex.: Hostinger, preço fixo)

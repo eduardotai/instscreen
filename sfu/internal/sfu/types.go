@@ -55,6 +55,9 @@ type SessionState struct {
 	BytesReceived   uint64        `json:"bytesReceived,omitempty"`
 	BytesSent       uint64        `json:"bytesSent,omitempty"`
 	ConnectionState string        `json:"connectionState,omitempty"`
+	// EgressBytes is what this session's transport really sent to its peer. Always present, so
+	// the Worker can tell a real zero from an SFU that does not report it.
+	EgressBytes uint64 `json:"egressBytes"`
 }
 
 func apiSDP(sd *webrtc.SessionDescription) *SessionDescription {

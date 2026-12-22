@@ -682,7 +682,9 @@ impl App {
             match Gpu::new() {
                 Ok(g) => self.gpu = Some(Arc::new(g)),
                 Err(e) => {
-                    return self.error = Some(format!("Sem GPU compatível com D3D11: {e:#}"));
+                    return self.error = Some(format!(
+                        "Não deu para usar a placa de vídeo deste PC. Atualize o driver e tente de novo. ({e:#})"
+                    ));
                 }
             }
         }
@@ -792,7 +794,7 @@ impl App {
     pub(super) fn save_replay(&mut self, ctx: &egui::Context) {
         let Some(rb) = self.sessions.get(self.cur).and_then(|s| s.replay.clone()) else {
             self.toasts.push((
-                "Ative o Replay (30s ou 60s) em Configurações para salvar clipes.".into(),
+                "Ligue o Replay em Configurações, na aba Transmissão, para salvar clipes.".into(),
                 Instant::now(),
             ));
             return;
@@ -1073,6 +1075,8 @@ impl eframe::App for App {
                 .clone()
                 .or(Some("A transmissão parou.".into()));
             self.stop_share(i);
+            // The device may be the reason (driver reset, GPU removed): the next start opens a new one.
+            self.gpu = None;
         }
         if let Some(s) = self.sessions.get(self.cur)
             && self.hist_at.elapsed() >= Duration::from_secs(1)
@@ -1112,7 +1116,7 @@ impl eframe::App for App {
                     self.cfg.upload_mbps = (mbps * 10.0).round() / 10.0;
                     self.cfg.save();
                 }
-                Err(e) => self.error = Some(format!("Não deu para medir o upload: {e}")),
+                Err(e) => self.error = Some(format!("Não deu para medir sua internet: {e}")),
             }
             self.measuring = None;
         }

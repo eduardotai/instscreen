@@ -57,6 +57,8 @@ pub struct Encoder {
     has_pending: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Set as soon as the encoder gives up, before the (possibly slow) driver cleanup.
+    dead: Arc<AtomicBool>,
     pub name: String,
     pub dropped: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -72,6 +74,8 @@ impl Encoder {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let has_pending = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let dead = Arc::new(AtomicBool::new(false));
+        let dead2 = dead.clone();
         let device = SendCom(device.clone());
         let (ready_tx, ready_rx) = sync_channel::<Result<String>>(1);
         let (p2, hp2, stop2, q2, ev_tx) = (
@@ -146,6 +150,7 @@ impl Encoder {
                 if let Err(e) = mft.run(cfg, rx, &q2, p2, &hp2, &stop2, &mut on_output) {
                     eprintln!("[encoder] parou: {e:#}");
                 }
+                dead2.store(true, Release);
                 // `mft` drops BEFORE `_mf` (IMFTransform::Shutdown unblocks any pending GetEvent(0)).
                 drop(mft);
             })?;
@@ -159,6 +164,7 @@ impl Encoder {
             has_pending,
             stop,
             thread: Some(thread),
+            dead,
             name,
             dropped: Default::default(),
         })
@@ -176,6 +182,11 @@ impl Encoder {
                 self.queued.fetch_sub(1, Relaxed);
             }
         }
+    }
+
+    /// The worker stopped by itself (device removed, driver error...).
+    pub(crate) fn failed(&self) -> bool {
+        self.dead.load(Acquire) || self.thread.as_ref().is_some_and(|t| t.is_finished())
     }
 
     pub fn set_bitrate(&self, bps: u32) {
@@ -262,14 +273,18 @@ impl Mft {
             )?;
             if count == 0 || acts.is_null() {
                 // shortcut: no software fallback yet (N4 says it must be explicit + warned).
-                bail!("nenhum encoder H.264 de hardware encontrado nesta GPU");
+                bail!(
+                    "a placa de vídeo deste PC não tem suporte para transmitir (H.264). Atualize o driver e tente de novo"
+                );
             }
             let list = std::slice::from_raw_parts_mut(acts, count as usize);
             let candidates: Vec<IMFActivate> = list.iter_mut().filter_map(|a| a.take()).collect();
             CoTaskMemFree(Some(acts as _));
 
             // Dual-GPU laptops expose one HW MFT per adapter: try each until one accepts our D3D11 device.
-            let mut last_err = anyhow!("nenhum encoder H.264 de hardware aceitou a GPU");
+            let mut last_err = anyhow!(
+                "a placa de vídeo não aceitou transmitir (H.264). Atualize o driver e tente de novo"
+            );
             for act in candidates {
                 match Self::init_one(&act, device, cfg) {
                     Ok(m) => return Ok(m),

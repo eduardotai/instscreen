@@ -28,7 +28,10 @@ type Session struct {
 	created     time.Time
 	idleTimer   *time.Timer
 	ttlTimer    *time.Timer
+	connTimer   *time.Timer
 	tornDown    bool
+	// publishers this session pulls media from
+	sources map[string]struct{}
 }
 
 type remoteRef struct {
@@ -47,7 +50,16 @@ func newSession(e *Engine, id string, pc *webrtc.PeerConnection) *Session {
 		localByMid:  make(map[string]string),
 		remoteByMid: make(map[string]remoteRef),
 		created:     time.Now(),
+		sources:     make(map[string]struct{}),
 	}
+	connect := e.cfg.ConnectTimeout
+	if connect <= 0 {
+		connect = time.Minute
+	}
+	s.connTimer = time.AfterFunc(connect, func() {
+		e.log.Info("session never connected", "session", id)
+		e.dropSession(id)
+	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		e.log.Info("ice state", "session", id, "state", st.String())
 		switch st {
@@ -57,6 +69,7 @@ func newSession(e *Engine, id string, pc *webrtc.PeerConnection) *Session {
 			s.armIdle()
 		case webrtc.PeerConnectionStateConnected:
 			s.clearIdle()
+			s.connTimer.Stop()
 		}
 	})
 	pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
@@ -289,6 +302,9 @@ func (s *Session) addRemote(tracks []TrackObject) (TracksResponse, error) {
 			out = append(out, item)
 			continue
 		}
+		s.mu.Lock()
+		s.sources[t.SessionID] = struct{}{}
+		s.mu.Unlock()
 		go s.readSubscriberRTCP(pub, sender)
 		pub.requestKeyframe()
 		added++
@@ -447,7 +463,7 @@ func (s *Session) CloseTracks(req CloseTracksRequest) (TracksResponse, error) {
 
 // State implements GET /sessions/{id}.
 func (s *Session) State() SessionState {
-	st := SessionState{ConnectionState: s.pc.ConnectionState().String()}
+	st := SessionState{ConnectionState: s.pc.ConnectionState().String(), EgressBytes: s.egressBytes()}
 	s.mu.Lock()
 	locals := make([][2]string, 0, len(s.localByMid))
 	for mid, name := range s.localByMid {
@@ -518,10 +534,29 @@ func (s *Session) teardown() {
 		s.ttlTimer.Stop()
 	}
 	s.mu.Unlock()
+	s.connTimer.Stop()
 	s.cancel()
 	s.engine.unregisterPubs(s.ID)
+	s.engine.recordFinal(s.ID, s.egressBytes())
 	_ = s.pc.Close()
 	s.engine.log.Info("session closed", "session", s.ID)
+}
+
+func (s *Session) subscribedTo(publisher string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.sources[publisher]
+	return ok
+}
+
+// egressBytes is what the ICE transport sent to this peer.
+func (s *Session) egressBytes() uint64 {
+	for _, st := range s.pc.GetStats() {
+		if t, ok := st.(webrtc.TransportStats); ok {
+			return t.BytesSent
+		}
+	}
+	return 0
 }
 
 func transceiverMid(pc *webrtc.PeerConnection, receiver *webrtc.RTPReceiver) string {

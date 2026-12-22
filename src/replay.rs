@@ -81,7 +81,7 @@ impl ReplayBuffer {
         let (frames, w, h, fps) = {
             let g = self.inner.lock().unwrap();
             let Some(start) = g.frames.iter().position(|f| f.keyframe) else {
-                bail!("Ainda não há um keyframe no buffer de replay.");
+                bail!("ainda não há nada gravado. Espere alguns segundos e tente de novo.");
             };
             let snap: Vec<(Arc<[u8]>, i64, bool)> = g
                 .frames
@@ -92,7 +92,7 @@ impl ReplayBuffer {
             (snap, g.width, g.height, g.fps)
         };
         if frames.len() < 2 {
-            bail!("Buffer de replay muito curto (aguarde 1–2 segundos).");
+            bail!("o trecho gravado ainda é muito curto. Espere alguns segundos.");
         }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

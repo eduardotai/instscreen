@@ -31,6 +31,9 @@ type Engine struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
 	pubs     map[pubKey]*Publication
+	// Final byte counts of closed sessions, so the Worker can settle the budget after the fact.
+	final      map[string]uint64
+	finalOrder []string
 
 	closed atomic.Bool
 }
@@ -72,6 +75,7 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 		log:      log,
 		sessions: make(map[string]*Session),
 		pubs:     make(map[pubKey]*Publication),
+		final:    make(map[string]uint64),
 	}
 
 	switch {
@@ -133,6 +137,30 @@ func (e *Engine) Session(id string) *Session {
 	return e.sessions[id]
 }
 
+// maxFinal bounds the closed-session records kept in memory.
+const maxFinal = 4096
+
+func (e *Engine) recordFinal(id string, egress uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.final[id]; !ok {
+		e.finalOrder = append(e.finalOrder, id)
+	}
+	e.final[id] = egress
+	for len(e.finalOrder) > maxFinal {
+		delete(e.final, e.finalOrder[0])
+		e.finalOrder = e.finalOrder[1:]
+	}
+}
+
+// ClosedState reports a session that already ended (false if unknown or too old).
+func (e *Engine) ClosedState(id string) (SessionState, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n, ok := e.final[id]
+	return SessionState{Tracks: []TrackObject{}, ConnectionState: "closed", EgressBytes: n}, ok
+}
+
 // Stats is the unauthenticated /health payload.
 func (e *Engine) Stats() (sessions, tracks int) {
 	e.mu.Lock()
@@ -160,6 +188,19 @@ func (e *Engine) dropSession(id string) {
 		return
 	}
 	s.teardown()
+	// Its viewers would stay "connected" to a frozen picture: close them so they reconnect.
+	e.mu.Lock()
+	var orphans []string
+	for sid, sub := range e.sessions {
+		if sub.subscribedTo(id) {
+			orphans = append(orphans, sid)
+		}
+	}
+	e.mu.Unlock()
+	for _, sid := range orphans {
+		e.log.Info("publisher gone", "session", sid, "publisher", id)
+		e.dropSession(sid)
+	}
 }
 
 func (e *Engine) registerPub(p *Publication) {

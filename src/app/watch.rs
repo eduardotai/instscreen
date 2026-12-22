@@ -416,7 +416,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(dt(msg, 19.0));
                         ui.label(muted(
-                            "Abrindo conexão direta, cifrada. A sinalização passa pelo servidor, cifrada com a chave do link.",
+                            "Leva alguns segundos. A conexão é protegida pela chave do link.",
                             13.0,
                         ));
                         ui.add_space(6.0);
@@ -488,11 +488,11 @@ impl App {
                 facts_row(
                     ui,
                     &[
-                        (I_LOCK, "Vídeo cifrado", "Direto (DTLS-SRTP) ou relé SFrame"),
+                        (I_LOCK, "Vídeo protegido", "só quem tem o link consegue ver"),
                         (
                             "\u{E80A}",
                             "Várias telas juntas",
-                            "grade lado a lado na mesma aba",
+                            "lado a lado, na mesma janela",
                         ),
                         (I_FULL, "Tela cheia", "F11 ou duplo clique"),
                     ],
@@ -753,12 +753,12 @@ impl App {
                     if all_muted {
                         "Ativar som de todas as telas"
                     } else {
-                        "Mutar todas as telas"
+                        "Silenciar todas as telas"
                     }
                 } else if all_muted {
                     "Ativar som"
                 } else {
-                    "Mutar"
+                    "Silenciar"
                 })
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if spk.clicked() {
@@ -800,7 +800,7 @@ impl App {
                 } else {
                     b.add_space(6.0);
                     let info = match self.watch_layout {
-                        WatchLayout::Grid => format!("{count} telas simultâneas"),
+                        WatchLayout::Grid => format!("{count} telas ao mesmo tempo"),
                         WatchLayout::Focus => format!(
                             "{} (+{})",
                             self.stream_label(&self.watches[self.focus].link, self.focus),
@@ -851,7 +851,7 @@ impl App {
                     },
                     36.0,
                 )
-                .on_hover_text("Mini player flutuante sempre no topo (PiP)")
+                .on_hover_text("Janelinha que fica por cima dos outros programas")
                 .clicked()
                 {
                     let next = !self.pip;
@@ -866,9 +866,9 @@ impl App {
                     };
                     if toggle(ui, !is_grid, if narrow { ly_icon } else { ly_text }, 36.0)
                         .on_hover_text(if is_grid {
-                            "Alternar para modo Foco (uma tela grande + faixa lateral)"
+                            "Uma tela grande e as outras ao lado"
                         } else {
-                            "Alternar para Grade (todas as telas lado a lado)"
+                            "Todas as telas lado a lado"
                         })
                         .clicked()
                     {
@@ -889,7 +889,7 @@ impl App {
                         },
                         36.0,
                     )
-                    .on_hover_text("Adicionar outra tela para assistir simultaneamente")
+                    .on_hover_text("Assistir mais uma tela ao mesmo tempo")
                     .clicked()
                 {
                     self.open_add_watch();
@@ -904,7 +904,7 @@ impl App {
                     },
                     36.0,
                 )
-                .on_hover_text("Estatísticas da conexão")
+                .on_hover_text("Detalhes da imagem e da conexão")
                 .clicked()
                 {
                     self.show_stats = !self.show_stats;
@@ -1112,7 +1112,7 @@ impl App {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "Esperando o primeiro quadro…",
+                        "Esperando a imagem…",
                         FontId::proportional(if mode == CellMode::Strip { 11.5 } else { 14.0 }),
                         mut_(),
                     );
@@ -1159,12 +1159,14 @@ impl App {
                                 .corner_radius(3)
                                 .inner_margin(Margin::symmetric(8, 3))
                                 .show(ui, |ui| {
-                                    let label = if st.route.contains("relé") {
-                                        st.route.clone()
-                                    } else {
-                                        format!("Conexão direta · {}", st.route)
-                                    };
-                                    ui.label(RichText::new(label).size(12.5).color(tx()));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Protegido · {}",
+                                            friendly_route(&st.route)
+                                        ))
+                                        .size(12.5)
+                                        .color(tx()),
+                                    );
                                 });
                         }
                         if mode == CellMode::FocusMain && show_ui {
@@ -1178,7 +1180,7 @@ impl App {
                                 .on_hover_text(if is_muted {
                                     "Ativar som desta tela"
                                 } else {
-                                    "Mutar esta tela"
+                                    "Silenciar esta tela"
                                 })
                                 .clicked()
                             {
@@ -1202,7 +1204,7 @@ impl App {
                         .show(&mut top, |ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "{}×{} · {:.0} fps\n{:.1} Mbps · H.264\nrtt {} · travadas {}",
+                                    "{}×{} · {:.0} fps\n{:.1} Mbps · H.264\nping {} · travadas {}",
                                     st.w,
                                     st.h,
                                     st.fps,
@@ -1313,7 +1315,7 @@ impl App {
                                 if is_muted {
                                     "Ativar som desta tela"
                                 } else {
-                                    "Mutar esta tela"
+                                    "Silenciar esta tela"
                                 },
                             )
                             .clicked()
@@ -1359,7 +1361,7 @@ impl App {
                         .show(&mut st_ui, |ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "{}×{} · {:.0} fps · {:.1} Mbps · rtt {}",
+                                    "{}×{} · {:.0} fps · {:.1} Mbps · ping {}",
                                     st.w,
                                     st.h,
                                     st.fps,
@@ -1445,7 +1447,7 @@ impl App {
                             .min_size(vec2(22.0, 22.0))
                             .corner_radius(4),
                         )
-                        .on_hover_text(if is_muted { "Ativar som" } else { "Mutar" })
+                        .on_hover_text(if is_muted { "Ativar som" } else { "Silenciar" })
                         .clicked()
                     {
                         actions.push(StreamAction::ToggleMute(i));
@@ -1515,7 +1517,7 @@ impl App {
                 .button(if is_muted {
                     "\u{E767}  Ativar som desta tela"
                 } else {
-                    "\u{E74F}  Mutar esta tela"
+                    "\u{E74F}  Silenciar esta tela"
                 })
                 .clicked()
             {
@@ -1599,7 +1601,7 @@ impl App {
         dialog(ctx, "Adicionar tela", &mut open, 500.0).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(muted(
-                "Cole o link de outra transmissão para assistir junto na mesma aba.",
+                "Cole o link de outra transmissão para assistir às duas juntas.",
                 13.0,
             ));
             if let Some(err) = &self.add_error {

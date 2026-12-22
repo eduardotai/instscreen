@@ -2,26 +2,32 @@
 // Dedicated worker for RTCRtpScriptTransform / encoded streams. Must stay in sync with e2ee.js.
 importScripts("e2ee.js");
 
-let key = null;
+// Pending until the first key arrives: early frames wait for it, they never pass in the clear.
+let gotKey;
+let key = new Promise(resolve => { gotKey = resolve; });
+// Counters live as long as this worker, across reconnects and keys: a nonce must never repeat.
 let videoCtr = 0;
 let audioCtr = 0;
 
-async function ensureKey(token) {
-  key = await self.instscreenE2ee.mediaKey(token);
+function setKey(token) {
+  key = self.instscreenE2ee.mediaKey(token);
+  gotKey(key);
 }
 
+/** Null = drop the frame. */
 async function rewrite(frame, role, kind) {
-  if (!key) return frame;
+  const k = await key;
+  if (!k) return null;
   const data = new Uint8Array(frame.data);
   let out;
   if (kind === "audio") {
     out = role === "encrypt"
-      ? await self.instscreenE2ee.protectOpus(key, data, audioCtr++)
-      : await self.instscreenE2ee.unprotectOpus(key, data);
+      ? await self.instscreenE2ee.protectOpus(k, data, audioCtr++)
+      : await self.instscreenE2ee.unprotectOpus(k, data);
   } else {
     out = role === "encrypt"
-      ? await self.instscreenE2ee.protectVideo(key, data, videoCtr++)
-      : await self.instscreenE2ee.unprotectVideo(key, data);
+      ? await self.instscreenE2ee.protectVideo(k, data, videoCtr++)
+      : await self.instscreenE2ee.unprotectVideo(k, data);
   }
   if (!out) return null;
   frame.data = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
@@ -40,7 +46,7 @@ function pump(readable, writable, role, kind) {
       }
     },
   });
-  readable.pipeThrough(ts).pipeTo(writable);
+  readable.pipeThrough(ts).pipeTo(writable).catch(() => {}); // the connection closed
 }
 
 self.onrtctransform = (event) => {
@@ -48,10 +54,10 @@ self.onrtctransform = (event) => {
   pump(readable, writable, options.role || "decrypt", options.kind || "video");
 };
 
-self.onmessage = async (ev) => {
+self.onmessage = (ev) => {
   const msg = ev.data || {};
   if (msg.type === "key") {
-    await ensureKey(msg.token);
+    setKey(msg.token);
     return;
   }
   if (msg.type === "pipe" && msg.streams) {

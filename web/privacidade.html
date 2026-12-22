@@ -48,10 +48,12 @@
     <div class="lp-wrap lp-legal">
       <p class="lp-kicker" style="margin-top:36px">
         <span class="lp-ver">v0.12</span>
-        <span class="lp-mono" style="color:var(--mut);transform:none">Privacidade · rede · v0.12.7</span>
+        <span class="lp-mono" style="color:var(--mut);transform:none">Privacidade · rede · v0.12.8</span>
       </p>
       <h1>Privacidade e comunicação em rede</h1>
-      <p class="lp-lead" style="max-width:40em">O instScreen não tem conta, anúncio nem telemetria. A sinalização na internet é cifrada com AES-256-GCM. O app tenta primeiro o Worker do instScreen na Cloudflare (<code>sinal.instscreen.com.br</code>); se falhar, cai nos brokers MQTT públicos. Esses servidores não leem as mensagens, mas veem o IP e o horário. Na internet, desde o 1º amigo, o media passa por um relé cifrado com SFrame (quando o SFU está no ar e dentro do orçamento): o relé encaminha mas não vê a imagem, e vê o volume de tráfego. Na LAN, vídeo e áudio vão direto entre os PCs (DTLS-SRTP). Se o relé estiver fora, o orçamento estourar, ou a sessão falhar, cai no P2P.</p>
+      <p class="lp-lead" style="max-width:40em">O instScreen não tem conta, anúncio nem telemetria. Sua tela sai do PC já criptografada, e só quem tem o link consegue ver. Pela internet, o vídeo passa por um servidor que só repassa: ele não vê a imagem nem ouve o som. Os servidores sabem apenas o seu endereço de internet (IP), o horário e a quantidade de dados.</p>
+      <h2>Em detalhes</h2>
+      <p>A sinalização na internet é cifrada com AES-256-GCM. O app tenta primeiro o Worker do instScreen na Cloudflare (<code>sinal.instscreen.com.br</code>); se falhar, cai nos brokers MQTT públicos. Esses servidores não leem as mensagens, mas veem o IP e o horário. Na internet, desde o 1º amigo, o vídeo passa por um relé cifrado com SFrame (quando o SFU está no ar e dentro do orçamento): o relé encaminha mas não vê a imagem, e vê o volume de tráfego. Na LAN, vídeo e áudio vão direto entre os PCs (DTLS-SRTP). Se o relé estiver fora, o orçamento estourar, ou a sessão falhar, cai no P2P.</p>
       <p><a href="https://github.com/eduardotai/instscreen/blob/master/docs/privacy.md">English version (docs/privacy.md)</a></p>
 
       <section class="lp-legal-block lp-glass" id="code-signing-policy">
@@ -100,8 +102,8 @@
             </tr>
             <tr>
               <td>Durante a transmissão</td>
-              <td>Na LAN, os outros participantes, direto. Na internet, Cloudflare Realtime desde o 1º amigo (P2P se o SFU estiver fora, o orçamento estourar, ou a sessão falhar)</td>
-              <td>LAN: vídeo e áudio P2P, cifrados (DTLS-SRTP). Internet: um único ingresso SFrame no relé; o relé encaminha mas não vê a imagem. Vê volume de tráfego. Ingresso e play são mintados pelo Worker (segredo do app fica no servidor).</td>
+              <td>Na LAN, os outros participantes, direto. Na internet, o relé do instScreen (<code>rele.instscreen.com.br</code>, servidor próprio num VPS da Hostinger em São Paulo) desde o 1º amigo (P2P se o relé estiver fora, o orçamento estourar, ou a sessão falhar)</td>
+              <td>LAN: vídeo e áudio P2P, cifrados (DTLS-SRTP). Internet: um único ingresso SFrame no relé; o relé encaminha mas não vê a imagem. Vê o IP de cada participante e o volume de tráfego. O Worker abre as sessões e, contra abuso, guarda por dia uma contagem de pedidos sob um hash com chave do IP, nunca o IP em si. No P2P, os participantes veem o IP uns dos outros.</td>
               <td>Usuário</td>
             </tr>
             <tr>
@@ -119,7 +121,7 @@
       <h2>O que fica no computador</h2>
       <ul>
         <li>Configurações em <code>%APPDATA%\instScreen\config.json</code> (Windows) ou <code>~/.config/instscreen/</code> (Linux).</li>
-        <li>No navegador, só o nome que a pessoa digitou, no armazenamento local.</li>
+        <li>No navegador, o nome que a pessoa digitou e um id aleatório da aba, que some ao fechá-la. O id vai cifrado só pra quem transmite, pra reconexão não contar como outra pessoa.</li>
       </ul>
 
       <h2>Ponte local com o app</h2>

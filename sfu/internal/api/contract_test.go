@@ -43,6 +43,40 @@ func testEngine(t *testing.T) (*sfu.Engine, *httptest.Server) {
 	return eng, srv
 }
 
+func TestNeverConnectedSessionIsClosed(t *testing.T) {
+	cfg := config.Config{
+		AppID: testApp, AppSecret: testSecret, ICELite: true, IncludeLoopback: true,
+		IdleTimeout: time.Second, SessionTTL: time.Minute, GatherTimeout: time.Second,
+		ConnectTimeout: 150 * time.Millisecond,
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng, err := sfu.New(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	s, err := eng.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if st, ok := eng.ClosedState(s.ID); ok {
+			if st.ConnectionState != "closed" {
+				t.Fatalf("state %+v", st)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a session that never connected was kept")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n, _ := eng.Stats(); n != 0 {
+		t.Fatalf("sessions %d", n)
+	}
+}
+
 func cfFetch(t *testing.T, base, method, path string, body any, secret string) (int, map[string]any) {
 	t.Helper()
 	var rdr io.Reader

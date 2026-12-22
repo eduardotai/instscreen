@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.12.8
+
+Relay hardening and plain language in the app and pages. Deploy order: SFU, then Worker, then pages and app
+([DEPLOY.md](DEPLOY.md)).
+
+- **The native app now sends video through the relay.** The publisher waited for
+  an event that never comes to the side making the offer, so relay viewers of the
+  app got no picture.
+- Browsers use the encrypted relay again (its script failed to load), and no longer
+  stay on "Ligando no relé cifrado…" when the video connects before the reply.
+- Links that carry a name (`&n=`) no longer crash the viewer page.
+- Removed or refused people and the room limit now also apply to the relay, and
+  viewers who leave disappear from the list.
+- Relay streams survive a dropped publisher: the host publishes again and viewers
+  reconnect when the picture stops. Sessions last up to 12 h (was 30 min).
+- Having the link is no longer enough to publish on the relay or to take over the
+  host connection on the Worker: that needs a secret that never leaves the host.
+  Removing someone from the relay also changes the media key.
+- Browser sharing never sends an unencrypted frame to the relay, and never reuses
+  an encryption nonce after reconnecting.
+- The bitrate adapts to packet loss. A dead video encoder ends the share with a
+  message instead of freezing it, and a dead signaling connection is noticed.
+- Rate limits are per IP address across all rooms, and the relay budget counts
+  the traffic really sent.
+- The app and web pages use everyday words instead of networking terms, and error
+  messages say what to do next.
+- The privacy statement names the real relay (own server, Hostinger São Paulo).
+
+Known limits: over the public MQTT fallback, someone with the link can still
+pretend to be the host. In a public share, a removed person can come back with a
+new name and a new browser tab.
+
 ## v0.12.7
 
 Ships the Worker host/SFU authentication and fail-closed video E2EE from the

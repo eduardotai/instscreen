@@ -117,6 +117,10 @@ func (s *Server) renegotiate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
+	if st, ok := s.engine.ClosedState(r.PathValue("sessionId")); ok {
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
 	sess := s.lookup(w, r)
 	if sess == nil {
 		return

@@ -1,4 +1,4 @@
-//! Hybrid delivery: LAN stays direct P2P. Internet uses the Cloudflare Realtime SFU
+//! Hybrid delivery: LAN stays direct P2P. Internet uses our SFU (`sfu/`, on a VPS)
 //! (SFrame E2EE) from the first viewer when the SFU is up and within budget.
 //! Direct P2P remains the fallback if the SFU is off, the monthly budget is exhausted,
 //! or relay session setup fails. The SFU is never used in the clear.

@@ -29,6 +29,12 @@ worker-test:
 sfu-test:
     go test -race -count=1 -timeout 120s -C sfu ./...
 
+# Real host + viewers through the real Worker and SFU, all on this machine (Node + Go)
+relay-e2e:
+    npm --prefix worker ci
+    go build -C sfu -o ../target/instscreen-sfu-e2e.exe ./cmd/instscreen-sfu
+    node worker/test/support/local-stack.mjs target/instscreen-sfu-e2e.exe cargo test --locked relay_end_to_end -- --ignored --nocapture
+
 # tray-icon must never pull GTK/libappindicator on Linux (ksni backend only)
 gtk-guard:
     #!/usr/bin/env bash

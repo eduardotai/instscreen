@@ -64,6 +64,17 @@ export function clientIp(request) {
   return "unknown";
 }
 
+/** One client = one IPv4 address or one IPv6 /64 (a home connection owns the whole /64). */
+export function ipBucket(ip) {
+  const s = String(ip || "unknown").toLowerCase().split("%")[0];
+  if (!s.includes(":") || s.includes(".")) return s;
+  const [head, tail] = s.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const fill = s.includes("::") ? Array(Math.max(0, 8 - left.length - right.length)).fill("0") : [];
+  return [...left, ...fill, ...right].slice(0, 4).map((h) => h.replace(/^0+(?=.)/, "")).join(":");
+}
+
 export function corsHeaders(origin, requestHeaders) {
   const allow = origin && origin !== "null" ? origin : "*";
   const requested = String(requestHeaders || "").trim();

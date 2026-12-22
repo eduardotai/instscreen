@@ -1,4 +1,5 @@
-//! Client for the signaling Worker's `/r/:room/sfu` mint (Cloudflare Realtime stays server-side).
+//! Client for the signaling Worker's `/r/:room/sfu` mint (the SFU's own secret stays server-side).
+//! `auth` comes from [`crate::relay::sfu_auth_token`].
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -102,41 +103,73 @@ pub fn probe_sfu(signal_url: &str) -> Result<(bool, bool)> {
     ))
 }
 
+/// `answer_hash`: hash of the link-derived credential, so v0.12.7 apps can still answer.
 pub fn mint_publish(
     signal_url: &str,
     room: &str,
-    token: &str,
+    auth: &str,
+    answer_hash: &str,
     offer: &Value,
     tracks: &[Value],
 ) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
-    let auth = crate::relay::sfu_auth_token(room, token);
     post_json(
         &url,
         &serde_json::json!({
             "action": "publish",
             "auth": auth,
+            "answerHash": answer_hash,
             "sessionDescription": offer,
             "tracks": tracks,
         }),
     )
 }
 
-pub fn mint_play(signal_url: &str, room: &str, token: &str) -> Result<Value> {
+pub fn mint_play(signal_url: &str, room: &str, auth: &str) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
-    let auth = crate::relay::sfu_auth_token(room, token);
     post_json(&url, &serde_json::json!({ "action": "play", "auth": auth }))
+}
+
+/// What the relay says about our own sessions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelayStatus {
+    pub publisher: String,
+    /// (session id, state)
+    pub sessions: Vec<(String, String)>,
+}
+
+pub fn status(
+    signal_url: &str,
+    room: &str,
+    auth: &str,
+    sessions: &[String],
+) -> Result<RelayStatus> {
+    let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
+    let v = post_json(
+        &url,
+        &serde_json::json!({ "action": "status", "auth": auth, "sessions": sessions }),
+    )?;
+    Ok(RelayStatus {
+        publisher: v["publisher"].as_str().unwrap_or_default().into(),
+        sessions: v["sessions"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, s)| Some((k.clone(), s.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
 }
 
 pub fn mint_answer(
     signal_url: &str,
     room: &str,
-    token: &str,
+    auth: &str,
     session_id: &str,
     answer: &Value,
 ) -> Result<Value> {
     let url = sfu_url(signal_url, room).context("servidor de sinalização inválido")?;
-    let auth = crate::relay::sfu_auth_token(room, token);
     post_json(
         &url,
         &serde_json::json!({

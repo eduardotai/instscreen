@@ -39,21 +39,21 @@
       instScreen · Compartilhar tela
       <span class="pill" id="livePill" hidden><i></i>AO VIVO</span>
     </a>
-    <span class="muted" style="font-size:12px;font-family:var(--lp-font-mono);letter-spacing:1.1px;text-transform:uppercase;font-weight:700">Direto · cifrado · sem conta</span>
+    <span class="muted" style="font-size:12px;font-family:var(--lp-font-mono);letter-spacing:1.1px;text-transform:uppercase;font-weight:700">Protegido · grátis · sem conta</span>
   </header>
 
   <section class="card" id="setupCard">
     <h1>Compartilhar tela ou câmera</h1>
-    <p class="muted" style="margin:0">Um clique e o link já está copiado. Quem assiste abre no navegador, sem conta e sem instalar nada. Pra jogo pesado, conecta no app nativo (Windows ou Linux) e usa a GPU.</p>
+    <p class="muted" style="margin:0">Escolha o que mostrar e mande o link. Seus amigos abrem no navegador, sem conta e sem instalar nada.</p>
 
     <div class="tabs">
       <button class="tab on" id="tabBrowser" type="button">
         <b>Pelo navegador (sem instalar)</b>
-        <small>Tela, janela ou câmera · link cifrado na hora</small>
+        <small>Tela, janela ou câmera · comece agora</small>
       </button>
       <button class="tab" id="tabNative" type="button">
-        <b>App nativo (GPU zero-copy)</b>
-        <small id="nativeTabSub">Clique para conectar ao app (Windows / Linux)</small>
+        <b>Pelo app (melhor para jogos)</b>
+        <small id="nativeTabSub">Pesa menos no PC · Windows e Linux</small>
       </button>
     </div>
 
@@ -70,51 +70,53 @@
         <option value="3">480p · 30 fps (conexão lenta)</option>
       </select></label>
       <label class="chk" id="browserAudioWrap">
-        <input type="checkbox" id="browserAudio" checked> Capturar áudio da aba ou sistema
+        <input type="checkbox" id="browserAudio" checked> Transmitir o som também
       </label>
       <div class="note" id="browserNote">
-        Funciona sem instalar em Windows, macOS e Linux. Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário. Pra <b>jogos pesados</b>, usa a aba <b>App nativo (GPU zero-copy)</b>.
+        <span id="browserNoteText">Só quem tem o link consegue ver. O vídeo é criptografado antes de sair do seu PC. Vai transmitir um <b>jogo pesado</b>? Use a opção <b>Pelo app</b>.</span>
+        <details style="margin-top:8px"><summary style="cursor:pointer">Detalhes técnicos</summary>
+        Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário.</details>
       </div>
       <button class="btn primary" id="startBrowserBtn" type="button">Compartilhar tela e gerar link</button>
     </div>
 
     <div id="paneNative" style="display:flex;flex-direction:column;gap:12px" hidden>
       <div id="nativeOffline" class="note">
-        <b>App instScreen não detectado neste PC.</b><br>
-        Para jogar sem perder FPS e sem usar o codec do navegador, abra o <b>instScreen</b> no Windows ou Linux (pode ficar na bandeja) e clique em <b>Verificar de novo</b>.<br>
-        <small>Já está aberto? O navegador pode estar bloqueando: clique no ícone à esquerda do endereço, permita <b>Acesso à rede local</b> (ou <b>Apps e serviços neste dispositivo</b>) e recarregue.</small>
+        <b>Não encontramos o instScreen neste PC.</b><br>
+        Se você já tem o app, abra ele e clique em <b>Procurar de novo</b>. Se não tem, é só baixar.<br>
+        <small>Já está aberto? O navegador pode estar bloqueando. Clique no ícone à esquerda do endereço, permita <b>Acesso à rede local</b> (ou <b>Apps e serviços neste dispositivo</b>) e recarregue.</small>
         <div class="seg" style="margin-top:10px">
           <a class="btn" href="https://github.com/eduardotai/instscreen/releases/latest" target="_blank" rel="noopener">Baixar instScreen</a>
-          <button class="btn" id="recheckNative" type="button">Verificar de novo</button>
+          <button class="btn" id="recheckNative" type="button">Procurar de novo</button>
         </div>
       </div>
       <div id="nativePairBox" class="note ok" hidden>
-        <b id="nativeVerTxt">instScreen detectado!</b><br>
-        Clique abaixo e confirme em <b>Permitir</b> no app para usar a captura nativa (WGC / PipeWire) + encoder de hardware (NVENC/AMF/QSV/VA-API) sem sair do navegador.
+        <b id="nativeVerTxt">Encontramos o instScreen!</b><br>
+        Clique abaixo e depois em <b>Permitir</b> na janela do app.
         <div class="seg" style="margin-top:10px">
-          <button class="btn primary" id="pairNativeBtn" type="button" style="height:40px;padding:0 18px;font-size:14px">Conectar ao app nativo</button>
+          <button class="btn primary" id="pairNativeBtn" type="button" style="height:40px;padding:0 18px;font-size:14px">Conectar ao app</button>
         </div>
       </div>
       <div id="nativeReady" style="display:flex;flex-direction:column;gap:12px" hidden>
-        <div class="note ok">Conectado ao encoder nativo (zero cópia GPU→CPU · prioridade abaixo do jogo).</div>
+        <div class="note ok">Conectado ao app. Escolha o que você quer mostrar.</div>
         <div class="seg" id="nativeKindSeg">
           <button class="btn sel" data-k="monitor" type="button">Monitor</button>
           <button class="btn" data-k="window" type="button">Janela</button>
           <button class="btn" data-k="webcam" type="button">Câmera</button>
           <button class="btn" id="refreshNativeSrc" type="button" style="margin-left:auto">Atualizar lista</button>
         </div>
-        <label class="field-lbl">Fonte<select id="nativeSource" class="field"></select></label>
+        <label class="field-lbl">O que mostrar<select id="nativeSource" class="field"></select></label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
           <label class="field-lbl">Qualidade<select id="nativePreset" class="field"></select></label>
-          <label class="field-lbl">Áudio<select id="nativeAudio" class="field">
-            <option value="auto">Automático (só o jogo)</option>
-            <option value="app">Só um app / jogo</option>
-            <option value="system">Todo o sistema</option>
-            <option value="off">Sem áudio</option>
+          <label class="field-lbl">Som<select id="nativeAudio" class="field">
+            <option value="auto">Som do PC, sem o Discord</option>
+            <option value="app">Só um app ou jogo</option>
+            <option value="system">Todo o som do PC</option>
+            <option value="off">Sem som</option>
           </select></label>
         </div>
-        <label class="field-lbl" id="nativeAppWrap" hidden>App do áudio<select id="nativeAudioApp" class="field"></select></label>
-        <button class="btn primary" id="startNativeBtn" type="button">Iniciar transmissão nativa (GPU)</button>
+        <label class="field-lbl" id="nativeAppWrap" hidden>De qual app?<select id="nativeAudioApp" class="field"></select></label>
+        <button class="btn primary" id="startNativeBtn" type="button">Compartilhar e gerar link</button>
       </div>
     </div>
 
@@ -125,7 +127,7 @@
     <div class="seg" style="justify-content:space-between">
       <div class="seg">
         <b id="liveTitle" style="font-size:18px">Ao vivo</b>
-        <span class="tag unk" id="encBadge">H.264</span>
+        <span class="tag unk" id="encBadge">Navegador</span>
       </div>
       <button class="btn on" id="stopBtn" type="button">Parar transmissão</button>
     </div>
@@ -138,10 +140,10 @@
     </div>
     <video id="preview" class="preview" autoplay playsinline muted hidden></video>
     <div id="nativeLiveHint" class="note ok" hidden>
-      Transmitindo pelo <b>instScreen nativo</b> (zero-copy na GPU). Você pode ver a prévia, estatísticas e Instant Replay direto na janela do app.
+      Transmitindo pelo <b>app instScreen</b>. A prévia e o replay ficam na janela do app.
     </div>
     <div id="swWarn" class="note warn" hidden>
-      <b>Aviso:</b> o navegador caiu para codificação por software na CPU (<span id="swImpl"></span>). Isso pode reduzir o FPS em jogos — para desempenho nativo, abra o app instScreen (Windows ou Linux).
+      <b>Seu PC está fazendo mais esforço que o normal.</b> O navegador não está usando a placa de vídeo, e isso pode deixar jogos lentos. Para melhorar, transmita pelo app instScreen.<span id="swImpl" hidden></span>
     </div>
     <div class="seg" style="justify-content:space-between">
       <span class="muted" id="liveStats">0 assistindo</span>
@@ -199,7 +201,7 @@ function populateNativeSources() {
     : (nativeSources.webcams || []);
   if (!list.length) {
     const o = document.createElement("option");
-    o.textContent = nativeKind === "webcam" ? "Nenhuma câmera encontrada" : "Nenhuma fonte encontrada";
+    o.textContent = nativeKind === "webcam" ? "Nenhuma câmera encontrada" : "Nada encontrado para mostrar";
     o.value = ""; selEl.append(o);
   } else {
     for (const item of list) {
@@ -229,20 +231,20 @@ function populateNativeSources() {
 
 async function probeNative(autoSwitch) {
   nativeProbed = true;
-  $("nativeTabSub").textContent = "Verificando app local…";
+  $("nativeTabSub").textContent = "Procurando o app…";
   const p = await window.InstCompanion.ping();
   if (!p.available) {
-    $("nativeTabSub").textContent = "App não detectado";
+    $("nativeTabSub").textContent = "App não encontrado";
     $("nativeOffline").hidden = false;
     $("nativePairBox").hidden = true;
     $("nativeReady").hidden = true;
     if (autoSwitch) setTab("browser");
     return;
   }
-  $("nativeTabSub").textContent = p.paired ? `Conectado · v${p.version}` : `Detectado · v${p.version}`;
+  $("nativeTabSub").textContent = p.paired ? `Conectado · v${p.version}` : `Encontrado · v${p.version}`;
   $("nativeOffline").hidden = true;
   if (!p.paired) {
-    $("nativeVerTxt").textContent = `instScreen v${p.version} detectado neste PC!`;
+    $("nativeVerTxt").textContent = `Encontramos o instScreen v${p.version} neste PC!`;
     $("nativePairBox").hidden = false;
     $("nativeReady").hidden = true;
     return;
@@ -261,7 +263,7 @@ async function refreshCameras() {
   const cams = await window.InstBrowserShare.listCameras();
   if (!cams.length) {
     const o = document.createElement("option");
-    o.textContent = "Câmera padrão (permissão ao iniciar)"; o.value = ""; selEl.append(o);
+    o.textContent = "Câmera padrão (o navegador vai pedir permissão)"; o.value = ""; selEl.append(o);
   } else {
     for (const c of cams) {
       const o = document.createElement("option"); o.textContent = c.label; o.value = c.deviceId; selEl.append(o);
@@ -290,7 +292,7 @@ function renderLive() {
     $("nativeLiveHint").hidden = false;
     $("swWarn").hidden = true;
     $("encBadge").className = "tag hw";
-    $("encBadge").textContent = `GPU nativa · ${active.encoder || "zero-copy"}`;
+    $("encBadge").textContent = "Pelo app";
     $("liveStats").textContent = `${active.viewers || 0} assistindo` + (active.fps ? ` · ${active.fps} fps · ${(active.kbps / 1000).toFixed(1)} Mbps` : "");
     $("viewerList").replaceChildren();
   } else {
@@ -300,16 +302,16 @@ function renderLive() {
     const st = active.ctrl.getStats();
     if (st.hwStatus === "hw") {
       $("encBadge").className = "tag hw";
-      $("encBadge").textContent = `Navegador · ${st.codec} HW`;
+      $("encBadge").textContent = "Navegador · placa de vídeo";
       $("swWarn").hidden = true;
     } else if (st.hwStatus === "sw") {
       $("encBadge").className = "tag sw";
-      $("encBadge").textContent = `Navegador · ${st.codec} CPU`;
+      $("encBadge").textContent = "Navegador · processador";
       $("swImpl").textContent = st.encoderImpl || "software";
       $("swWarn").hidden = false;
     } else {
       $("encBadge").className = "tag unk";
-      $("encBadge").textContent = `Navegador · ${st.codec}`;
+      $("encBadge").textContent = "Navegador";
       $("swWarn").hidden = true;
     }
     $("liveStats").textContent = `${st.viewers} assistindo` + (st.fps ? ` · ${st.w}×${st.h} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
@@ -360,17 +362,17 @@ $("browserKindSeg").querySelectorAll("button[data-k]").forEach(btn => {
 $("pairNativeBtn").onclick = async () => {
   setErr("");
   $("pairNativeBtn").disabled = true;
-  $("pairNativeBtn").textContent = "Aguardando confirmação no instScreen…";
+  $("pairNativeBtn").textContent = "Clique em Permitir no app…";
   try { await window.InstCompanion.pair(); await probeNative(false); }
   catch (e) { setErr(e.message); }
-  finally { $("pairNativeBtn").disabled = false; $("pairNativeBtn").textContent = "Conectar ao app nativo"; }
+  finally { $("pairNativeBtn").disabled = false; $("pairNativeBtn").textContent = "Conectar ao app"; }
 };
 $("startNativeBtn").onclick = async () => {
   setErr("");
   const val = $("nativeSource").value;
-  if (!val && nativeKind !== "monitor") return setErr("Nenhuma fonte disponível.");
+  if (!val && nativeKind !== "monitor") return setErr("Escolha o que você quer mostrar.");
   $("startNativeBtn").disabled = true;
-  $("startNativeBtn").textContent = "Iniciando encoder GPU…";
+  $("startNativeBtn").textContent = "Começando…";
   try {
     const body = {
       kind: nativeKind,
@@ -383,7 +385,7 @@ $("startNativeBtn").onclick = async () => {
     else if (nativeKind === "window") body.hwnd = Number(val);
     else if (nativeKind === "webcam") body.webcam = val;
     const sess = await window.InstCompanion.start(body);
-    if (!sess.internet_link) throw new Error("A transmissão nativa não gerou link de internet.");
+    if (!sess.internet_link) throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
     active = {
       mode: "native",
       label: sess.label,
@@ -407,12 +409,12 @@ $("startNativeBtn").onclick = async () => {
     }, 2500);
     renderLive();
   } catch (e) { setErr(e.message); }
-  finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = "Iniciar transmissão nativa (GPU)"; }
+  finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = "Compartilhar e gerar link"; }
 };
 $("startBrowserBtn").onclick = async () => {
   setErr("");
   $("startBrowserBtn").disabled = true;
-  $("startBrowserBtn").textContent = "Iniciando…";
+  $("startBrowserBtn").textContent = "Começando…";
   try {
     const ctrl = await window.InstBrowserShare.start({
       kind: browserKind,
@@ -425,7 +427,7 @@ $("startBrowserBtn").onclick = async () => {
     active = { mode: "browser", label: ctrl.label, link: ctrl.link, ctrl };
     renderLive();
   } catch (e) {
-    setErr(e && e.name === "NotAllowedError" ? "Permissão cancelada no navegador." : (e.message || "Não foi possível iniciar."));
+    setErr(e && e.name === "NotAllowedError" ? "Você cancelou ou bloqueou a permissão. Clique de novo e escolha o que mostrar." : (e.message || "Não deu para começar. Tente de novo."));
   } finally {
     $("startBrowserBtn").disabled = false;
     $("startBrowserBtn").textContent = browserStartLabel();
@@ -457,12 +459,12 @@ window.addEventListener("pagehide", stopBrowserOnUnload);
 window.addEventListener("beforeunload", stopBrowserOnUnload);
 
 if (!window.isSecureContext) {
-  setErr("Compartilhar tela pelo navegador precisa de HTTPS (ou localhost).");
+  setErr("Para compartilhar, abra esta página pelo endereço https://instscreen.com.br.");
   $("startBrowserBtn").disabled = true;
 } else if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
   // Mobile browsers do not expose getDisplayMedia: fall back cleanly to camera.
   setBrowserKind("camera");
-  $("browserNote").textContent = "Este navegador não suporta captura de tela (comum no celular), mas você pode transmitir a câmera normalmente.";
+  $("browserNoteText").textContent = "No celular não dá para mostrar a tela, mas você pode transmitir a câmera normalmente.";
 }
 if (window.InstCompanion && window.InstCompanion.hasToken()) {
   setTab("native");

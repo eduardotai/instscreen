@@ -1,27 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { startWorker } from "./support/worker.mjs";
 import { hostAuthToken } from "../src/protocol.js";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function hex(n) {
   return "ab".repeat(n);
 }
 
 async function mf() {
-  return new Miniflare({
-    modules: true,
-    modulesRoot: path.join(ROOT, "src"),
-    scriptPath: path.join(ROOT, "src", "index.js"),
-    modulesRules: [{ type: "ESModule", include: ["**/*.js"] }],
-    compatibilityDate: "2025-09-20",
-    durableObjects: {
-      ROOM: { className: "Room", useSQLite: true },
-      BUDGET: { className: "Budget", useSQLite: true },
-    },
+  return startWorker({
     bindings: {
       REALTIME_APP_ID: "",
       REALTIME_APP_SECRET: "",

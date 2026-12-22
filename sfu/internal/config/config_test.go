@@ -40,6 +40,9 @@ func TestFromEnvDefaultsAndAliases(t *testing.T) {
 	if cfg.UDPPortMin != 50000 || cfg.UDPPortMax != 50999 {
 		t.Fatalf("udp: %+v", cfg)
 	}
+	if cfg.SessionTTL != 12*time.Hour || cfg.ConnectTimeout != time.Minute {
+		t.Fatalf("ttl %s connect %s", cfg.SessionTTL, cfg.ConnectTimeout)
+	}
 	if cfg.IdleTimeout != 45*time.Second {
 		t.Fatalf("idle %s", cfg.IdleTimeout)
 	}

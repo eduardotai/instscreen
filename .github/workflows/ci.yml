@@ -122,9 +122,9 @@ jobs:
 
       - name: Rust toolchain
         run: |
-          rustup default stable
+          # Version and components come from rust-toolchain.toml.
+          rustup toolchain install
           rustup show
-          rustup component add clippy rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:

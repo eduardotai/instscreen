@@ -73,7 +73,7 @@ Legenda: **G** = gate (bloqueia o CP), T = tendência.
 | M2.6 | Sessões de 30 min concluídas sem queda | 3 de 3 | **G** |
 | M2.7 | Falhas com motivo identificado (não "erro genérico") | 100% | T |
 
-**M2.1 (v0.12):** o relé cifrado (Cloudflare Realtime SFU + SFrame) cobre os pares que o P2P não fecha. TURN próprio continua fora de escopo. Contar sucesso P2P e sucesso via relé em colunas separadas.
+**M2.1 (v0.12):** o relé cifrado (SFU próprio no VPS + SFrame) cobre os pares que o P2P não fecha. TURN próprio continua fora de escopo. Contar sucesso P2P e sucesso via relé em colunas separadas.
 
 ### CP3: Áudio
 

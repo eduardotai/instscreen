@@ -32,6 +32,14 @@ async function sfuAuthToken(room, token) {
   return hex;
 }
 
+/** Hash of a credential: lets the Worker recognise it without being able to use it. */
+async function sfuAuthHash(room, token) {
+  const auth = await sfuAuthToken(room, token);
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(auth)));
+  return Array.from(h, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** `token`: the host-only secret when transmitting, the link token when only answering. */
 async function sfuFetch(signalUrl, room, body, timeoutMs, token) {
   const url = sfuEndpoint(signalUrl, room);
   if (!url) throw new Error("servidor de sinalização inválido");
@@ -84,5 +92,5 @@ function sfuPlan(n, sfuOk) {
 
 window.instscreenSfu = {
   DIRECT_SLOTS, SWITCH_ALL_AT, PREPUBLISH_AT,
-  signalHttpUrl, sfuEndpoint, sfuAuthToken, sfuFetch, sfuHealth, sfuPlan,
+  signalHttpUrl, sfuEndpoint, sfuAuthToken, sfuAuthHash, sfuFetch, sfuHealth, sfuPlan,
 };

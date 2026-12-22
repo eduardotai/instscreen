@@ -584,12 +584,14 @@ fn main() -> Result<()> {
             if !cfg.signal_url.trim().is_empty() {
                 let t = Instant::now();
                 let body = serde_json::json!({"sdp": {"type": "offer", "sdp": "v=0"}, "name": "relay-test", "t": token});
+                // A real id and time: the host drops old timestamps and repeated ids.
+                let (vid, ts) = relay::new_viewer_id();
                 match relay::viewer_request_worker(
                     &cfg.signal_url,
                     &room,
                     &token,
-                    "relaytest0001",
-                    0,
+                    &vid,
+                    ts,
                     body,
                     Duration::from_secs(8),
                     None,

@@ -14,7 +14,9 @@ const (
 	DefaultUDPMin     = uint16(50000)
 	DefaultUDPMax     = uint16(50999)
 	DefaultIdle       = 60 * time.Second
-	DefaultTTL        = 30 * time.Minute
+	// Safety net only: a session normally ends by ICE failure, idle, or its publisher leaving.
+	DefaultTTL        = 12 * time.Hour
+	DefaultConnect    = 60 * time.Second
 	DefaultGather     = 5 * time.Second
 )
 
@@ -33,6 +35,8 @@ type Config struct {
 	IncludeLoopback bool
 	IdleTimeout     time.Duration
 	SessionTTL      time.Duration
+	// ConnectTimeout closes a session whose ICE never connected (0 = off).
+	ConnectTimeout  time.Duration
 	GatherTimeout   time.Duration
 	ShutdownTimeout time.Duration
 }
@@ -47,7 +51,8 @@ type Config struct {
 //	UDP_MUX_PORT         if set, multiplex all ICE on this UDP port
 //	ICE_LITE             default true
 //	IDLE_TIMEOUT         default 60s (ICE disconnected → close)
-//	SESSION_TTL          default 30m (hard cap)
+//	SESSION_TTL          default 12h (hard cap)
+//	CONNECT_TIMEOUT      default 60s (ICE never connected → close)
 func FromEnv() (Config, error) {
 	c := Config{
 		AppID:           firstEnv("SFU_APP_ID", "REALTIME_APP_ID"),
@@ -60,6 +65,7 @@ func FromEnv() (Config, error) {
 		IncludeLoopback: envBool("INCLUDE_LOOPBACK", false),
 		IdleTimeout:     envDuration("IDLE_TIMEOUT", DefaultIdle),
 		SessionTTL:      envDuration("SESSION_TTL", DefaultTTL),
+		ConnectTimeout:  envDuration("CONNECT_TIMEOUT", DefaultConnect),
 		GatherTimeout:   envDuration("GATHER_TIMEOUT", DefaultGather),
 		ShutdownTimeout: envDuration("SHUTDOWN_TIMEOUT", 10*time.Second),
 	}

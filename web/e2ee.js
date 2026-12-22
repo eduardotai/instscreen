@@ -1,10 +1,20 @@
 "use strict";
 // SFrame-style media E2EE (must match src/media/e2ee.rs). Used on the SFU path only.
 // P2P stays DTLS-SRTP without this layer so older browsers still work.
+// Wrapped: pages load it next to relay.js, and two scripts cannot declare the same top-level name.
+(() => {
 const te = new TextEncoder();
 const VERSION = 1;
 
+/** Encrypted NALs per frame: the index is part of the nonce and 0xff belongs to audio. */
+const MAX_NAL_IDX = 0xfe;
+
 function encryptsNalType(t) { return t >= 1 && t <= 6; }
+/** Parameter sets, delimiters, filler, SVC prefix. Anything else could be picture data: refuse the frame. */
+function clearNal(nal) {
+  const t = nal[0] & 0x1f;
+  return nal.length === 1 || (t >= 7 && t <= 15);
+}
 
 async function mediaKey(token) {
   const h = await crypto.subtle.digest("SHA-256", te.encode("instscreen-sframe-v1:" + token));
@@ -128,7 +138,7 @@ function concat(parts) {
 
 async function protectAnnexB(key, au, counter) {
   const nals = annexBNals(au, true);
-  if (!nals.length) return au;
+  if (!nals.length) return null;
   const parts = [];
   let idx = 0;
   let first = true;
@@ -138,17 +148,19 @@ async function protectAnnexB(key, au, counter) {
     if (!nal.length) continue;
     const header = nal[0], ty = header & 0x1f;
     if (encryptsNalType(ty) && nal.length > 1) {
+      if (idx >= MAX_NAL_IDX) return null;
       parts.push(new Uint8Array([header]));
       parts.push(await protectPayload(key, header, counter, idx, nal.subarray(1)));
-      idx = Math.min(idx + 1, 255);
-    } else parts.push(nal);
+      idx++;
+    } else if (clearNal(nal)) parts.push(nal);
+    else return null;
   }
   return concat(parts);
 }
 
 async function unprotectAnnexB(key, au) {
   const nals = annexBNals(au, false);
-  if (!nals.length) return au;
+  if (!nals.length) return null;
   const parts = [];
   let idx = 0;
   for (const { sc, nal } of nals) {
@@ -156,12 +168,14 @@ async function unprotectAnnexB(key, au) {
     if (!nal.length) continue;
     const header = nal[0], ty = header & 0x1f;
     if (encryptsNalType(ty) && nal.length > 1) {
+      if (idx >= MAX_NAL_IDX) return null;
       const plain = await unprotectPayload(key, header, idx, nal.subarray(1));
       if (!plain) return null;
       parts.push(new Uint8Array([header]));
       parts.push(plain);
-      idx = Math.min(idx + 1, 255);
-    } else parts.push(nal);
+      idx++;
+    } else if (clearNal(nal)) parts.push(nal);
+    else return null;
   }
   return concat(parts);
 }
@@ -182,16 +196,18 @@ function avccNals(data) {
 
 async function protectAvcc(key, data, counter) {
   const nals = avccNals(data);
-  if (!nals) return data;
+  if (!nals) return null;
   const parts = [];
   let idx = 0;
   for (const nal of nals) {
     let body;
     if (nal.length && encryptsNalType(nal[0] & 0x1f) && nal.length > 1) {
+      if (idx >= MAX_NAL_IDX) return null;
       const prot = await protectPayload(key, nal[0], counter, idx, nal.subarray(1));
       body = concat([new Uint8Array([nal[0]]), prot]);
-      idx = Math.min(idx + 1, 255);
-    } else body = nal;
+      idx++;
+    } else if (!nal.length || clearNal(nal)) body = nal;
+    else return null;
     const hdr = new Uint8Array(4);
     new DataView(hdr.buffer).setUint32(0, body.length);
     parts.push(hdr, body);
@@ -207,11 +223,13 @@ async function unprotectAvcc(key, data) {
   for (const nal of nals) {
     let body;
     if (nal.length && encryptsNalType(nal[0] & 0x1f) && nal.length > 1) {
+      if (idx >= MAX_NAL_IDX) return null;
       const plain = await unprotectPayload(key, nal[0], idx, nal.subarray(1));
       if (!plain) return null;
       body = concat([new Uint8Array([nal[0]]), plain]);
-      idx = Math.min(idx + 1, 255);
-    } else body = nal;
+      idx++;
+    } else if (!nal.length || clearNal(nal)) body = nal;
+    else return null;
     const hdr = new Uint8Array(4);
     new DataView(hdr.buffer).setUint32(0, body.length);
     parts.push(hdr, body);
@@ -255,6 +273,13 @@ function supportsEncodedTransform() {
     || (typeof RTCRtpSender !== "undefined" && RTCRtpSender.prototype && typeof RTCRtpSender.prototype.createEncodedStreams === "function");
 }
 
+/** RTCPeerConnection options for a connection whose media goes through this layer. */
+function sframeRtcConfig(iceServers) {
+  // Older Chromium only allows createEncodedStreams() when this is asked for up front.
+  return typeof RTCRtpScriptTransform === "function" ? { iceServers } : { iceServers, encodedInsertableStreams: true };
+}
+
+/** False = this sender would send in the clear: do not use the connection. */
 function attachSenderE2ee(sender, worker) {
   if (!sender) return false;
   if (typeof RTCRtpScriptTransform === "function") {
@@ -291,14 +316,19 @@ function attachReceiverE2ee(receiver, worker) {
 
 function e2eeWorker(token) {
   const w = new Worker("e2ee-transform.js");
-  w.postMessage({ type: "key", token });
+  setE2eeKey(w, token);
   return w;
+}
+
+function setE2eeKey(worker, token) {
+  worker.postMessage({ type: "key", token });
 }
 
 const api = {
   mediaKey, epbEncode, epbDecode, protectVideo, unprotectVideo, protectOpus, unprotectOpus,
   protectAnnexB, unprotectAnnexB, encryptsNalType, supportsEncodedTransform, VERSION,
-  attachSenderE2ee, attachReceiverE2ee, e2eeWorker,
+  attachSenderE2ee, attachReceiverE2ee, e2eeWorker, setE2eeKey, sframeRtcConfig,
 };
 globalThis.instscreenE2ee = api;
 if (typeof window !== "undefined") window.instscreenE2ee = api;
+})();
