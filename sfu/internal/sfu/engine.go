@@ -183,14 +183,18 @@ func (e *Engine) BytesForwarded() uint64 {
 func (e *Engine) dropSession(id string) {
 	e.mu.Lock()
 	s := e.sessions[id]
-	delete(e.sessions, id)
 	e.mu.Unlock()
 	if s == nil {
 		return
 	}
+	// Teardown records ClosedState before removing from e.sessions so GET /sessions/{id} never
+	// observes a transient 404 window and loses final egressBytes during settlement.
 	s.teardown()
-	// Its viewers would stay "connected" to a frozen picture: close them so they reconnect.
 	e.mu.Lock()
+	if e.sessions[id] == s {
+		delete(e.sessions, id)
+	}
+	// Its viewers would stay "connected" to a frozen picture: close them so they reconnect.
 	var orphans []string
 	for sid, sub := range e.sessions {
 		if sub.subscribedTo(id) {
@@ -268,12 +272,12 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// registerInterceptors is webrtc.RegisterDefaultInterceptors with a faster NACK: pion asks for lost
-// packets every 100 ms, which is six frames of a 60 fps stream.
+// registerInterceptors is webrtc.RegisterDefaultInterceptors with a faster NACK than pion's
+// 100 ms default while keeping a 600 ms recovery window (15 × 40 ms) for 100–200 ms RTT links.
 func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry) error {
 	generator, err := nack.NewGeneratorInterceptor(
-		nack.GeneratorInterval(20*time.Millisecond),
-		nack.GeneratorMaxNacksPerPacket(10),
+		nack.GeneratorInterval(40*time.Millisecond),
+		nack.GeneratorMaxNacksPerPacket(15),
 	)
 	if err != nil {
 		return err

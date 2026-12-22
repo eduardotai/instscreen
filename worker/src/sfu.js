@@ -1,6 +1,6 @@
 /** Cloudflare Realtime Connection API client. App Secret never leaves this Worker. */
 
-import { clientIp, estimateEgressBytes, hmacSha256Hex, ipBucket, json, monthKey } from "./protocol.js";
+import { AUTH_RE, clientIp, estimateEgressBytes, hmacSha256Hex, ipBucket, json, monthKey } from "./protocol.js";
 
 /** Code fallback only. Production is pinned in wrangler.jsonc to the Hostinger SP VPS. */
 export const CF_API_DEFAULT = "https://rtc.live.cloudflare.com/v1";
@@ -158,6 +158,25 @@ export async function handleSfu(request, env, roomId, origin) {
   }
 
   const auth = extractAuth(request, body);
+  // Reject missing/malformed auth or payloads before consuming IP rate/daily play quota.
+  if (!AUTH_RE.test(auth)) {
+    return json({ error: "auth obrigatório" }, 401, origin);
+  }
+  if (action === "publish") {
+    const sd = body.sessionDescription;
+    if (!sd || typeof sd.sdp !== "string" || sd.type !== "offer") {
+      return json({ error: "sessionDescription (offer) obrigatório" }, 400, origin);
+    }
+    if (!Array.isArray(body.tracks) || !body.tracks.length) {
+      return json({ error: "tracks obrigatório" }, 400, origin);
+    }
+  } else if (action === "answer") {
+    const sid = String(body.sessionId || "");
+    const sd = body.sessionDescription;
+    if (!sid || !sd || typeof sd.sdp !== "string") {
+      return json({ error: "sessionId e sessionDescription obrigatórios" }, 400, origin);
+    }
+  }
   // Keyed and dated, so the limiter never stores an address.
   const day = new Date().toISOString().slice(0, 10);
   const ip = await hmacSha256Hex(env.REALTIME_APP_SECRET, `ip/${day}/${ipBucket(clientIp(request))}`);
@@ -223,7 +242,7 @@ export async function handleSfu(request, env, roomId, origin) {
       sessionDescription: sd,
       tracks: local,
     });
-    await stub.fetch(
+    const pubRes = await stub.fetch(
       new Request("https://room/publisher", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -236,6 +255,10 @@ export async function handleSfu(request, env, roomId, origin) {
         }),
       }),
     );
+    if (!pubRes.ok) {
+      const errBody = await pubRes.json().catch(() => ({ error: "não autorizado" }));
+      return json(errBody, pubRes.status, origin);
+    }
     return json(
       {
         sessionId,

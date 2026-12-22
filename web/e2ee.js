@@ -5,6 +5,9 @@
 (() => {
 const te = new TextEncoder();
 const VERSION = 1;
+/** Video SFrame version (0b1110_0001): top 3 bits `111` parse as H.264 Exp-Golomb
+ * `first_mb_in_slice=0, slice_type=0, pps_id=0` so Chromium never drops single-packet or STAP-A frames. */
+const VIDEO_VERSION = 0xe1;
 
 /** Encrypted NALs per frame: the index is part of the nonce and 0xff belongs to audio. */
 const MAX_NAL_IDX = 0xfe;
@@ -65,10 +68,10 @@ async function open(key, n, aad, sealed) {
 }
 
 async function protectPayload(key, header, counter, nalIdx, plain) {
-  const aad = new Uint8Array([VERSION, header]);
+  const aad = new Uint8Array([VIDEO_VERSION, header]);
   const sealed = await seal(key, nonce(counter, nalIdx), aad, plain);
   const inner = new Uint8Array(1 + 8 + sealed.length);
-  inner[0] = VERSION;
+  inner[0] = VIDEO_VERSION;
   const v = BigInt(counter);
   for (let i = 7; i >= 0; i--) inner[1 + i] = Number((v >> BigInt((7 - i) * 8)) & 0xffn);
   inner.set(sealed, 9);
@@ -84,10 +87,12 @@ async function unprotectPayload(key, header, nalIdx, blob) {
   while (end > 0 && blob[end - 1] === 0) end--;
   if (end < 1 || blob[end - 1] !== 0x80) return null;
   const inner = epbDecode(blob.subarray(0, end - 1));
-  if (inner.length < 1 + 8 + 16 || inner[0] !== VERSION) return null;
+  if (inner.length < 1 + 8 + 16) return null;
+  const ver = inner[0];
+  if (ver !== VERSION && ver !== VIDEO_VERSION) return null;
   let counter = 0n;
   for (let i = 0; i < 8; i++) counter = (counter << 8n) | BigInt(inner[1 + i]);
-  const aad = new Uint8Array([VERSION, header]);
+  const aad = new Uint8Array([ver, header]);
   return open(key, nonce(counter, nalIdx), aad, inner.subarray(9));
 }
 
@@ -265,7 +270,7 @@ async function unprotectOpus(key, pkt) {
   let counter = 0n;
   for (let i = 0; i < 8; i++) counter = (counter << 8n) | BigInt(pkt[1 + i]);
   const aad = new Uint8Array([VERSION, 0xff]);
-  return open(key, nonce(Number(counter), 0xff), aad, pkt.subarray(9));
+  return open(key, nonce(counter, 0xff), aad, pkt.subarray(9));
 }
 
 function supportsEncodedTransform() {

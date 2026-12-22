@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -434,6 +434,8 @@ fn connect_wss(url: &str, subprotocol: Option<&str>, timeout: Duration) -> Resul
     let host = uri
         .host()
         .ok_or_else(|| anyhow!("URL sem host: {url}"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
         .to_string();
     let is_tls = uri
         .scheme_str()
@@ -633,15 +635,17 @@ impl Relay {
         let connected = Arc::new(Mutex::new(vec![false; n]));
         // Offers can arrive through the Worker and several brokers at once; answer each viewer once.
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let active_workers: Arc<AtomicUsize> = Arc::default();
         let mut threads = Vec::new();
         let mut idx = 0usize;
         if has_worker {
-            let (url, stop_run, handler, connected2, seen, room_id, secret) = (
+            let (url, stop_run, handler, connected2, seen, active, room_id, secret) = (
                 cfg.signal_url.clone(),
                 stop.clone(),
                 handler.clone(),
                 connected.clone(),
                 seen.clone(),
+                active_workers.clone(),
                 room.id.clone(),
                 room.secret.clone(),
             );
@@ -654,18 +658,19 @@ impl Relay {
                 i,
                 move |set_ok| {
                     host_loop_worker(
-                        &url, &room_id, &secret, &key, &handler, &stop_run, &seen, set_ok,
+                        &url, &room_id, &secret, &key, &handler, &stop_run, &seen, &active, set_ok,
                     )
                 },
             )?);
         }
         for url in cfg.brokers.iter() {
-            let (url, stop_run, handler, connected2, seen) = (
+            let (url, stop_run, handler, connected2, seen, active) = (
                 url.clone(),
                 stop.clone(),
                 handler.clone(),
                 connected.clone(),
                 seen.clone(),
+                active_workers.clone(),
             );
             let room_id = room.id.clone();
             let token = room.token.clone();
@@ -678,7 +683,7 @@ impl Relay {
                 i,
                 move |set_ok| {
                     host_loop(
-                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, set_ok,
+                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, &active, set_ok,
                     )
                 },
             )?);
@@ -701,6 +706,15 @@ impl Drop for Relay {
     }
 }
 
+const MAX_SIGNAL_WORKERS: usize = 32;
+
+struct SignalWorkerGuard(Arc<AtomicUsize>);
+impl Drop for SignalWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn host_loop(
     url: &str,
@@ -710,6 +724,7 @@ fn host_loop(
     handler: &Handler,
     stop: &AtomicBool,
     seen: &Mutex<Vec<String>>,
+    active: &Arc<AtomicUsize>,
     set_connected: &dyn Fn(bool),
 ) -> Result<()> {
     let mut sub_day = utc_day(now_secs());
@@ -791,6 +806,11 @@ fn host_loop(
                 s.remove(0);
             }
         }
+        if active.fetch_add(1, Relaxed) >= MAX_SIGNAL_WORKERS {
+            active.fetch_sub(1, Relaxed);
+            continue;
+        }
+        let guard = SignalWorkerGuard(active.clone());
         let (handler, key, tx) = (handler.clone(), *key, reply_tx.clone());
         let reply_topic = if is_v2 {
             let prefix = pub_topic.strip_suffix("/h").unwrap_or(&pub_topic);
@@ -798,16 +818,19 @@ fn host_loop(
         } else {
             topic_viewer(room, &env.v)
         };
-        std::thread::spawn(move || {
-            let (status, json) = handler(&env.body.to_string());
-            let resp = serde_json::json!({ "ts": now_secs(), "status": status, "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default() });
-            let bytes = if is_v2 {
-                seal_aad(&key, reply_topic.as_bytes(), resp.to_string().as_bytes())
-            } else {
-                seal(&key, resp.to_string().as_bytes())
-            };
-            let _ = tx.send((reply_topic, bytes));
-        });
+        let _ = std::thread::Builder::new()
+            .name("instscreen-sig-req".into())
+            .spawn(move || {
+                let _guard = guard;
+                let (status, json) = handler(&env.body.to_string());
+                let resp = serde_json::json!({ "ts": now_secs(), "status": status, "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default() });
+                let bytes = if is_v2 {
+                    seal_aad(&key, reply_topic.as_bytes(), resp.to_string().as_bytes())
+                } else {
+                    seal(&key, resp.to_string().as_bytes())
+                };
+                let _ = tx.send((reply_topic, bytes));
+            });
     }
     Ok(())
 }
@@ -853,6 +876,7 @@ fn host_loop_worker(
     handler: &Handler,
     stop: &AtomicBool,
     seen: &Mutex<Vec<String>>,
+    active: &Arc<AtomicUsize>,
     set_connected: &dyn Fn(bool),
 ) -> Result<()> {
     let url = signal_host_ws_url(base, room, secret);
@@ -893,18 +917,26 @@ fn host_loop_worker(
         let Some(env) = accept_envelope(key, aad_h.as_bytes(), &raw, seen) else {
             continue;
         };
+        if active.fetch_add(1, Relaxed) >= MAX_SIGNAL_WORKERS {
+            active.fetch_sub(1, Relaxed);
+            continue;
+        }
+        let guard = SignalWorkerGuard(active.clone());
         let (handler, key, tx, room) = (handler.clone(), *key, reply_tx.clone(), room.to_string());
-        std::thread::spawn(move || {
-            let (status, json) = handler(&env.body.to_string());
-            let resp = serde_json::json!({
-                "ts": now_secs(),
-                "status": status,
-                "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default()
+        let _ = std::thread::Builder::new()
+            .name("instscreen-sig-req".into())
+            .spawn(move || {
+                let _guard = guard;
+                let (status, json) = handler(&env.body.to_string());
+                let resp = serde_json::json!({
+                    "ts": now_secs(),
+                    "status": status,
+                    "res": serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default()
+                });
+                let aad = aad_viewer_v3(&room, &env.v);
+                let sealed = seal_aad(&key, aad.as_bytes(), resp.to_string().as_bytes());
+                let _ = tx.send((env.v, hex_encode(&sealed)));
             });
-            let aad = aad_viewer_v3(&room, &env.v);
-            let sealed = seal_aad(&key, aad.as_bytes(), resp.to_string().as_bytes());
-            let _ = tx.send((env.v, hex_encode(&sealed)));
-        });
     }
     Ok(())
 }

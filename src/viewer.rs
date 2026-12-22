@@ -534,10 +534,18 @@ fn sfu_play(
     body["sessionId"] = session_id.as_str().into();
     body["sessionDescription"] = answer_json.clone();
     let sent = signal(who.link, body, who.brokers, who.signal_url);
-    if !sent.is_ok_and(|r| r["ok"].as_bool() == Some(true)) {
-        let auth = crate::relay::sfu_auth_token(room, token);
-        crate::sfu::mint_answer(who.signal_url, room, &auth, &session_id, &answer_json)
-            .map_err(sig)?;
+    match sent {
+        Ok(r) if r["ok"].as_bool() == Some(true) => {}
+        // Explicit host rejection (e.g., kicked or superseded session): never bypass via Worker.
+        Ok(r) if r["error"].is_string() => {
+            let msg = r["error"].as_str().unwrap_or("recusado").into();
+            return Err((End::Relay(msg), false));
+        }
+        _ => {
+            let auth = crate::relay::sfu_auth_token(room, token);
+            crate::sfu::mint_answer(who.signal_url, room, &auth, &session_id, &answer_json)
+                .map_err(sig)?;
+        }
     }
     if ctx.stop.load(Relaxed) {
         return Err((End::Stopped, false));
@@ -674,10 +682,7 @@ fn run(
                         let whole = d.contiguous;
                         let payload: Arc<[u8]> = if let Some(c) = cryptor.as_ref() {
                             match crate::media::e2ee::unprotect_video(c, &d.data) {
-                                Some(p) => {
-                                    last_video = Instant::now();
-                                    Arc::from(p)
-                                }
+                                Some(p) => Arc::from(p),
                                 None => {
                                     need_kf.store(true, Relaxed);
                                     continue;
@@ -700,6 +705,7 @@ fn run(
                         if !have_picture {
                             continue;
                         }
+                        last_video = Instant::now();
                         if !decoder_dead {
                             match vtx.try_send(payload) {
                                 Ok(()) => {}
@@ -790,6 +796,17 @@ fn run(
         }
         if sframe && connected && relay_stalled(live, heartbeat, last_video.elapsed()) {
             rtc.disconnect();
+            while let Ok(out) = rtc.poll_output() {
+                match out {
+                    Output::Transmit(t) => {
+                        if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
+                            let _ = s.send_to(&t.contents, t.destination);
+                        }
+                    }
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                }
+            }
             break Err((End::Dropped, live));
         }
         if !connected && started.elapsed() > Duration::from_secs(20) {

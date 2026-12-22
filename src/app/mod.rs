@@ -1083,7 +1083,7 @@ impl eframe::App for App {
         {
             self.hist_at = Instant::now();
             let snap = s.last.lock().unwrap().clone();
-            let sent: u32 = s.hub.peers().iter().map(|p| p.sent_kbps).sum();
+            let sent: u32 = s.hub.total_sent_kbps();
             self.hist.push_back(Sample {
                 sent_mbps: sent as f32 / 1000.0,
                 fps: snap.fps_encoded as f32,

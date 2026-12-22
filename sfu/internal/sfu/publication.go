@@ -5,10 +5,15 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
+
+// pliMinInterval coalesces subscriber PLI/FIR bursts so one lossy or malicious viewer cannot
+// force continuous IDR keyframes on a browser publisher.
+const pliMinInterval = 250 * time.Millisecond
 
 // Publication is one named local track on a publisher session.
 // All subscribers share a single TrackLocalStaticRTP; Write copies RTP
@@ -25,6 +30,7 @@ type Publication struct {
 	ssrc       webrtc.SSRC
 	closed     atomic.Bool
 	pendingPLI atomic.Bool
+	lastPLI    atomic.Int64
 	pliCount   atomic.Uint64
 	bytesIn    atomic.Uint64
 	bytesOut   atomic.Uint64
@@ -82,17 +88,41 @@ func (p *Publication) attachRemote(pc *webrtc.PeerConnection, remote *webrtc.Tra
 	return nil
 }
 
+// requestKeyframe sends an immediate PLI+FIR for SFU lifecycle events (new subscriber connected,
+// track attached) so initial playback starts without delay.
 func (p *Publication) requestKeyframe() {
+	p.sendKeyframe(false)
+}
+
+// requestKeyframeThrottled coalesces external subscriber RTCP PLI/FIR bursts so one lossy or
+// malicious viewer cannot force continuous IDR keyframes on a browser publisher.
+func (p *Publication) requestKeyframeThrottled() {
+	p.sendKeyframe(true)
+}
+
+func (p *Publication) sendKeyframe(throttle bool) {
 	if p.kind == webrtc.RTPCodecTypeAudio {
 		return
 	}
-	p.pendingPLI.Store(true)
 	p.mu.Lock()
 	pc := p.pubPC
 	ssrc := p.ssrc
 	p.mu.Unlock()
 	if pc == nil || ssrc == 0 {
+		p.pendingPLI.Store(true)
 		return
+	}
+	now := time.Now().UnixNano()
+	last := p.lastPLI.Load()
+	if throttle {
+		if last != 0 && now-last < int64(pliMinInterval) {
+			return
+		}
+		if !p.lastPLI.CompareAndSwap(last, now) {
+			return
+		}
+	} else {
+		p.lastPLI.Store(now)
 	}
 	seq := uint8(p.pliCount.Add(1))
 	err := pc.WriteRTCP([]rtcp.Packet{
@@ -105,6 +135,11 @@ func (p *Publication) requestKeyframe() {
 	})
 	if err == nil {
 		p.pendingPLI.Store(false)
+	} else {
+		if throttle {
+			p.lastPLI.CompareAndSwap(now, last)
+		}
+		p.pendingPLI.Store(true)
 	}
 }
 
@@ -123,10 +158,11 @@ func (p *Publication) forwardRTP(pkt []byte) error {
 	if n > 0 {
 		p.bytesOut.Add(uint64(n))
 	}
-	if errors.Is(err, io.ErrClosedPipe) {
-		return nil
+	if err != nil && p.closed.Load() {
+		return io.ErrClosedPipe
 	}
-	return err
+	// Never let a transient write error on one subscriber halt forwarding for the entire room.
+	return nil
 }
 
 func (p *Publication) isLive() bool {

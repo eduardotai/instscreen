@@ -94,14 +94,18 @@ export class Budget extends DurableObject {
     return true;
   }
 
-  /** Correct an earlier reservation (either sign). A past month is left alone. */
+  /** Correct an earlier reservation (either sign). Refunds only apply to the current month;
+   * positive overages from sessions spanning UTC month-end are billed to the current month. */
   async settle(delta, month) {
     const n = Math.trunc(Number(delta) || 0);
-    if (!n || month !== monthKey()) return;
+    if (!n) return;
+    const cur = monthKey();
+    if (month !== cur && n < 0) return;
+    const target = month === cur ? month : cur;
     this.ctx.storage.sql.exec(
       `INSERT INTO usage (month, bytes) VALUES (?, MAX(0, ?))
        ON CONFLICT(month) DO UPDATE SET bytes = MAX(0, bytes + ?)`,
-      month,
+      target,
       n,
       n,
     );

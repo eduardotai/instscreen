@@ -3,7 +3,7 @@
 pub(crate) use crate::media::pipeline::*;
 
 use anyhow::Result;
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 
@@ -17,14 +17,12 @@ pub struct VideoPipeline {
     capture: Capture,
     heartbeat: Option<std::thread::JoinHandle<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    fps: Arc<AtomicU32>,
     pub encoder: Arc<Encoder>,
     pub stats: Arc<Stats>,
     pub out_w: u32,
     pub out_h: u32,
 }
-
-/// Static screen: repeat the last frame at 5 fps (cheap: GPU encoder only, no capture/convert).
-const HEARTBEAT_100NS: i64 = 2_000_000;
 
 impl Drop for VideoPipeline {
     fn drop(&mut self) {
@@ -67,12 +65,11 @@ impl VideoPipeline {
         let conv = Mutex::new(Converter::new(&gpu, src_w, src_h, out_w, out_h, fps)?);
         let enc2 = encoder.clone();
         let st2 = stats.clone();
-        // Last converted frame: re-sent when the screen is static so new viewers still get a keyframe.
+        // Last converted frame and its time: Windows only captures when something changes, so it is
+        // repeated to keep the frame rate steady (cheap: GPU encoder only, no capture/convert).
         type LastFrame = Arc<Mutex<Option<(Arc<SendCom<ID3D11Texture2D>>, i64)>>>;
         let last: LastFrame = Arc::new(Mutex::new(None));
-        let last_ts = Arc::new(AtomicI64::new(0));
         let last2 = last.clone();
-        let last_ts2 = last_ts.clone();
         let g = gpu.clone();
         let mut prio_set = false;
         let on_frame = Box::new(move |tex: &ID3D11Texture2D, t: i64| {
@@ -98,8 +95,13 @@ impl VideoPipeline {
             }
             match c.convert(tex) {
                 Ok(Some(nv12)) => {
-                    last_ts2.store(t, Relaxed);
-                    *last2.lock().unwrap() = Some((nv12.clone(), t));
+                    // Pushed under the lock: a repeat must never land after a newer frame, and
+                    // consecutive frames must stay at least 1 RTP tick (90 kHz) apart.
+                    let mut l = last2.lock().unwrap();
+                    let t = l
+                        .as_ref()
+                        .map_or(t, |(_, prev)| t.max(prev + MIN_FRAME_GAP_100NS));
+                    *l = Some((nv12.clone(), t));
                     enc2.push(nv12, t);
                 }
                 Ok(None) => {
@@ -111,31 +113,24 @@ impl VideoPipeline {
         });
         let capture = Capture::start(&gpu, src, fps, cursor, on_frame)?;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (stop2, enc3) = (stop.clone(), encoder.clone());
+        let cur_fps = Arc::new(AtomicU32::new(fps));
+        let (stop2, enc3, fps2) = (stop.clone(), encoder.clone(), cur_fps.clone());
         let heartbeat = std::thread::Builder::new()
             .name("instscreen-heartbeat".into())
             .spawn(move || {
                 crate::prio::below_normal("Capture");
                 while !stop2.load(Relaxed) {
-                    std::thread::park_timeout(std::time::Duration::from_millis(100));
+                    let fps = fps2.load(Relaxed).max(1);
+                    std::thread::park_timeout(std::time::Duration::from_secs(1) / (fps * 4));
                     if stop2.load(Relaxed) {
                         break;
                     }
-                    let lt = last_ts.load(Relaxed);
-                    if lt == 0 {
-                        continue;
-                    }
-                    let now = crate::rtc::qpc_now_100ns();
-                    if now - lt <= HEARTBEAT_100NS {
-                        continue;
-                    }
                     let mut g = last.lock().unwrap();
                     if let Some((tex, t)) = g.as_mut()
-                        && now - *t > HEARTBEAT_100NS
+                        && let Some(ts) = repeat_at(*t, crate::rtc::qpc_now_100ns(), fps)
                     {
-                        *t = now;
-                        last_ts.store(now, Relaxed);
-                        enc3.push(tex.clone(), now);
+                        *t = ts;
+                        enc3.push(tex.clone(), ts);
                     }
                 }
             })?;
@@ -143,6 +138,7 @@ impl VideoPipeline {
             capture,
             heartbeat: Some(heartbeat),
             stop,
+            fps: cur_fps,
             encoder,
             stats,
             out_w,
@@ -151,6 +147,7 @@ impl VideoPipeline {
     }
 
     pub fn set_fps(&self, fps: u32) {
+        self.fps.store(fps.max(1), Relaxed);
         self.capture.set_fps(fps);
     }
 

@@ -120,7 +120,7 @@ pub fn handle_offer_ex(
     if req.sdp.is_null() {
         return (400, r#"{"error":"pedido inválido"}"#.into());
     }
-    if let Some(wait) = hub.knock(&req.name) {
+    if let Some(wait) = hub.knock_with_cid(&req.name, &req.cid) {
         return (200, serde_json::json!({ "wait": wait }).to_string());
     }
     let skip_relay = req.force_p2p || req.sframe == Some(false);
@@ -150,22 +150,35 @@ pub fn handle_offer_ex(
                             .as_ref()
                             .is_some_and(|v| v.get("sdp").and_then(|s| s.as_str()).is_some())
                     {
-                        hub.note_relay_viewer(&req.name, &req.cid, sid);
-                        // `hb`: we always send video (a still screen repeats its last frame), so
-                        // silence means the connection is dead and the viewer should come back.
-                        let mut res = serde_json::json!({
-                            "relay": true,
-                            "sessionId": sid,
-                            "sessionDescription": sd,
-                            "hb": 1,
-                        });
-                        // Read now, not before the wait: someone may have been removed meanwhile.
-                        if let Some(k) = hub.rotated_media_key() {
-                            res["mk"] = k.into();
+                        // Re-check after the wait/HTTP call: the key may have rotated (locking out
+                        // older mk==0 clients) or the viewer may have been kicked/stream stopped.
+                        if hub.rotated_media_key().is_none() || req.mk >= 1 {
+                            let note = hub.try_note_relay_viewer(&req.name, &req.cid, sid);
+                            let rotated = match note {
+                                Ok(k) => k,
+                                Err(reason) => {
+                                    return (
+                                        409,
+                                        serde_json::json!({ "error": reason }).to_string(),
+                                    );
+                                }
+                            };
+                            // `hb`: we always send video (a still screen repeats its last frame),
+                            // so silence means the connection is dead and the viewer should come back.
+                            let mut res = serde_json::json!({
+                                "relay": true,
+                                "sessionId": sid,
+                                "sessionDescription": sd,
+                                "hb": 1,
+                            });
+                            if let Some(k) = rotated {
+                                res["mk"] = k.into();
+                            }
+                            return (200, res.to_string());
                         }
-                        return (200, res.to_string());
+                    } else {
+                        eprintln!("[sfu] play sem sessionDescription");
                     }
-                    eprintln!("[sfu] play sem sessionDescription");
                 }
                 Err(e) => eprintln!("[sfu] play: {e:#}"),
             }
