@@ -66,7 +66,7 @@
     async pair() {
       const r = await apiFetch("/api/pair", { method: "POST", body: "{}" }, 46000);
       if (!r.ok || !r.data.token) {
-        throw new Error((r.data && r.data.error) || "Não foi possível parear com o app nativo.");
+        throw new Error((r.data && r.data.error) || "Não deu para conectar ao app. Tente de novo.");
       }
       setToken(r.data.token);
       return r.data.token;
@@ -74,27 +74,27 @@
 
     async sources() {
       const r = await apiFetch("/api/sources", { method: "GET" }, 8000);
-      if (!r.ok) throw new Error((r.data && r.data.error) || "Erro ao listar fontes nativas.");
+      if (!r.ok) throw new Error((r.data && r.data.error) || "O app não respondeu com a lista de telas. Tente de novo.");
       return r.data;
     },
 
     async sessions() {
       const r = await apiFetch("/api/sessions", { method: "GET" }, 5000);
-      if (!r.ok) throw new Error((r.data && r.data.error) || "Erro ao ler transmissões nativas.");
+      if (!r.ok) throw new Error((r.data && r.data.error) || "O app não respondeu. Confira se ele está aberto.");
       return r.data.sessions || [];
     },
 
     async start(body) {
       const r = await apiFetch("/api/start", { method: "POST", body: JSON.stringify(body) }, 20000);
       if (!r.ok || !r.data.session) {
-        throw new Error((r.data && r.data.error) || "Erro ao iniciar transmissão nativa.");
+        throw new Error((r.data && r.data.error) || "O app não conseguiu começar a transmissão.");
       }
       return r.data.session;
     },
 
     async stop(body) {
       const r = await apiFetch("/api/stop", { method: "POST", body: JSON.stringify(body || { all: true }) }, 8000);
-      if (!r.ok) throw new Error((r.data && r.data.error) || "Erro ao parar transmissão nativa.");
+      if (!r.ok) throw new Error((r.data && r.data.error) || "O app não conseguiu parar a transmissão.");
       return true;
     },
   };
@@ -167,7 +167,7 @@
       let stream;
       if (kind === "screen") {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-          throw new Error("Este navegador não suporta captura de tela (getDisplayMedia).");
+          throw new Error("Este navegador não consegue mostrar a tela. Tente o Chrome, o Edge ou o Firefox.");
         }
         stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
@@ -182,7 +182,7 @@
         });
       } else {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          throw new Error("Este navegador não suporta captura de câmera.");
+          throw new Error("Este navegador não consegue usar a câmera.");
         }
         const videoConstraints = {
           height: { ideal: preset.height },
@@ -198,7 +198,7 @@
       const videoTrack = stream.getVideoTracks()[0];
       if (!videoTrack) {
         stream.getTracks().forEach(t => t.stop());
-        throw new Error("Nenhuma faixa de vídeo foi capturada.");
+        throw new Error("Não recebemos nenhuma imagem. Tente de novo.");
       }
       const audioTrack = stream.getAudioTracks()[0] || null;
       try {
@@ -305,7 +305,7 @@
 
       const handleOffer = async body => {
         if (stopped) return { error: "A transmissão terminou." };
-        if (!body || body.t !== token) return { error: "Link inválido ou expirado." };
+        if (!body || body.t !== token) return { error: "Esse link não vale mais. Peça um link novo para quem transmite." };
         if (body.sfu_answer) {
           if (!body.sessionId || !body.sessionDescription) {
             return { error: "sessionId e sessionDescription obrigatórios." };
@@ -323,7 +323,7 @@
         }
         if (!body.sdp || !body.sdp.sdp) return { error: "Oferta SDP inválida." };
         if (peers.size >= maxViewers) {
-          return { error: `Sala cheia (máximo ${maxViewers} viewers pelo navegador).` };
+          return { error: `A transmissão está cheia (até ${maxViewers} pessoas).` };
         }
         const incoming = peers.size + 1;
         if (!sfuOk && window.instscreenSfu) {
@@ -415,16 +415,16 @@
           return { answer: { type: "answer", sdp: pc.localDescription.sdp } };
         } catch (e) {
           removePeer(id);
-          return { error: (e && e.message) || "Erro ao negociar WebRTC." };
+          return { error: (e && e.message) || "Não deu para conectar você. Tente de novo." };
         }
       };
 
       const relay = await window.relayHost(room, token, handleOffer, customBrokers);
       if (relay.connectedCount() === 0) {
-        const why = relay.errors();
+        console.warn("[instscreen] signaling:", relay.errors());
         relay.stop();
         stream.getTracks().forEach(t => t.stop());
-        throw new Error("Não foi possível conectar aos servidores de sinalização." + (why ? ` (${why})` : ""));
+        throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
       }
 
       const statTimer = setInterval(async () => {

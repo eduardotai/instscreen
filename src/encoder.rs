@@ -262,14 +262,18 @@ impl Mft {
             )?;
             if count == 0 || acts.is_null() {
                 // shortcut: no software fallback yet (N4 says it must be explicit + warned).
-                bail!("nenhum encoder H.264 de hardware encontrado nesta GPU");
+                bail!(
+                    "a placa de vídeo deste PC não tem suporte para transmitir (H.264). Atualize o driver e tente de novo"
+                );
             }
             let list = std::slice::from_raw_parts_mut(acts, count as usize);
             let candidates: Vec<IMFActivate> = list.iter_mut().filter_map(|a| a.take()).collect();
             CoTaskMemFree(Some(acts as _));
 
             // Dual-GPU laptops expose one HW MFT per adapter: try each until one accepts our D3D11 device.
-            let mut last_err = anyhow!("nenhum encoder H.264 de hardware aceitou a GPU");
+            let mut last_err = anyhow!(
+                "a placa de vídeo não aceitou transmitir (H.264). Atualize o driver e tente de novo"
+            );
             for act in candidates {
                 match Self::init_one(&act, device, cfg) {
                     Ok(m) => return Ok(m),

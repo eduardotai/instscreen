@@ -129,7 +129,7 @@ impl Session {
                 }
             }
         })
-        .context("falha ao iniciar captura/encoder")?;
+        .context("Não deu para começar a transmitir")?;
         let _ = encoder.set(pipeline.encoder.clone());
         let encoder_name = pipeline.encoder.name.clone();
         #[cfg(target_os = "linux")]

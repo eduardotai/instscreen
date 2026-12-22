@@ -498,7 +498,7 @@ impl Hub {
         if p.len() < 20 {
             p.push((name, Instant::now()));
         }
-        Some("Aguardando quem transmite aceitar você…".into())
+        Some("Esperando seu amigo aceitar você…".into())
     }
 
     /// Who is waiting to get in (a viewer that stopped asking for 10 s gave up).
@@ -644,7 +644,7 @@ impl Hub {
     pub fn accept_offer(self: &Arc<Self>, offer_json: &str, name: &str) -> Result<String> {
         let clean = clean_name(name);
         if has_name(&self.banned.lock().unwrap(), &clean) {
-            bail!("Quem transmite removeu ou recusou você nesta transmissão.");
+            bail!("Quem transmite não liberou sua entrada nesta transmissão.");
         }
         // Atomically reserve a slot before slow STUN gathering so concurrent offers cannot exceed max_peers.
         let mut guard = {
@@ -871,10 +871,12 @@ pub fn target_kbps(preset: u32, bwes: &[Option<u32>], upload: u32, n: usize) -> 
 
 pub fn admission(n: usize, max: usize, upload: u32) -> Option<String> {
     if n >= max {
-        return Some(format!("A sala está cheia ({max} viewers)."));
+        return Some(format!(
+            "A transmissão está cheia (até {max} pessoas). Tente de novo quando alguém sair."
+        ));
     }
     if upload > 0 && (upload as u64 * 7 / 10 / (n as u64 + 1)) < MIN_KBPS as u64 {
-        return Some("O upload de quem transmite não comporta mais um viewer.".into());
+        return Some("A internet de quem transmite não aguenta mais uma pessoa agora.".into());
     }
     None
 }

@@ -82,8 +82,7 @@ pub fn handle_offer_ex(
     if !token_eq(&req.t, token) {
         return (
             403,
-            r#"{"error":"Link inválido ou expirado. Peça um link novo para quem transmite."}"#
-                .into(),
+            r#"{"error":"Esse link não vale mais. Peça um link novo para quem transmite."}"#.into(),
         );
     }
     if req.sfu_answer {
@@ -407,7 +406,10 @@ mod tests {
             "accepted: in"
         );
         assert!(
-            ask("Bia")["error"].as_str().unwrap().contains("recusou"),
+            ask("Bia")["error"]
+                .as_str()
+                .unwrap()
+                .contains("não liberou"),
             "refused: told so"
         );
         hub.set_private(false);

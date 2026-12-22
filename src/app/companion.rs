@@ -45,12 +45,12 @@ impl App {
             let idx = self.sessions.len() - 1;
             if let Some(info) = self.companion_session_info(idx) {
                 self.toasts.push((
-                    format!("Navegador iniciou: {} (GPU nativa)", info.label),
+                    format!("O navegador começou a transmitir: {}", info.label),
                     Instant::now(),
                 ));
                 let _ = reply.send(Ok(info));
             } else {
-                let _ = reply.send(Err("Sessão não disponível.".into()));
+                let _ = reply.send(Err("A transmissão não está mais disponível.".into()));
             }
         } else {
             let err = self
@@ -66,9 +66,7 @@ impl App {
         match req {
             Request::Pair { origin, reply } => {
                 if let Some((_, prev)) = self.companion_pair.replace((origin, reply)) {
-                    let _ = prev.send(Err(
-                        "Novo pedido de pareamento substituiu o anterior.".into()
-                    ));
+                    let _ = prev.send(Err("Um pedido mais novo tomou o lugar deste.".into()));
                 }
                 self.set_window_visible(ctx, true);
             }
@@ -166,7 +164,7 @@ impl App {
                                 .ok_or_else(|| "Nenhuma câmera conectada.".to_string()),
                         }
                     }
-                    _ => Err("Tipo de fonte inválido.".to_string()),
+                    _ => Err("Não reconhecemos o que você quer transmitir.".to_string()),
                 };
                 let source = match src {
                     Ok(s) => s,
@@ -240,22 +238,22 @@ impl App {
         let origin = origin.clone();
         let mut decision: Option<bool> = None;
         let mut open = true;
-        dialog(ctx, "Conectar navegador ao app nativo", &mut open, 440.0).show(ctx, |ui| {
+        dialog(ctx, "Conectar o navegador ao app", &mut open, 440.0).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.label(
                 RichText::new(format!(
-                    "A página em {origin} pediu permissão para iniciar transmissões de tela e câmera usando o encoder de hardware nativo (zero-copy na GPU) do instScreen."
+                    "A página {origin} quer usar este app para transmitir sua tela ou câmera."
                 ))
                 .size(13.5)
                 .color(tx()),
             );
             ui.label(muted(
-                "A permissão vale só até você fechar o instScreen. Nenhuma transmissão começa sem você clicar no navegador.",
+                "Vale só até você fechar o instScreen, e nada começa sem você clicar no navegador. Não reconhece a página? Recuse.",
                 12.5,
             ));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if primary(ui, "Permitir nesta sessão").clicked() {
+                if primary(ui, "Permitir").clicked() {
                     decision = Some(true);
                 }
                 if ghost(ui, "Recusar", 36.0).clicked() {
@@ -272,10 +270,8 @@ impl App {
             if allow {
                 let tok = crate::session::random_id(32);
                 let _ = tx.send(Ok(tok));
-                self.toasts.push((
-                    "Navegador conectado ao encoder nativo.".into(),
-                    Instant::now(),
-                ));
+                self.toasts
+                    .push(("Navegador conectado ao app.".into(), Instant::now()));
             } else {
                 let _ = tx.send(Err("Permissão recusada no app.".into()));
             }

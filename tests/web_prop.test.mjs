@@ -610,7 +610,7 @@ test("servidor.html is a sunset page and old share hashes still redirect to the 
   assert.equal(INDEX_HTML.includes("Nada passa por servidor"), false);
   assert.equal(INDEX_HTML.includes("Nesta versão não há relé"), false);
   assert.match(INDEX_HTML, /Toca pra ativar o som/);
-  assert.match(INDEX_HTML, /Não deu pra conectar direto/);
+  assert.match(INDEX_HTML, /Não deu pra conectar/);
 });
 
 // =============================================================================
@@ -716,6 +716,33 @@ test("prop: web/broadcast.js stop() always stops tracks first and statTimer skip
   assert.equal(intervals[0].cleared, true, "statTimer must be cleared");
   assert.equal(changeCount, 1, "stop() must not emit extra onChange notifications");
   assert.equal(pcClosed, false);
+});
+
+// =============================================================================
+// 8b. Plain language: protocol jargon stays inside "Detalhes técnicos" (<details>) and code
+// =============================================================================
+test("viewer, landing and broadcaster copy never shows networking jargon outside technical details", () => {
+  const jargon = /rel[ée]\b|SFrame|\bSFU\b|P2P|DTLS|\bLAN\b|MQTT|sinaliza|zero-copy|encoder|\bviewers?\b|CGNAT|\bNAT\b/i;
+  const broadcast = fs.readFileSync(path.join(WEB_DIR, "broadcast.js"), "utf8");
+  for (const [name, html] of [["index.html", INDEX_HTML], ["transmitir.html", TRANSMITIR_HTML]]) {
+    const body = html.slice(html.indexOf("<body"));
+    const visible = body
+      .replace(/<script[\s\S]*?<\/script>/g, " ")
+      .replace(/<details[\s\S]*?<\/details>/g, " ")
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<[^>]*>/g, " ");
+    assert.equal(visible.match(jargon)?.[0], undefined, `${name}: jargon in visible copy`);
+  }
+  // Script strings that read like a sentence (accents or a space) are user-facing messages.
+  const scripts = [INDEX_HTML, TRANSMITIR_HTML].flatMap((h) => [...h.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]));
+  for (const src of [...scripts, broadcast]) {
+    for (const line of src.split(/\r?\n/)) {
+      if (/^\s*(\/\/|\*)|console\./.test(line)) continue;
+      for (const [, str] of line.matchAll(/["`]([A-ZÁÉÍÓÚÂÊÔÃÕÇ][^"`]* [^"`]*)["`]/g)) {
+        assert.equal(str.match(jargon)?.[0], undefined, `jargon in message: ${str}`);
+      }
+    }
+  }
 });
 
 // =============================================================================
@@ -975,7 +1002,7 @@ test("web/sfu.js plan relays from the first viewer when SFU is up", () => {
 test("browser viewer consumes host-minted play SDP and never depends on Worker /sfu first", () => {
   assert.match(INDEX_HTML, /sfu_answer:\s*true/);
   assert.match(INDEX_HTML, /function mintedFromRelay/);
-  assert.match(INDEX_HTML, /Não foi possível conectar ao relé/);
+  assert.match(INDEX_HTML, /Não deu para abrir a transmissão/);
   assert.match(INDEX_HTML, /force_p2p/);
   assert.match(INDEX_HTML, /sframe:\s*supportsSframe\(\)/);
   assert.match(INDEX_HTML, /mintedFromHost/);

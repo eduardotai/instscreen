@@ -28,20 +28,28 @@ fn signal_health(signal: Option<(usize, usize)>) -> SignalHealth {
 }
 
 /// Live-room copy for the preview badge. `signal` is Worker/MQTT broker health, not the SFU.
-fn live_route_badge(relay_viewers: usize, signal: Option<(usize, usize)>) -> String {
-    let base = if relay_viewers > 0 {
-        "Relé cifrado · SFrame"
+fn live_route_badge(
+    connected: usize,
+    relay_viewers: usize,
+    signal: Option<(usize, usize)>,
+) -> String {
+    let base = if connected == 0 {
+        "Pronto para receber amigos"
+    } else if relay_viewers > 0 {
+        "Via servidor · protegido"
     } else {
-        "Direto · P2P"
+        "Direto · protegido"
     };
-    match (signal, signal_health(signal)) {
-        (_, SignalHealth::Reconnecting { .. }) => format!("{base} · reconectando sinal…"),
-        (_, SignalHealth::Degraded { up, total }) => {
-            format!("{base} · sinal instável ({up}/{total})")
-        }
-        (Some((c, n)), SignalHealth::Healthy) if n > 0 => format!("{base} · sinal {c}/{n}"),
-        _ => base.into(),
+    match signal_health(signal) {
+        SignalHealth::Reconnecting { .. } => format!("{base} · reconectando…"),
+        SignalHealth::Degraded { .. } => format!("{base} · conexão instável"),
+        SignalHealth::Healthy => base.into(),
     }
+}
+
+/// "1 amigo", "3 amigos".
+fn friends(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "amigo" } else { "amigos" })
 }
 
 /// Encodes `text` into a square QR module grid `(size, modules)` for crisp egui painting.
@@ -70,20 +78,24 @@ fn live_entrega_caption(
     if relay_viewers > 0 {
         let direct = connected.saturating_sub(relay_viewers);
         format!(
-            "Até {max} amigos. {direct} direto, {relay_viewers} no relé cifrado. {fps:.0} fps · {mbps:.1} Mbps"
+            "{relay_viewers} via servidor, {direct} direto. Ninguém no caminho vê sua tela. {fps:.0} fps · {mbps:.1} Mbps"
         )
     } else {
         format!(
-            "Até {max} amigos. Na internet, relé cifrado se o SFU estiver no ar. Na LAN, direto. {fps:.0} fps · {mbps:.1} Mbps"
+            "Cabem até {}. O vídeo vai protegido e ninguém no caminho vê sua tela. {fps:.0} fps · {mbps:.1} Mbps",
+            friends(max)
         )
     }
 }
 
 fn live_privacy_head(n: usize, relay_viewers: usize) -> String {
     if relay_viewers > 0 {
-        format!("Esta transmissão · {n} amigos ({relay_viewers} no relé)")
+        format!(
+            "Esta transmissão · {} ({relay_viewers} via servidor)",
+            friends(n)
+        )
     } else {
-        format!("Esta transmissão · {n} amigos, direto")
+        format!("Esta transmissão · {}", friends(n))
     }
 }
 
@@ -111,13 +123,13 @@ impl App {
                 ),
                 _ => (
                     "Monitor".into(),
-                    "O seletor do sistema pergunta qual tela".into(),
+                    "O sistema pergunta qual tela ao iniciar".into(),
                 ),
             },
             #[cfg(target_os = "linux")]
             SourceChoice::Window(_) => (
                 "Uma janela".into(),
-                "Escolha no seletor do sistema ao iniciar".into(),
+                "O sistema pergunta qual janela ao iniciar".into(),
             ),
             #[cfg(windows)]
             SourceChoice::Monitor(i) => {
@@ -237,14 +249,14 @@ impl App {
             let sel = self.cfg.source == SourceChoice::Monitor(i);
             let (title, mut sub) = if *w == 0 {
                 (
-                    "Monitor (escolher no portal)".to_string(),
-                    "O seletor do sistema pergunta qual tela".to_string(),
+                    "Monitor (escolher ao iniciar)".to_string(),
+                    "O sistema pergunta qual tela ao iniciar".to_string(),
                 )
             } else {
                 (name.clone(), format!("{w}×{h}"))
             };
             if crate::capture::has_saved_selection(&self.cfg, m) {
-                sub.push_str(" · seleção salva");
+                sub.push_str(" · escolha salva");
             }
             let thumb = match self.thumbs.get(i).and_then(|t| t.as_ref()) {
                 Some(t) => Thumb::Tex(t),
@@ -257,19 +269,11 @@ impl App {
         let is_win = matches!(self.cfg.source, SourceChoice::Window(_));
         let win = crate::capture::portal_window_source();
         let sub = if crate::capture::has_saved_selection(&self.cfg, &win) {
-            "Só o jogo ou um app · seleção salva"
+            "Só o jogo ou um app · escolha salva"
         } else {
-            "Só o jogo ou um app · escolha no seletor"
+            "Só o jogo ou um app · escolha ao iniciar"
         };
-        if source_row(
-            ui,
-            is_win,
-            "Uma janela (escolher no seletor)",
-            sub,
-            Thumb::Placeholder(I_WINDOW),
-        )
-        .clicked()
-        {
+        if source_row(ui, is_win, "Uma janela", sub, Thumb::Placeholder(I_WINDOW)).clicked() {
             self.cfg.source = SourceChoice::Window("portal".into());
         }
         self.webcam_choice(ui);
@@ -278,8 +282,8 @@ impl App {
             !self.cfg.screencast_tokens.is_empty() || self.cfg.screencast_window_token.is_some();
         if saved {
             ui.add_space(6.0);
-            if ghost(ui, "Esquecer seleções salvas", 28.0)
-                .on_hover_text("O seletor do sistema volta a perguntar a tela na próxima vez")
+            if ghost(ui, "Esquecer escolhas salvas", 28.0)
+                .on_hover_text("O sistema volta a perguntar qual tela na próxima vez")
                 .clicked()
             {
                 crate::capture::forget_selections(&mut self.cfg);
@@ -314,9 +318,9 @@ impl App {
             };
         }
         let hint = match sel {
-            0 if self.discord => "Sistema sem o Discord: sua voz do Discord não vaza.",
+            0 if self.discord => "Todo o som do PC, menos o Discord. A conversa de vocês não vaza.",
             0 => "Tudo o que você ouve no PC.",
-            1 => "Só o som dos apps e jogos abertos, ex.: o jogo e a música.",
+            1 => "Só o som dos apps que você escolher, como o jogo e a música.",
             _ => "Só vídeo, sem som.",
         };
         ui.label(muted(hint, 12.5));
@@ -397,7 +401,7 @@ impl App {
             }
             super::AudioHint::Unavailable if matches!(self.cfg.source, SourceChoice::Window(_)) => {
                 ui.label(muted(
-                    "Este app não tem áudio próprio agora. Pode deixar no sistema ou escolher outro na lista.",
+                    "Este app não está tocando som agora. Deixe em Sistema ou escolha outro app.",
                     12.0,
                 ));
             }
@@ -417,9 +421,9 @@ impl App {
         ui.horizontal(|ui| {
             let mut custom = self.cfg.custom_kbps > 0;
             if ui
-                .checkbox(&mut custom, "Bitrate próprio")
+                .checkbox(&mut custom, "Ajustar na mão")
                 .on_hover_text(
-                    "Mantém a resolução e os fps do preset e usa o bitrate que você escolher.",
+                    "Quanto maior o número, melhor a imagem e mais internet ela usa. A resolução e os fps não mudam.",
                 )
                 .changed()
             {
@@ -438,13 +442,13 @@ impl App {
                 }
             } else {
                 ui.label(muted(
-                    format!("{:.1} Mbps do preset", preset_kbps as f32 / 1000.0),
+                    format!("{:.1} Mbps (automático)", preset_kbps as f32 / 1000.0),
                     12.5,
                 ));
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Seu upload").size(13.0));
+            ui.label(RichText::new("Sua internet (upload)").size(13.0));
             let r = ui.add(
                 egui::DragValue::new(&mut self.cfg.upload_mbps)
                     .range(0.0..=2000.0)
@@ -459,7 +463,7 @@ impl App {
                 ui.label(muted("medindo…", 13.0));
             } else if ghost(ui, "Medir", 30.0)
                 .on_hover_text(
-                    "Mede o upload agora. O app usa para dividir a banda entre os amigos.",
+                    "Testa a velocidade de envio da sua internet, para o app dividir bem entre os amigos.",
                 )
                 .clicked()
             {
@@ -480,13 +484,13 @@ impl App {
             ui.horizontal(|ui| {
                 slots(ui, fits, max);
                 ui.label(muted(
-                    format!("Cabe {fits} de {max} amigos a {per:.1} Mbps"),
+                    format!("Sua internet aguenta {fits} de {max} amigos nesta qualidade"),
                     12.5,
                 ));
             });
         } else {
             ui.label(muted(
-                "Upload desconhecido: o app ajusta pela rede. Clique em Medir.",
+                "Clique em Medir para saber quantos amigos sua internet aguenta.",
                 12.5,
             ));
         }
@@ -495,8 +499,8 @@ impl App {
     /// Capture & Instant Replay options (separated from video bitrate/quality).
     pub(super) fn capture_and_replay(&mut self, ui: &mut egui::Ui) {
         if ui
-            .checkbox(&mut self.cfg.cursor, "Mostrar cursor do mouse")
-            .on_hover_text("Desative se quiser ocultar a seta do mouse ao transmitir")
+            .checkbox(&mut self.cfg.cursor, "Mostrar o mouse")
+            .on_hover_text("Desligue para esconder a seta do mouse na transmissão")
             .changed()
         {
             self.cfg.save();
@@ -505,7 +509,7 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Replay (MP4)").size(13.0));
+            ui.label(RichText::new("Replay").size(13.0));
             let mut rsel = match self.cfg.replay_secs {
                 0 => 0,
                 1..=45 => 1,
@@ -528,10 +532,10 @@ impl App {
                 .unwrap_or(0.0);
             if buffered > 0.0 {
                 format!(
-                    "Guarda os últimos segundos já codificados na RAM. Agora: {buffered:.0} s. Salve com Ctrl+Shift+R."
+                    "Guarda os últimos segundos da transmissão. Já dá para salvar {buffered:.0} s com Ctrl+Shift+R."
                 )
             } else {
-                "Guarda os últimos segundos já codificados na RAM (0% de custo extra na GPU). Salve com Ctrl+Shift+R."
+                "Guarda os últimos segundos da transmissão, sem pesar no jogo. Salve o vídeo com Ctrl+Shift+R."
                     .into()
             }
         });
@@ -624,13 +628,16 @@ impl App {
         #[cfg(target_os = "linux")]
         if self
             .defer_post(super::linux_ipc::PostStart::CopyLink {
-                toast: Some("Link copiado. Manda pro teu amigo.".into()),
+                toast: Some("Link copiado! Agora é só mandar para os amigos.".into()),
             })
             .is_none()
         {
             return;
         }
-        self.copy_live_link(ctx, Some("Link copiado. Manda pro teu amigo.".into()));
+        self.copy_live_link(
+            ctx,
+            Some("Link copiado! Agora é só mandar para os amigos.".into()),
+        );
     }
 
     fn foco_topbar(&mut self, ui: &mut egui::Ui, live: bool) {
@@ -652,7 +659,7 @@ impl App {
             } else {
                 chip(
                     ui,
-                    &format!("{I_LOCK}  Cifrado"),
+                    &format!("{I_LOCK}  Protegido"),
                     ok(),
                     Color32::from_rgba_unmultiplied(79, 214, 156, 28),
                 );
@@ -690,7 +697,7 @@ impl App {
                     let r = ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{I_LOCK}  Cifrado"))
+                                RichText::new(format!("{I_LOCK}  Protegido"))
                                     .size(11.0)
                                     .color(ok())
                                     .strong(),
@@ -748,7 +755,7 @@ impl App {
                                     ui.painter().rect_filled(r, 4, s3());
                                 });
                                 ui.add_space(8.0);
-                                ui.label(dt("O que vai pra tela?", 15.0));
+                                ui.label(dt("O que você quer mostrar?", 15.0));
                                 ui.add_space(6.0);
                                 let mut tab = match &self.cfg.source {
                                     SourceChoice::Window(_) => 1,
@@ -797,7 +804,7 @@ impl App {
                                         self.audio_picker(ui);
                                         ui.separator();
                                         if ui
-                                            .checkbox(&mut self.cfg.cursor, "Mostrar o cursor")
+                                            .checkbox(&mut self.cfg.cursor, "Mostrar o mouse")
                                             .changed()
                                         {
                                             self.cfg.save();
@@ -810,7 +817,7 @@ impl App {
                                         close = true;
                                     }
                                     let label = if self.share_pending() {
-                                        "Aguardando o seletor…".into()
+                                        "Escolha a tela na janela do sistema…".into()
                                     } else {
                                         format!("{I_BROADCAST}  Compartilhar {title}")
                                     };
@@ -891,16 +898,16 @@ impl App {
                                 ui.add_space(10.0);
                                 for (title, body) in [
                                     (
-                                        "A chave fica no link",
-                                        "Vai depois do #. O navegador nunca manda essa parte pra servidor nenhum.",
+                                        "O link é a chave",
+                                        "Só quem tem o link consegue abrir. A parte secreta dele nunca é enviada para servidor nenhum.",
                                     ),
                                     (
-                                        "Sinalização cifrada",
-                                        "O servidor próprio vê dados cifrados, o IP e o horário. Brokers MQTT ficam de reserva.",
+                                        "Ninguém no caminho vê sua tela",
+                                        "Pela internet, o vídeo sai do seu PC já criptografado e passa por um servidor nosso, que só repassa: não consegue ver a imagem nem ouvir o som. Se ele estiver fora do ar ou na rede local, vai direto para o seu amigo, também criptografado.",
                                     ),
                                     (
-                                        "Vídeo direto ou relé cifrado",
-                                        "Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto (DTLS-SRTP). Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P.",
+                                        "O que os servidores sabem",
+                                        "O endereço de internet (IP), o horário e a quantidade de dados. Nunca o conteúdo.",
                                     ),
                                 ] {
                                     ui.label(sb(title, 11.5));
@@ -911,14 +918,14 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.add(
                                         egui::Label::new(muted(
-                                            "Quem tem o link consegue assistir. Trata como senha.",
+                                            "Quem tem o link consegue assistir. Cuide dele como uma senha.",
                                             10.5,
                                         ))
                                         .wrap(),
                                     );
                                     if ghost(ui, "Novo link", 28.0)
                                         .on_hover_text(
-                                            "Gera um link novo e derruba quem está com o antigo",
+                                            "Cria um link novo. Quem está com o antigo perde o acesso.",
                                         )
                                         .clicked()
                                     {
@@ -998,7 +1005,7 @@ impl App {
                         keys_hint(ui, &["Ctrl", "Shift", "L"]);
                         ui.label(muted(
                             if pending {
-                                "aguardando o seletor do sistema…"
+                                "escolha a tela na janela do sistema…"
                             } else {
                                 "inicia e copia o link"
                             },
@@ -1105,7 +1112,7 @@ impl App {
                                 add_screen = true;
                             }
                             if ghost(ui, "Novo link", 32.0)
-                                .on_hover_text("Gera um link novo e derruba quem está com o antigo")
+                                .on_hover_text("Cria um link novo. Quem está com o antigo perde o acesso.")
                                 .clicked()
                             {
                                 do_restart = true;
@@ -1197,7 +1204,7 @@ impl App {
                             SignalHealth::Degraded { .. } => warn(),
                             SignalHealth::Reconnecting { .. } => live_tx(),
                         };
-                        let p2p = live_route_badge(relay_n, relay);
+                        let p2p = live_route_badge(connected, relay_n, relay);
                         ui.painter().text(
                             r.left_bottom() + vec2(12.0, -18.0),
                             Align2::LEFT_BOTTOM,
@@ -1215,19 +1222,19 @@ impl App {
                                     .inner_margin(Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("Reconectando sinalização…")
+                                            RichText::new("Reconectando…")
                                                 .size(11.5)
                                                 .strong()
                                                 .color(live_tx()),
                                         );
                                         ui.label(muted(
-                                            "Novos amigos só conseguem entrar quando o sinal voltar.",
+                                            "Quem já está assistindo continua. Novos amigos só entram quando a conexão voltar.",
                                             10.5,
                                         ));
                                     });
                                 ui.add_space(8.0);
                             }
-                            SignalHealth::Degraded { up, total } => {
+                            SignalHealth::Degraded { .. } => {
                                 egui::Frame::new()
                                     .fill(s2())
                                     .stroke(Stroke::new(1.0, warn()))
@@ -1235,9 +1242,9 @@ impl App {
                                     .inner_margin(Margin::symmetric(12, 7))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new(format!(
-                                                "Sinalização instável ({up}/{total} canais) — reconectando os demais…"
-                                            ))
+                                            RichText::new(
+                                                "Conexão instável, mas seus amigos ainda conseguem entrar.",
+                                            )
                                             .size(11.0)
                                             .color(warn()),
                                         );
@@ -1273,7 +1280,7 @@ impl App {
                                                     self.copy(ui, link);
                                                 }
                                                 if toggle(ui, self.qr_open, "QR", 28.0)
-                                                    .on_hover_text("Mostrar QR code para abrir no celular")
+                                                    .on_hover_text("Mostrar um QR code para abrir no celular")
                                                     .clicked()
                                                 {
                                                     self.qr_open = !self.qr_open;
@@ -1344,19 +1351,12 @@ impl App {
                             .inner_margin(Margin::symmetric(12, 9))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(sb("Entrega", 11.5));
+                                    ui.label(sb("Vagas", 11.5));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(muted(
-                                    if relay_n > 0 {
-                                        format!(
-                                            "{relay_n} no relé · {} direto · {connected} de {max}",
-                                            connected.saturating_sub(relay_n)
-                                        )
-                                    } else {
-                                        format!("Direto do teu PC · {connected} de {max}")
-                                    },
+                                    format!("{connected} de {max}"),
                                     11.0,
                                 ));
                                         },
@@ -1397,14 +1397,14 @@ impl App {
                         self.access(ui);
                         ui.add_space(4.0);
                         if peers.is_empty() {
-                            ui.label(muted("Ninguém ainda. Manda o link para os amigos.", 12.5));
+                            ui.label(muted("Ninguém ainda. Mande o link para os amigos.", 12.5));
                         } else {
                             ui.horizontal(|ui| {
                                 ui.label(sb(format!("Assistindo ({connected})"), 11.5));
                                 if relay_n > 0 {
                                     ui.label(muted(
                                         format!(
-                                            "· {} direto · {relay_n} no relé",
+                                            "· {} direto · {relay_n} via servidor",
                                             connected.saturating_sub(relay_n)
                                         ),
                                         10.5,
@@ -1424,9 +1424,9 @@ impl App {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
-                                        if ghost(ui, "Expulsar", 22.0)
+                                        if ghost(ui, "Remover", 22.0)
                                             .on_hover_text(format!(
-                                                "Expulsar {} e bloquear reentrada nesta transmissão",
+                                                "Remover {} desta transmissão",
                                                 p.name
                                             ))
                                             .clicked()
@@ -1443,14 +1443,14 @@ impl App {
                                         let via = if !p.connected {
                                             "conectando…".to_string()
                                         } else if is_relay {
-                                            "Relé".to_string()
+                                            "via servidor".to_string()
                                         } else {
                                             format!(
                                                 "{} · {}",
                                                 p.rtt_ms
                                                     .map(|r| format!("{r} ms"))
                                                     .unwrap_or("–".into()),
-                                                p.route
+                                                friendly_route(&p.route)
                                             )
                                         };
                                         ui.label(muted(via, 10.0));
@@ -1464,10 +1464,10 @@ impl App {
                             cur.hub.kick(id);
                             let msg = if is_relay {
                                 format!(
-                                    "{name} expulso da sala. Para cortar o relé imediatamente, clique em \"Novo link\"."
+                                    "Você removeu {name}, mas a imagem ainda pode estar chegando. Para cortar na hora, clique em \"Novo link\"."
                                 )
                             } else {
-                                format!("{name} expulso da transmissão.")
+                                format!("Você removeu {name} da transmissão.")
                             };
                             self.toasts.push((msg, std::time::Instant::now()));
                         }
@@ -1495,10 +1495,12 @@ mod copy_tests {
     use super::*;
 
     #[test]
-    fn live_copy_names_relay_and_never_claims_no_server() {
+    fn live_copy_is_plain_and_never_claims_no_server() {
         let samples = [
-            live_route_badge(0, None),
-            live_route_badge(2, Some((2, 3))),
+            live_route_badge(0, 0, None),
+            live_route_badge(1, 0, None),
+            live_route_badge(2, 2, Some((2, 3))),
+            live_route_badge(2, 2, Some((0, 3))),
             live_entrega_caption(2, 0, 5, 60.0, 6.0),
             live_entrega_caption(4, 1, 5, 60.0, 6.0),
             live_privacy_head(3, 0),
@@ -1507,14 +1509,19 @@ mod copy_tests {
         for s in &samples {
             let low = s.to_lowercase();
             assert!(!low.contains("nada passa"), "{s}");
-            assert!(!low.contains("sem relé"), "{s}");
+            assert!(!low.contains("sem servidor"), "{s}");
+            // End users don't know these words.
+            for jargon in ["relé", "sfu", "sframe", "p2p", "lan", "sinaliza", "viewer"] {
+                assert!(!low.contains(jargon), "{jargon}: {s}");
+            }
         }
-        assert_eq!(live_route_badge(0, None), "Direto · P2P");
-        assert!(live_route_badge(1, None).contains("Relé cifrado"));
-        assert!(live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("Na LAN, direto"));
-        assert!(!live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("4º"));
-        assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 no relé cifrado"));
-        assert!(live_privacy_head(4, 1).contains("no relé"));
+        assert_eq!(live_route_badge(0, 0, None), "Pronto para receber amigos");
+        assert_eq!(live_route_badge(1, 0, None), "Direto · protegido");
+        assert_eq!(live_route_badge(1, 1, None), "Via servidor · protegido");
+        assert!(live_entrega_caption(2, 0, 5, 60.0, 6.0).contains("5 amigos"));
+        assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 via servidor, 3 direto"));
+        assert!(live_privacy_head(4, 1).contains("1 via servidor"));
+        assert_eq!(live_privacy_head(1, 0), "Esta transmissão · 1 amigo");
     }
 
     #[test]
@@ -1529,9 +1536,12 @@ mod copy_tests {
             signal_health(Some((0, 3))),
             SignalHealth::Reconnecting { total: 3 }
         );
-        assert!(live_route_badge(0, Some((0, 3))).contains("reconectando"));
-        assert!(live_route_badge(1, Some((1, 3))).contains("instável (1/3)"));
-        assert!(live_route_badge(0, Some((3, 3))).contains("sinal 3/3"));
+        assert!(live_route_badge(1, 0, Some((0, 3))).contains("reconectando"));
+        assert!(live_route_badge(1, 1, Some((1, 3))).contains("instável"));
+        assert_eq!(
+            live_route_badge(1, 0, Some((3, 3))),
+            live_route_badge(1, 0, None)
+        );
     }
 
     #[test]

@@ -1029,6 +1029,17 @@ pub(super) fn call_button(
 }
 
 /// Icon + bold + muted facts in one row; only the bold part when narrow.
+/// Plain-language name for a `PeerInfo::route` / `WatchStats::route` label. The technical labels
+/// stay as they are because `connections.csv` records them.
+pub(super) fn friendly_route(route: &str) -> &'static str {
+    match route {
+        "" => "conectado",
+        "rede local" => "direto na rede local",
+        r if r == crate::rtc::RELAY_ROUTE => "via servidor",
+        _ => "direto",
+    }
+}
+
 pub(super) fn facts_row(ui: &mut egui::Ui, items: &[(&str, &str, &str)]) {
     let full = ui.available_width() > 720.0;
     ui.spacing_mut().item_spacing.x = 6.0;

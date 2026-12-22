@@ -30,11 +30,11 @@ pub enum Link {
 pub fn parse_link(s: &str) -> Result<Link> {
     let s = s.trim();
     if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        anyhow::bail!("Link inválido.");
+        anyhow::bail!("Esse link não funciona. Confira se copiou ele inteiro.");
     }
     let (base, frag) = s
         .split_once('#')
-        .context("Esse link não parece do instScreen (falta o código da sala).")?;
+        .context("Esse link não parece ser do instScreen. Confira se copiou ele inteiro.")?;
     let kv = |k: &str| {
         frag.split('&')
             .find_map(|p| p.strip_prefix(&format!("{k}=")))
@@ -43,20 +43,20 @@ pub fn parse_link(s: &str) -> Result<Link> {
     let token = kv("k")
         .filter(|t| !t.is_empty())
         .or_else(|| kv("t").filter(|t| !t.is_empty()))
-        .context("Link incompleto: falta o código da sala.")?;
+        .context("O link está incompleto. Peça para seu amigo copiar e mandar de novo.")?;
     if let Some(room) = kv("s") {
         if room.is_empty() || (!base.starts_with("https://") && !base.starts_with("http://")) {
-            anyhow::bail!("Link inválido.");
+            anyhow::bail!("Esse link não funciona. Confira se copiou ele inteiro.");
         }
         return Ok(Link::Internet { room, token });
     }
     let addr = base
         .strip_prefix("http://")
-        .context("Link de rede local inválido.")?
+        .context("Esse link de rede local não funciona. Confira se copiou ele inteiro.")?
         .trim_end_matches('/')
         .to_string();
     if addr.is_empty() {
-        anyhow::bail!("Link de rede local inválido.");
+        anyhow::bail!("Esse link de rede local não funciona. Confira se copiou ele inteiro.");
     }
     Ok(Link::Lan { addr, token })
 }
@@ -238,9 +238,7 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
     loop {
         let attempt = match session(ctx, link, name, brokers, signal_url) {
             Err((End::Ice { .. }, false)) if matches!(link, Link::Internet { .. }) => {
-                ctx.set(Phase::Connecting(
-                    "Conexão direta falhou. Tentando relé cifrado…".into(),
-                ));
+                ctx.set(Phase::Connecting("Tentando outro caminho…".into()));
                 let token = match link {
                     Link::Internet { token, .. } | Link::Lan { token, .. } => token.as_str(),
                 };
@@ -280,31 +278,37 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
 pub(crate) fn end_phase(e: End, link: &Link) -> Phase {
     let (title, text) = match e {
         End::Refused(t) | End::Wait(t) => ("Não deu para entrar".into(), t),
-        End::Signal(detail) => (
-            "Não foi possível falar com quem transmite".into(),
-            match link {
-                Link::Internet { .. } => format!(
-                    "O serviço de sinalização não respondeu. A transmissão pode ter parado, ou o link é antigo. ({detail})"
-                ),
-                Link::Lan { .. } => format!("O PC de quem transmite não respondeu nesta rede. ({detail})"),
-            },
-        ),
+        End::Signal(detail) => {
+            eprintln!("[watch] sem resposta: {detail}");
+            (
+                "Não encontramos a transmissão".into(),
+                match link {
+                    Link::Internet { .. } => {
+                        "Ela pode ter acabado, ou o link é antigo. Peça um link novo para seu amigo."
+                    }
+                    Link::Lan { .. } => {
+                        "O PC do seu amigo não respondeu. Vocês precisam estar na mesma rede (o mesmo Wi-Fi, por exemplo)."
+                    }
+                }
+                .into(),
+            )
+        }
         End::Ice {
             local_v6,
             remote_v6,
         } => (
             "Não foi possível conectar".into(),
             match (local_v6, remote_v6) {
-                (true, true) => "A conexão direta entre as duas redes foi bloqueada (firewall do Windows, antivírus ou firewall IPv6 do roteador, mesmo com IPv6 nos dois lados). Confira o firewall nos dois PCs.",
-                (false, true) => "Seu PC/roteador está sem IPv6 (quem transmite tem), e o CGNAT/NAT da operadora bloqueou a conexão direta por IPv4. Ative o IPv6 no seu roteador.",
-                (true, false) => "Quem transmite está sem IPv6 (seu PC tem), e o CGNAT/NAT da operadora bloqueou a conexão direta por IPv4. Quem transmite precisa ativar o IPv6 no roteador.",
-                (false, false) => "Nenhum dos dois lados tem IPv6, e a conexão direta por IPv4 foi bloqueada (CGNAT, firewall ou NAT restritivo). Os dois lados precisam ativar o IPv6 no roteador.",
+                (true, true) => "Alguma coisa bloqueou a conexão, provavelmente o firewall ou o antivírus. Libere o instScreen nos dois PCs e tente de novo.",
+                (false, true) => "Sua internet bloqueou a conexão. Tente outra rede, como o 4G do celular, ou ative o IPv6 no seu roteador.",
+                (true, false) => "A internet de quem transmite bloqueou a conexão. Peça para essa pessoa tentar outra rede ou ativar o IPv6 no roteador.",
+                (false, false) => "Não achamos um caminho entre vocês. Tente outra rede, como o 4G do celular. Se não der, ativem o IPv6 no roteador dos dois lados.",
             }
             .into(),
         ),
         End::Dropped | End::Stopped => (
             "A transmissão terminou".into(),
-            "Quem transmite parou, te removeu da sala, ou a conexão caiu.".into(),
+            "Quem transmite parou, removeu você ou ficou sem conexão.".into(),
         ),
     };
     Phase::Ended { title, text }
@@ -420,7 +424,7 @@ fn session(
     if ctx.stop.load(Relaxed) {
         return Err((End::Stopped, false));
     }
-    ctx.set(Phase::Connecting("Abrindo conexão direta…".into()));
+    ctx.set(Phase::Connecting("Quase lá…".into()));
     run(
         ctx,
         rtc,
@@ -444,7 +448,7 @@ fn sfu_play(
     let Link::Internet { room, token } = link else {
         return Err((End::Signal("relé só na internet".into()), false));
     };
-    ctx.set(Phase::Connecting("Abrindo relé cifrado…".into()));
+    ctx.set(Phase::Connecting("Conectando pelo servidor…".into()));
     let minted = match host_minted {
         Some(h)
             if h.get("sessionId").and_then(|v| v.as_str()).is_some()
@@ -932,9 +936,9 @@ mod tests {
             Phase::Ended { text, .. } => text,
             other => panic!("unexpected phase: {other:?}"),
         };
-        assert!(msg(true, true).contains("IPv6 nos dois lados"));
-        assert!(msg(false, true).contains("Seu PC/roteador está sem IPv6"));
-        assert!(msg(true, false).contains("Quem transmite está sem IPv6"));
-        assert!(msg(false, false).contains("Nenhum dos dois lados tem IPv6"));
+        assert!(msg(true, true).contains("firewall"));
+        assert!(msg(false, true).contains("Sua internet"));
+        assert!(msg(true, false).contains("internet de quem transmite"));
+        assert!(msg(false, false).contains("dois lados"));
     }
 }
