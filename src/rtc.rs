@@ -395,7 +395,9 @@ impl Hub {
         if has_name(&self.banned.lock().unwrap(), &name)
             || self.banned_ids.lock().unwrap().iter().any(|b| b == cid)
         {
-            return Err("Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into());
+            return Err(
+                "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
+            );
         }
         let _one_at_a_time = self.admit_lock.lock().unwrap();
         // A viewer coming back does not take a second seat (at most one per list, so repeating an

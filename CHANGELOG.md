@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.12.8
 
-Relay hardening. Deploy order: SFU, then Worker, then pages and app
+Relay hardening and plain language in the app and pages. Deploy order: SFU, then Worker, then pages and app
 ([DEPLOY.md](DEPLOY.md)).
 
 - **The native app now sends video through the relay.** The publisher waited for
@@ -24,6 +24,8 @@ Relay hardening. Deploy order: SFU, then Worker, then pages and app
   message instead of freezing it, and a dead signaling connection is noticed.
 - Rate limits are per IP address across all rooms, and the relay budget counts
   the traffic really sent.
+- The app and web pages use everyday words instead of networking terms, and error
+  messages say what to do next.
 - The privacy statement names the real relay (own server, Hostinger São Paulo).
 
 Known limits: over the public MQTT fallback, someone with the link can still
