@@ -827,7 +827,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.equal(/lp-tab">Servidor|Servidor no navegador/.test(landingHtml), false, "landing must not show the Servidor tab");
   assert.equal(INDEX_HTML.includes("13 MB"), false, "landing must not keep the stale 13 MB .exe size");
   assert.match(INDEX_HTML, /data-exe-size/);
-  assert.match(INDEX_HTML, /data-release>v0\.12\.10</);
+  assert.match(INDEX_HTML, /data-release>v0\.12\.11</);
   assert.match(
     INDEX_HTML,
     /data-dl-primary href="https:\/\/github.com\/eduardotai\/instscreen\/releases\/latest\/download\/instscreen-setup\.exe"/,
@@ -881,7 +881,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(TRANSMITIR_HTML, /href="privacidade.html"/);
 
   const changelog = fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-  assert.match(changelog, /^## v0\.12\.10/m);
+  assert.match(changelog, /^## v0\.12\.11/m);
   assert.match(changelog, /^## v0\.12\.5/m);
   assert.match(changelog, /^## v0\.12\.2/m);
   assert.match(changelog, /^## v0\.12\.1/m);
@@ -908,7 +908,7 @@ test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex 
   assert.match(iss, /OutputBaseFilename=instscreen-setup/);
   assert.match(iss, /\{localappdata\}\\instScreen/);
   assert.match(iss, /SetupIconFile=instscreen\.ico/);
-  assert.match(iss, /MyAppVersion "0\.12\.10"/);
+  assert.match(iss, /MyAppVersion "0\.12\.11"/);
 
   const privacyHtml = fs.readFileSync(path.join(WEB_DIR, "privacidade.html"), "utf8");
   assert.match(privacyHtml, /lp-ver">v0\.12</);

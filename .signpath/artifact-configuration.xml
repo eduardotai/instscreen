@@ -10,7 +10,7 @@ the single file inside:
 
 original-filename is not pinned: both binaries must keep ProductName "instScreen"
 and ProductVersion/FileVersion equal to the tag (the ${version} parameter).
-  - build.rs sets those fields on instscreen.exe from CARGO_PKG_VERSION (e.g. "0.12.10")
+  - build.rs sets those fields on instscreen.exe from CARGO_PKG_VERSION (e.g. "0.12.11")
   - packaging/windows/instscreen.iss sets them on instscreen-setup.exe from AppVersion
 Paste this as a Custom artifact configuration in the SignPath project (or keep it as
 the default) before tagging a release that signs the installer.
