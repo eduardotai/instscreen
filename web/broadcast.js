@@ -214,9 +214,10 @@
       let link = `${base}#s=${room}&k=${token}&t=${token}`;
       if (customBrokers.length === 1) link += `&b=${encodeURIComponent(customBrokers[0])}`;
 
-      const peers = new Map(); // id -> { id, name, cid, pc, videoSender, connected, discTimer }
+      const peers = new Map(); // id -> { id, name, cid, pc, videoSender, connected, discTimer, handshakeTimer }
       let stopped = false;
       let sfuPc = null;
+      let sfuDiscTimer = null;
       let sfuOk = false;
       const sigUrl = (typeof window.SIGNAL_URL === "string" && window.SIGNAL_URL) || "wss://sinal.instscreen.com.br";
       if (window.instscreenSfu) {
@@ -238,6 +239,8 @@
       const dropPublisher = () => {
         const pc = sfuPc;
         sfuPc = null;
+        clearTimeout(sfuDiscTimer);
+        sfuDiscTimer = null;
         if (pc) { try { pc.onconnectionstatechange = null; pc.close(); } catch {} }
       };
 
@@ -300,13 +303,13 @@
           });
           if (stopped) throw new Error("transmissão encerrada");
           setSenderLimits(vt.sender, preset.kbps * 1000);
-          let discTimer = null;
           pc.onconnectionstatechange = () => {
             const st = pc.connectionState;
-            clearTimeout(discTimer);
+            clearTimeout(sfuDiscTimer);
+            sfuDiscTimer = null;
             if (st === "failed" || st === "closed") publisherLost(pc);
             else if (st === "disconnected") {
-              discTimer = setTimeout(() => { if (pc.connectionState !== "connected") publisherLost(pc); }, 5000);
+              sfuDiscTimer = setTimeout(() => { sfuDiscTimer = null; if (pc.connectionState !== "connected") publisherLost(pc); }, 5000);
             }
           };
           sfuPc = pc;
@@ -461,6 +464,7 @@
         const p = peers.get(id);
         if (!p) return;
         clearTimeout(p.discTimer);
+        clearTimeout(p.handshakeTimer);
         peers.delete(id);
         try { p.pc.onconnectionstatechange = null; p.pc.close(); } catch {}
         lastStats.viewers = viewersList().length;
@@ -560,7 +564,7 @@
         }
         const id = ++peerSeq;
         const pc = new RTCPeerConnection({ iceServers: ICE });
-        const peer = { id, name, cid, pc, videoSender: null, connected: false, discTimer: null };
+        const peer = { id, name, cid, pc, videoSender: null, connected: false, discTimer: null, handshakeTimer: null };
         peers.set(id, peer);
         seated();
 
@@ -569,6 +573,8 @@
           if (st === "connected") {
             clearTimeout(peer.discTimer);
             peer.discTimer = null;
+            clearTimeout(peer.handshakeTimer);
+            peer.handshakeTimer = null;
             if (!peer.connected) {
               peer.connected = true;
               lastStats.viewers = viewersList().length;
@@ -618,10 +624,13 @@
           await waitGathering(pc, 2500);
           applyBitrates();
           // Clean up un-connected peers after 25s so failed handshakes never leak slots.
-          setTimeout(() => {
-            const cur = peers.get(id);
-            if (cur && !cur.connected) removePeer(id);
-          }, 25000);
+          if (!stopped && !peer.connected && peers.get(id) === peer) {
+            peer.handshakeTimer = setTimeout(() => {
+              peer.handshakeTimer = null;
+              const cur = peers.get(id);
+              if (cur && !cur.connected) removePeer(id);
+            }, 25000);
+          }
           return { answer: { type: "answer", sdp: pc.localDescription.sdp } };
         } catch (e) {
           removePeer(id);
