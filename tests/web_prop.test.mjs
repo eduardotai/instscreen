@@ -1431,10 +1431,10 @@ test("relay viewer shows the stream when it connects before the host's reply", a
     $: () => ({ play: async () => {} }), show: s => shown.push(s), supportsSframe: () => true, relayFail: e => { throw e; },
     ROOM: "r", TOKEN: "t", VIEWER_ID: "v", ICE: [], CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {},
     MediaStream: class {}, waitGathering: async () => {}, startStats: () => shown.push("stats"),
-    setTimeout: () => 1, clearTimeout: () => {},
+    setTimeout: () => 1, clearTimeout: () => {}, restarting: () => false,
     RTCPeerConnection: class {
       connectionState = "new"; localDescription = { type: "answer", sdp: "x" };
-      async setRemoteDescription() {} async createAnswer() {} async setLocalDescription() {}
+      getReceivers() { return []; } async setRemoteDescription() {} async createAnswer() {} async setLocalDescription() {}
     },
   });
   ctx.window = { instscreenSfu: {}, instscreenE2ee: { sframeRtcConfig: () => ({}), e2eeWorker: () => ({}) },
@@ -1443,6 +1443,69 @@ test("relay viewer shows the stream when it connects before the host's reply", a
     + extractFunction(INDEX_HTML, "connectSfu").replace(/^(async )?function/, "async function") + "; this.connectSfu = connectSfu;", ctx);
   await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: {} });
   assert.deepEqual(shown, ["connecting", "stage", "stats"]);
+});
+
+test("relay goodbye brings the viewer back at once, and an old connection's goodbye does nothing", async () => {
+  const timers = [], pcs = [];
+  let clock = 0;
+  const ctx = vm.createContext({
+    $: () => ({ play: async () => {} }), show: () => {}, supportsSframe: () => true, fail: t => { throw new Error(t); },
+    ROOM: "r", TOKEN: "t", VIEWER_ID: "v", ICE: [], CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {}, myName: "Ana",
+    MediaStream: class {}, waitGathering: async () => {}, startStats: () => {}, performance: { now: () => clock },
+    setTimeout: (f, ms) => timers.push(ms), clearTimeout: () => {},
+    RTCPeerConnection: class {
+      connectionState = "connected"; localDescription = { type: "answer", sdp: "x" };
+      dtls = Object.assign(new EventTarget(), { state: "connected" });
+      constructor() { pcs.push(this); }
+      getReceivers() { return [{ transport: this.dtls }]; }
+      goodbye() { this.dtls.state = "closed"; this.dtls.dispatchEvent(new Event("statechange")); }
+      async setRemoteDescription() {} async createAnswer() {} async setLocalDescription() {}
+    },
+  });
+  ctx.window = { instscreenSfu: {}, instscreenE2ee: { sframeRtcConfig: () => ({}), e2eeWorker: () => ({}) }, relaySignal: async () => ({ ok: true }) };
+  vm.runInContext("var pc, viaRelay, sfuWorker, relayWatch, giveUpTimer, discTimer, statTimer, retryTimer, retries = 0, everConnected = true;"
+    + "var goodbyeAt = -Infinity, restartTries = 0, direct = 0; function connect(n, o) { if (o && o.forceP2p) direct++; } function cleanup() { pc = null; }"
+    + INDEX_HTML.match(/const RESTART_WINDOW[^\n]*\nconst restarting[^\n]*\n/)[0]
+    + ["relayFail", "comeBack", "goodbye", "ended"].map(f => extractFunction(INDEX_HTML, f)).join("\n") + "\nasync " + extractFunction(INDEX_HTML, "connectSfu"), ctx);
+  const join = async live => {
+    await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: {} });
+    ctx.relayWatch.live = live;
+    return pcs.at(-1);
+  };
+  const waited = () => timers.splice(0);
+
+  const first = await join(true);
+  assert.deepEqual(waited(), [15000]);
+  first.goodbye();
+  const [quick, ...more] = waited();
+  assert.ok(quick >= 100 && quick <= 400 && !more.length, "back at once, not everyone in the same instant");
+  assert.equal(ctx.retries, 0, "an extra try: the usual ones are still there");
+
+  // Someone else removed right after.
+  clock = 1000;
+  const second = await join(true);
+  assert.deepEqual(waited(), [5000], "a session that ended before we got there cannot tell us");
+  first.goodbye();
+  assert.deepEqual(waited(), [], "the old connection does not end the new one");
+  second.goodbye();
+  assert.deepEqual(waited(), [2000]);
+  // And again while coming back, or the relay refuses us: it stays the way.
+  (await join(false)).goodbye();
+  assert.deepEqual(waited(), [5000, 2000]);
+  ctx.window.relaySignal = async () => ({ error: "x" });
+  await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: {} });
+  assert.deepEqual(waited(), [4000]);
+  assert.equal(ctx.direct, 0);
+  // Not coming back: a direct connection, as before.
+  clock = 20000;
+  await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: {} });
+  assert.equal(ctx.direct, 1);
+  ctx.window.relaySignal = async () => ({ ok: true });
+
+  // Never had a picture: try a direct connection, as when no video arrives.
+  ctx.everConnected = false; ctx.diag = {};
+  (await join(false)).goodbye();
+  assert.equal(ctx.direct, 2);
 });
 
 test("every page's scripts load together, as in a real browser", async () => {

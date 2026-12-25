@@ -174,6 +174,8 @@ pub(crate) enum End {
     },
     /// The relay did not work out this time: try a direct connection.
     Relay(String),
+    /// The relay said goodbye: the stream is most likely restarting (someone was removed).
+    Goodbye,
     Dropped,
     Stopped,
 }
@@ -233,10 +235,61 @@ pub(crate) fn step_watch_retry(
     RetryStep::Retry(*retries)
 }
 
+/// How long a stream that restarts (someone was removed) may take to settle.
+const RESTART_WINDOW: Duration = Duration::from_secs(10);
+
+/// The relay said goodbye while we were watching: the stream is restarting, and will be back in a
+/// moment. After silence we know nothing, so none of this applies.
+#[derive(Default)]
+pub(crate) struct Restart {
+    /// Last goodbye.
+    at: Option<Instant>,
+    /// Failed tries since then.
+    tries: u64,
+}
+
+impl Restart {
+    fn recent(&self, now: Instant) -> bool {
+        self.at.is_some_and(|t| now - t < RESTART_WINDOW)
+    }
+
+    /// Pause before asking for the relay again; None: the usual rules. These tries come on top of
+    /// the usual ones, which start over as after any drop.
+    pub(crate) fn step(
+        &mut self,
+        res: &std::result::Result<(), (End, bool)>,
+        ever_live: &mut bool,
+        retries: &mut u64,
+        now: Instant,
+    ) -> Option<Duration> {
+        let recent = self.recent(now);
+        match res {
+            Err((End::Goodbye, true)) => {
+                (*ever_live, *retries) = (true, 0);
+                (self.at, self.tries) = (Some(now), 0);
+                // Everyone gets the goodbye at once: not all back in the same instant. Several
+                // people removed in a row: give it time, each return is a new relay session.
+                Some(Duration::from_millis(match recent {
+                    true => 2000,
+                    false => rand::random_range(100..400),
+                }))
+            }
+            // Again while we were coming back. The relay is still the way: everyone going direct
+            // would be one upload each for the host.
+            Err((End::Goodbye | End::Relay(_), false)) if recent && *ever_live => {
+                self.tries += 1;
+                Some(Duration::from_secs(2 * self.tries))
+            }
+            _ => None,
+        }
+    }
+}
+
 fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url: &str) {
     // Network blip: reconnect by ourselves a few times before showing the end screen (CP6).
     let mut retries = 0u64;
     let mut ever_live = false;
+    let mut restart = Restart::default();
     let cid = crate::session::random_id(16);
     loop {
         let who = Who {
@@ -245,11 +298,20 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
             cid: &cid,
             brokers,
             signal_url,
+            restarting: restart.recent(Instant::now()),
         };
-        let attempt = match session(ctx, &who, false) {
+        let res = session(ctx, &who, false);
+        if let Some(d) = restart.step(&res, &mut ever_live, &mut retries, Instant::now()) {
+            ctx.set(Phase::Connecting("Conexão caiu. Reconectando…".into()));
+            if !pause(ctx, d) {
+                return;
+            }
+            continue;
+        }
+        let attempt = match res {
             // Relay offered but no video came through: ask for a direct connection once.
-            Err((End::Relay(e), false)) => {
-                eprintln!("[watch] relé: {e}");
+            Err((e @ (End::Relay(_) | End::Goodbye), false)) => {
+                eprintln!("[watch] relé: {e:?}");
                 session(ctx, &who, true)
             }
             Err((ice @ End::Ice { .. }, false)) if matches!(link, Link::Internet { .. }) => {
@@ -260,7 +322,7 @@ fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url
                     Ok(res) if res["relay"].as_bool() == Some(true) => {
                         match sfu_play(ctx, &who, &res) {
                             // Neither way works: the network explanation is the useful one.
-                            Err((End::Relay(_), false)) => Err((ice, false)),
+                            Err((End::Relay(_) | End::Goodbye, false)) => Err((ice, false)),
                             other => other,
                         }
                     }
@@ -321,7 +383,7 @@ pub(crate) fn end_phase(e: End, link: &Link) -> Phase {
             }
             .into(),
         ),
-        End::Dropped | End::Stopped => (
+        End::Goodbye | End::Dropped | End::Stopped => (
             "A transmissão terminou".into(),
             "Quem transmite parou, removeu você ou ficou sem conexão.".into(),
         ),
@@ -394,6 +456,8 @@ struct Who<'a> {
     cid: &'a str,
     brokers: &'a [String],
     signal_url: &'a str,
+    /// The stream is restarting (see `Restart`).
+    restarting: bool,
 }
 
 impl Who<'_> {
@@ -478,12 +542,17 @@ struct RelayMedia {
     cryptor: crate::media::e2ee::FrameCryptor,
     /// The host always sends video, even for a still screen, so silence means a dead connection.
     heartbeat: bool,
+    /// Longest wait for the connection itself.
+    connect_limit: Duration,
 }
 
 /// No video for this long on a relay whose host promised a heartbeat (5 frames/s when still).
 const RELAY_SILENCE: Duration = Duration::from_secs(6);
 /// The first picture may take longer (keyframe request, slow link).
 const RELAY_FIRST_VIDEO: Duration = Duration::from_secs(15);
+/// While the stream restarts, a session can end before we connect to it, and then nobody can tell
+/// us. Better to ask for another one soon.
+const RELAY_RESTART_CONNECT: Duration = Duration::from_secs(5);
 
 /// Did the relay stop delivering? `since`: last good video, or when we connected if none yet.
 fn relay_stalled(got_video: bool, heartbeat: bool, since: Duration) -> bool {
@@ -553,6 +622,10 @@ fn sfu_play(
     let relay = RelayMedia {
         cryptor: crate::media::e2ee::FrameCryptor::new(minted["mk"].as_str().unwrap_or(token)),
         heartbeat: minted["hb"].as_u64().is_some_and(|v| v >= 1),
+        connect_limit: match who.restarting {
+            true => RELAY_RESTART_CONNECT,
+            false => RELAY_FIRST_VIDEO,
+        },
     };
     match run(ctx, rtc, sockets, None, None, false, false, Some(relay)) {
         Err((End::Ice { .. } | End::Dropped | End::Signal(_), false)) => {
@@ -575,6 +648,9 @@ fn run(
 ) -> std::result::Result<(), (End, bool)> {
     let sframe = relay.is_some();
     let heartbeat = relay.as_ref().is_some_and(|r| r.heartbeat);
+    let connect_limit = relay
+        .as_ref()
+        .map_or(Duration::from_secs(20), |r| r.connect_limit);
     let cryptor = relay.map(|r| r.cryptor);
     let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
     let sock_map: Vec<(SocketAddr, Arc<UdpSocket>)> = sockets
@@ -628,24 +704,14 @@ fn run(
     let mut last_video = started;
     let mut disconnected_at: Option<Instant> = None;
     let mut decoder_dead = false;
+    let mut goodbye = false;
     let mut have_picture = false;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut bytes = 0u64;
     let mut mark = Instant::now();
     let result = loop {
         if ctx.stop.load(Relaxed) {
-            rtc.disconnect();
-            while let Ok(out) = rtc.poll_output() {
-                match out {
-                    Output::Transmit(t) => {
-                        if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
-                            let _ = s.send_to(&t.contents, t.destination);
-                        }
-                    }
-                    Output::Timeout(_) => break,
-                    Output::Event(_) => {}
-                }
-            }
+            crate::rtc::hang_up(&mut rtc, sframe, &sock_map);
             break Err((End::Stopped, live));
         }
         let timeout = loop {
@@ -764,10 +830,16 @@ fn run(
                     ) => {
                         disconnected_at = None;
                     }
+                    // str0m does nothing more after this, not even notice the silence.
+                    Event::Closed => goodbye = true,
                     _ => {}
                 },
             }
         };
+        if goodbye {
+            let end = if sframe { End::Goodbye } else { End::Dropped };
+            break Err((end, live));
+        }
         let Some(timeout) = timeout else {
             break Err((
                 if connected {
@@ -795,21 +867,10 @@ fn run(
             ));
         }
         if sframe && connected && relay_stalled(live, heartbeat, last_video.elapsed()) {
-            rtc.disconnect();
-            while let Ok(out) = rtc.poll_output() {
-                match out {
-                    Output::Transmit(t) => {
-                        if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
-                            let _ = s.send_to(&t.contents, t.destination);
-                        }
-                    }
-                    Output::Timeout(_) => break,
-                    Output::Event(_) => {}
-                }
-            }
+            crate::rtc::hang_up(&mut rtc, sframe, &sock_map);
             break Err((End::Dropped, live));
         }
-        if !connected && started.elapsed() > Duration::from_secs(20) {
+        if !connected && started.elapsed() > connect_limit {
             break Err((
                 End::Ice {
                     local_v6,
@@ -1029,6 +1090,86 @@ mod tests {
             !relay_stalled(true, false, s(600)),
             "a browser host may be silent while the screen is still"
         );
+    }
+
+    /// Pauses (s) before each new try when nothing comes back, given how the picture was lost.
+    fn pauses(lost: End) -> Vec<u64> {
+        let (mut ever_live, mut retries, mut restart) = (false, 0, Restart::default());
+        let (now, mut res) = (Instant::now(), Err((lost, true)));
+        let mut out = vec![];
+        loop {
+            if let Some(d) = restart.step(&res, &mut ever_live, &mut retries, now) {
+                assert!(d.as_millis() >= 100 && d.as_millis() < 400, "{d:?}");
+                out.push(0);
+            } else {
+                match step_watch_retry(res, &mut ever_live, &mut retries) {
+                    RetryStep::Retry(n) => out.push(2 * n),
+                    _ => return out,
+                }
+            }
+            res = Err((End::Signal("nada".into()), false));
+        }
+    }
+
+    #[test]
+    fn a_goodbye_adds_a_quick_try_and_silence_changes_nothing() {
+        assert_eq!(pauses(End::Goodbye), [0, 2, 4, 6]);
+        assert_eq!(pauses(End::Dropped), [2, 4, 6]);
+    }
+
+    #[test]
+    fn a_stream_that_keeps_restarting_is_asked_less_often() {
+        let (mut ever_live, mut retries, mut restart) = (false, 2, Restart::default());
+        let t = Instant::now();
+        let mut step = |end, live, at| {
+            let at = t + Duration::from_secs(at);
+            let d = restart.step(&Err((end, live)), &mut ever_live, &mut retries, at);
+            d.map(|d| d.as_secs())
+        };
+        let refused = || End::Relay("x".into());
+        assert_eq!(step(End::Goodbye, false, 0), None, "first join: go direct");
+        assert_eq!(step(End::Goodbye, true, 0), Some(0));
+        // Someone else removed right after, then again while we were coming back.
+        assert_eq!(step(End::Goodbye, true, 1), Some(2));
+        assert_eq!(step(refused(), false, 3), Some(2));
+        assert_eq!(step(End::Goodbye, false, 5), Some(4));
+        // The relay is not coming back: the usual rules, which try a direct connection.
+        assert_eq!(step(refused(), false, 12), None);
+        assert_eq!(step(End::Goodbye, true, 30), Some(0), "settled long ago");
+        assert_eq!(retries, 0, "watching again starts the count over");
+    }
+
+    #[test]
+    fn viewer_notices_a_goodbye_at_once() {
+        for relay in [true, false] {
+            let (rtc, socket, video, audio, far) = crate::rtc::test_connection();
+            let ctx = Ctx {
+                phase: Arc::new(Mutex::new(Phase::Live)),
+                frame: Arc::default(),
+                stats: Arc::default(),
+                volume: Arc::default(),
+                stop: Arc::default(),
+                repaint: Arc::new(|| {}),
+            };
+            let media = relay.then(|| RelayMedia {
+                cryptor: crate::media::e2ee::FrameCryptor::new("t"),
+                heartbeat: true,
+                connect_limit: RELAY_FIRST_VIDEO,
+            });
+            let (tx, ended) = channel();
+            std::thread::spawn(move || {
+                let s = vec![Arc::into_inner(socket).unwrap()];
+                let (v, a) = (Some(video), Some(audio));
+                let _ = tx.send(run(&ctx, rtc, s, v, a, false, false, media));
+            });
+            let soon = Duration::from_secs(10);
+            assert_eq!(far.events.recv_timeout(soon), Ok("connected"));
+            std::thread::sleep(Duration::from_millis(300)); // our end finishes connecting
+            far.leave.store(true, Relaxed);
+            let end = ended.recv_timeout(Duration::from_secs(2)).expect("ended");
+            let want = if relay { End::Goodbye } else { End::Dropped };
+            assert_eq!(end, Err((want, !relay)));
+        }
     }
 
     #[test]
