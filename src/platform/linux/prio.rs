@@ -9,6 +9,12 @@ impl HighResTimer {
     }
 }
 
+/// Capture, encode, network and audio threads. Unlike Windows' BELOW_NORMAL, a niced thread always
+/// keeps a share of the CPU, so these stay behind the game here.
+pub fn streaming(role: &str) {
+    below_normal(role);
+}
+
 /// Lowers the *calling thread's* priority (nice 10) so the foreground game wins the CPU.
 pub fn below_normal(_role: &str) {
     // SAFETY: gettid has no preconditions; on Linux setpriority(PRIO_PROCESS, tid) affects that

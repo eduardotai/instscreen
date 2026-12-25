@@ -202,7 +202,7 @@ impl Cam {
         let thread = std::thread::Builder::new()
             .name("instscreen-webcam".into())
             .spawn(move || {
-                crate::prio::below_normal("Capture");
+                crate::prio::streaming("Capture");
                 let _com = ComGuard::init();
                 let _mf = match MfGuard::init() {
                     Ok(g) => g,

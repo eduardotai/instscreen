@@ -55,13 +55,29 @@ impl AudioMode {
 pub(crate) const RATE: u32 = 48_000;
 /// 20 ms at 48 kHz, per channel. Opus RTP timestamps advance by this each packet.
 pub(crate) const FRAME_SAMPLES: usize = 960;
-/// Max complete PCM frames kept in a WASAPI capture queue (2 × 20 ms). Above this the
-/// oldest whole frames are dropped so latency cannot grow past ~40 ms.
+/// Max complete PCM frames kept in a WASAPI capture queue (4 × 20 ms = 80 ms). Gives
+/// multi-app mixing (`cushion = 2` frames) and 20–30 ms device periods headroom so normal
+/// scheduler jitter never drops frames, while keeping worst-case capture delay bounded.
 #[cfg(any(windows, test))]
-pub(crate) const MAX_CAPTURE_FRAMES: usize = 2;
-/// In-flight Opus packets per peer (~40 ms). Extra packets are dropped, not queued: an
-/// unbounded mpsc lets audio pile up behind video writes and play late.
-pub(crate) const MAX_QUEUED_AUDIO: usize = 2;
+pub(crate) const MAX_CAPTURE_FRAMES: usize = 4;
+/// In-flight Opus packets per peer (4 × 20 ms = 80 ms). Absorbs brief peer-thread bursts
+/// (e.g. sending an IDR keyframe) without dropping audio, while capping delay.
+pub(crate) const MAX_QUEUED_AUDIO: usize = 4;
+/// How long capture must go without fresh audio from the OS before emitting comfort silence.
+/// Must exceed one 20 ms Opus frame plus typical WASAPI/PipeWire period & scheduler jitter
+/// (10.67 ms / 21.33 ms devices) so silence keepalive never chops active audio with zero-filled
+/// half-frames.
+pub(crate) const SILENCE_GRACE: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// True only when capture has been genuinely silent for [`SILENCE_GRACE`] and the next 20 ms
+/// keepalive tick is due.
+pub(crate) fn silence_keepalive_due(
+    now: std::time::Instant,
+    last_audio: std::time::Instant,
+    next_silence: std::time::Instant,
+) -> bool {
+    now >= next_silence && now.saturating_duration_since(last_audio) >= SILENCE_GRACE
+}
 #[cfg(any(windows, test))]
 const HNS_PER_SEC: i64 = 10_000_000;
 
@@ -263,9 +279,11 @@ mod sync_tests {
     }
 
     #[test]
-    fn trim_drops_oldest_frames_skips_rtp_and_caps_latency_at_40ms() {
+    fn trim_drops_oldest_frames_skips_rtp_and_caps_latency() {
         let need = 1920;
-        let mut q: Vec<f32> = (0..need * 5).map(|i| i as f32).collect();
+        let mut q: Vec<f32> = (0..need * (MAX_CAPTURE_FRAMES + 3))
+            .map(|i| i as f32)
+            .collect();
         let skipped = trim_capture_queue(&mut q, need);
         assert_eq!(skipped, (3 * FRAME_SAMPLES) as u64);
         assert_eq!(q.len(), need * MAX_CAPTURE_FRAMES);
@@ -278,15 +296,36 @@ mod sync_tests {
     }
 
     #[test]
+    fn silence_keepalive_waits_past_active_capture_jitter() {
+        let t0 = std::time::Instant::now();
+        let next = t0 + std::time::Duration::from_millis(20);
+        // Active audio arriving 2 ms late (22 ms after last emit) must NOT trigger silence.
+        assert!(!silence_keepalive_due(
+            t0 + std::time::Duration::from_millis(22),
+            t0 + std::time::Duration::from_millis(10),
+            next
+        ));
+        // Even 50 ms after the last OS buffer is still inside the grace window.
+        assert!(!silence_keepalive_due(
+            t0 + std::time::Duration::from_millis(50),
+            t0,
+            next
+        ));
+        // Once truly silent for >= SILENCE_GRACE and past `next`, keepalive fires.
+        assert!(silence_keepalive_due(t0 + SILENCE_GRACE, t0, next));
+    }
+
+    #[test]
     fn dropped_capture_frames_skip_rtp_by_whole_packets() {
         assert_eq!(rtp_skip_dropped_frames(0, FRAME_SAMPLES as u64), 0);
         assert_eq!(rtp_skip_dropped_frames(3, FRAME_SAMPLES as u64), 2880);
     }
 
     #[test]
-    fn audio_peer_queue_accepts_two_packets_then_drops() {
-        assert!(accept_audio_enqueue(0));
-        assert!(accept_audio_enqueue(1));
+    fn audio_peer_queue_accepts_up_to_cap_then_drops() {
+        for q in 0..MAX_QUEUED_AUDIO {
+            assert!(accept_audio_enqueue(q), "queued={q}");
+        }
         assert!(!accept_audio_enqueue(MAX_QUEUED_AUDIO));
         assert!(!accept_audio_enqueue(MAX_QUEUED_AUDIO + 8));
     }

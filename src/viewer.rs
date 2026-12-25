@@ -761,7 +761,9 @@ fn run(
                         };
                         if crate::media::encoder::nals(&payload).any(|(t, _)| t == 5) {
                             have_picture = true;
-                            need_kf.store(false, Relaxed);
+                            // Only clear keyframe request on a complete IDR; a truncated IDR still
+                            // needs a clean keyframe so the decoder does not stay corrupted.
+                            need_kf.store(!whole, Relaxed);
                             // Relay: "live" is a picture on screen, not just data coming in.
                             if !live {
                                 live = true;

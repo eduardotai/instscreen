@@ -1,25 +1,36 @@
 # AGENTS.md — instscreen
 
-## What this repo is
-`instscreen` is a Rust (Edition 2024) desktop screen-sharing app (`eframe`, `str0m` WebRTC, `rusty-opus`) paired with a browser viewer in `web/` (published to GitHub Pages).
+`instscreen` is a Rust (Edition 2024) desktop screen-sharing app (`eframe`, `str0m` WebRTC, `rusty-opus`) with a browser viewer in `web/` (GitHub Pages), a signaling Worker in `worker/` (Cloudflare) and a relay in `sfu/` (Go, on a VPS). Its owner works on Windows 11. Linux (Omarchy / Arch) is a native target too.
 
-## Platform constraints (Omarchy / Arch Linux)
-- Linux is a native build target on this branch: `cargo clippy` / `cargo test` run locally. Windows keeps `str0m` with `wincrypto` (`windows-latest`, `lld-link`, `instscreen.exe`); never try to compile `wincrypto` on Linux.
-- Module layout: Windows twin `src/x.rs`, Linux twin `src/platform/linux/x.rs` (selected in `main.rs` via `#[cfg(...)] #[path]`), pure shared items in `src/media/`, small per-OS pieces in `src/platform/{clock,paths,secret}.rs`. Keep the public API of both twins identical.
-- Never enable tray-icon's `libappindicator`/GTK on Linux (ksni only); `just gtk-guard` enforces it.
-- Toolchain is pinned via `rust-toolchain.toml` (1.100.1, Edition 2024; dependencies require Rust >= 1.95).
-- Linux builds require GStreamer >= 1.28 (`gstreamer`, `gst-plugins-base-libs`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad-libs`) plus `libpipewire`.
+## Where things are
+- `src/app/` is all UI, one file per screen (`share.rs`, `watch.rs`, `companion.rs`, ...). `src/media/` is pure code shared by both systems. `src/prop_tests/` holds the property tests.
+- **Twins:** `src/x.rs` is the Windows version and `src/platform/linux/x.rs` the Linux one, selected in `main.rs` with `#[path]`. Cargo compiles only the half for the system you are on, so a change to the public API of one goes into both, in the same edit.
+- Paths here are easy to guess wrong. List them with `git ls-files` or search with `git grep` before opening a file you have not seen.
 
-## Verification
-- Run `just verify` before declaring any change complete (fmt, clippy, tests, web tests, gtk-guard). `just doctor` checks the local toolchain.
-- `cfg(windows)` code is type-checked locally with `just clippy-windows` (needs `rustup target add x86_64-pc-windows-msvc`).
-- Relay changes: `just relay-e2e` runs a real host and viewers through the local Worker + SFU (needs Node and Go).
-- Windows CI still runs clippy + tests on `windows-latest`, plus a Linux job; after pushing a PR branch, monitor with `just ci-watch` (`gh run watch`).
-- For `web/` UI changes, inspect visually with `omarchy agent look page`.
+## Checking your work
+- **`node scripts/verify.mjs`** before you call any change done. It works on Windows and Linux, looks at what you changed and runs only the checks that needs: a `web/` or docs change takes seconds and never builds Rust. It installs the Worker's packages when they are missing, and says which checks this PC cannot run.
+- One area only: `node scripts/verify.mjs worker` (also `web`, `sfu`, `rust`).
+- Other Cargo commands go through `scripts/cargo-agent.ps1` (Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo-agent.ps1 <cargo args>`) or `scripts/cargo-agent.sh`. It picks the bundled linker, allows two builds at a time and, with `-SharedTarget`, saves 2 GB per worktree. Do not install MinGW or MSVC.
+- Local benchmarks use `--profile release-fast`; `--release` is for releases.
+- A bug fix comes with a test that fails without the fix. Take the fix out once and watch it fail.
+- On Linux, `just verify` runs everything and `just relay-e2e` tests the relay end to end. CI runs both systems on every PR.
 
-## Windows & Multi-Agent Compute Discipline
-- **Linker on Windows:** Do not download ad-hoc MinGW/MSVC toolchains. Rustup already bundles `lld-link.exe` inside `$(rustc --print sysroot)/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/`. Use `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo-agent.ps1` (PowerShell) or `scripts/cargo-agent.sh` (Bash/Linux), which auto-enables `lld-link.exe` / `lld` and `sccache` when present.
-- **Parallel agent cap:** Never spawn more than **2–3 concurrent subagents** on this repo. Spawning 6–8 parallel worktrees simultaneously saturates local CPU/RAM and drains LLM usage quota before measurements finish.
-- **Build gating & shared target:** Each cold Rust `target/` directory costs 1.2–2.5 GB of disk plus full dependency compilation. Always run Cargo via `scripts/cargo-agent.ps1` / `scripts/cargo-agent.sh` (which gates concurrent Rust builds to 2 slots and caps `CARGO_BUILD_JOBS`), and pass `-SharedTarget` / `--shared-target` (or `INSTSCREEN_SHARED_TARGET=1`) when running read/test/check worktrees in parallel.
-- **Fast local profiles:** Dev/test builds strip third-party debuginfo (`[profile.dev.package."*"] debug = 0`). For local benchmarks or perf probes, use `--profile release-fast` (no thin-LTO / no PDB) instead of full `--release`. Reserve `--release` for final release verification.
-- **Path-scoped verification:** When touching only `web/` or `worker/`, run `node --test tests/web_prop.test.mjs` or `npm --prefix worker test` instead of triggering unnecessary Rust rebuilds.
+## Shell on Windows
+- Not installed: `just`, `go`, `python`, `rg`, `jq`. Use `node` and `git grep`.
+- In PowerShell 5.1: use `npm.cmd` and `npx.cmd` (the plain names are blocked by the execution policy), and `;` with `if ($?)` instead of `&&`. It strips double quotes from arguments to programs, so anything with quotes in it (`node -e`, `gh --jq`, `ssh host '...'`) goes in a scratch file outside the repo. A command ending in a cmdlet that found nothing exits 1 even with `-ErrorAction SilentlyContinue`: read the output first.
+- In Git Bash: `tail -n 3 a b`, not `tail -3 a b`.
+
+## Subagents
+- **At most 3 running at once**, also when asked for "lots" or for one per part: give each several parts, or start the next when one finishes. Eight at once emptied the owner's 5-hour quota in minutes. Do small lookups yourself.
+
+## Git
+- The checkout often has the owner's unfinished work and an old `master`. Run `git fetch` first and start from `origin/master` in a separate worktree (`git worktree add ../<name> -b <branch> origin/master`). Never stash, reset or commit changes you did not make.
+- Leave `.github/workflows/` alone unless asked: pushes that touch it are rejected.
+
+## Relay server
+- This PC can reach the relay VPS over SSH. Use the `relay-server` skill (`.claude/skills/relay-server/SKILL.md`) for anything on the server or any deploy, and before saying you have no access.
+
+## Linux only
+- `wincrypto` never compiles on Linux. tray-icon must not pull in `libappindicator`/GTK (`just gtk-guard` checks it).
+- Needs GStreamer >= 1.28 (`gstreamer`, `gst-plugins-base-libs`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad-libs`) and `libpipewire`. The toolchain is pinned in `rust-toolchain.toml`.
+- Look at `web/` changes with `omarchy agent look page`.

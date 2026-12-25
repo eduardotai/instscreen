@@ -166,7 +166,7 @@ Viewer nativo (aba Assistir): mesma sinalização → str0m → decoder H.264
 - Quem foi expulso não volta com o mesmo nome durante a transmissão.
 - Brokers, `signal_url`, STUN e URL da página estão em `%APPDATA%\instScreen\config.json` (Linux: XDG). Sem o Worker publicado, o app cai nos brokers MQTT e fica só em P2P. Relé SFU: ver [DEPLOY.md](DEPLOY.md).
 
-Threads de captura, encode, rede e áudio rodam em prioridade `BELOW_NORMAL` (`src/prio.rs`): o jogo fica na frente. Tela estática reenvia o último frame a 5 fps. Fila curta: se o encoder atrasar, o frame cai; a pipeline não espera a rede.
+Threads de captura, encode, rede e áudio rodam em prioridade `NORMAL` (`src/prio.rs`), igual à do jogo e nunca acima: abaixo disso, um jogo que ocupa todos os núcleos travava a stream. Tela estática reenvia o último frame a 5 fps. Fila curta: se o encoder atrasar, o frame cai; a pipeline não espera a rede.
 
 ## Desempenho
 
@@ -182,7 +182,7 @@ Isso está no código, não só no texto:
 | Encoder HW NV12 via DXGI surface | `src/encoder.rs` | `MFCreateDXGISurfaceBuffer`; sem software H.264 no MVP. |
 | Sem B-frames, low-latency, Baseline | `src/encoder.rs` | Compatível com Firefox/OpenH264; menos atraso. |
 | 1 encode, fan-out dos mesmos NALs | `src/rtc.rs` | Custo de encode não cresce com o nº de viewers. |
-| Threads abaixo do normal | `src/prio.rs` | MMCSS “Capture” subiria a prioridade e disputaria o jogo. |
+| Threads em prioridade normal | `src/prio.rs` | Abaixo do normal, a CPU cheia travava a stream; MMCSS “Capture” passaria na frente do jogo. |
 | Relé só com SFrame | `src/media/e2ee.rs`, PRD N7 | O relé encaminha, não vê a imagem. |
 
 **Números medidos** (não inventados). PC de desenvolvimento em 2026-11-28, Ryzen 7 5700X3D + RX 9070 XT (AMF / `AMDh264Encoder`), stream 1080p60 6 Mbps. Tabela completa e protocolo A/B em [METRICS.md](METRICS.md). CSVs em `bench/results/`.
@@ -204,7 +204,7 @@ Isso está no código, não só no texto:
 
 **Ainda pendente** (METRICS.md): A/B com PresentMon em jogo real; sucesso de conexão entre operadoras diferentes; 5 viewers reais; NVIDIA e Intel; anti-cheat (ex. Valorant) por 1 h; amigo que não programa do download ao 1º frame.
 
-Não use os números de proxy (`loadgen`) como “não pesa em qualquer jogo”. O desenho (zero-copy + encoder de hardware + um encode + prioridade baixa) é o que o código garante hoje.
+Não use os números de proxy (`loadgen`) como “não pesa em qualquer jogo”. O desenho (zero-copy + encoder de hardware + um encode + prioridade nunca acima da do jogo) é o que o código garante hoje.
 
 ## Contribuir
 
