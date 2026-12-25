@@ -588,11 +588,16 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
     false,
   );
 
-  const recv = { jitterBufferTarget: 80, playoutDelayHint: 0.4 };
-  const ctx = vm.createContext({ receiver: recv, window: {} });
-  vm.runInContext(`${tuneSrc}\ntuneReceiverLatency(receiver);`, ctx);
-  assert.equal(ctx.receiver.jitterBufferTarget, 0);
-  assert.equal(ctx.receiver.playoutDelayHint, 0);
+  const audioRecv = { track: { kind: "audio" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
+  const videoRecv = { track: { kind: "video" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
+  const ctx = vm.createContext({ audioRecv, videoRecv, window: {} });
+  vm.runInContext(`${tuneSrc}\ntuneReceiverLatency(audioRecv);\ntuneReceiverLatency(videoRecv);`, ctx);
+  // Small, non-zero cushion: avoids NetEQ 0 ms audio stutter and video NACK/RTX freezes while
+  // capping Chromium's default 100-400 ms buffering.
+  assert.equal(ctx.audioRecv.jitterBufferTarget, 40);
+  assert.equal(ctx.audioRecv.playoutDelayHint, 0.04);
+  assert.equal(ctx.videoRecv.jitterBufferTarget, 30);
+  assert.equal(ctx.videoRecv.playoutDelayHint, 0.03);
 });
 
 // =============================================================================

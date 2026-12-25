@@ -118,7 +118,8 @@ fn encode_loop(
         *rtp += FRAME as u64;
         Ok(())
     };
-    let mut next_silence = Instant::now() + FRAME_MS;
+    let mut last_audio = Instant::now();
+    let mut next_silence = last_audio + FRAME_MS;
     let (mut lost, mut last_log) = (0u64, Instant::now());
     while !stop.load(Relaxed) {
         let now_lost = tap.dropped();
@@ -139,15 +140,21 @@ fn encode_loop(
             Ok(frame) => {
                 send(&frame, &mut rtp, crate::rtc::qpc_now_100ns())?;
                 tap.recycle(frame);
-                next_silence = Instant::now() + FRAME_MS;
+                let now = Instant::now();
+                last_audio = now;
+                next_silence = now + FRAME_MS;
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Nothing playing delivers nothing: keep audio RTP advancing in real time.
-                let (due, next) = keepalive_step(Instant::now(), next_silence);
-                for _ in 0..due {
-                    send(&silence, &mut rtp, crate::rtc::qpc_now_100ns())?;
+                // Nothing playing delivers nothing: wait SILENCE_GRACE before emitting silence so
+                // normal PipeWire quantum jitter never injects a 20 ms gap into active audio.
+                let now = Instant::now();
+                if crate::media::audio::silence_keepalive_due(now, last_audio, next_silence) {
+                    let (due, next) = keepalive_step(now, next_silence);
+                    for _ in 0..due {
+                        send(&silence, &mut rtp, crate::rtc::qpc_now_100ns())?;
+                    }
+                    next_silence = next;
                 }
-                next_silence = next;
                 if tap.is_dead() {
                     bail!("o PipeWire encerrou");
                 }

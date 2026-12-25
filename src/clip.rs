@@ -188,7 +188,7 @@ fn run(
     volume: Arc<AtomicU32>,
     ctx: &eframe::egui::Context,
 ) -> Result<()> {
-    crate::prio::below_normal("Audio");
+    crate::prio::streaming("Audio");
     let _com = ComGuard::init();
     let _mf = MfGuard::init()?;
     let (frame, stop) = (&sh.frame, &sh.stop);

@@ -3,6 +3,7 @@
 //! it is up; that hop is SFrame-encrypted so the SFU never sees video. P2P is the fallback.
 
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::ops::Deref;
 #[cfg(windows)]
@@ -19,8 +20,9 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 
 /// Minimum per-viewer bitrate; below this a new viewer is refused (CP4, M4.7).
 pub const MIN_KBPS: u32 = 1500;
-/// Cap queued video frames per peer (2 frames ≈ 33 ms at 60 fps) so latency never piles up.
-const MAX_QUEUED_VIDEO: usize = 2;
+/// Cap queued video frames per peer (4 frames ≈ 66 ms at 60 fps) so brief encoder bursts don't
+/// cause spurious delta-frame drops while keeping latency bounded.
+const MAX_QUEUED_VIDEO: usize = 4;
 /// Max unsent bytes / age in str0m's SendQueue before dropping inter-frames to stay low-latency.
 const MAX_SEND_QUEUE_BYTES: usize = 180_000;
 const MAX_SEND_QUEUE_AGE: Duration = Duration::from_millis(100);
@@ -176,6 +178,9 @@ struct Peer {
     queued_video: Arc<AtomicUsize>,
     queued_audio: Arc<AtomicUsize>,
     needs_kf: Arc<AtomicBool>,
+    /// Set when a delta frame had to be dropped before str0m: skip orphaned delta frames until a
+    /// fresh keyframe arrives so decoders don't freeze on a missing reference with no RTP gap.
+    awaiting_kf: Arc<AtomicBool>,
     /// SFU publisher: frames are SFrame-encrypted before write. Hidden from the viewer list.
     sframe: bool,
     /// Random id the viewer keeps across reconnects ("" when it does not send one).
@@ -850,9 +855,17 @@ impl Hub {
         let mut request_kf = false;
         let mut peers = self.peers.lock().unwrap();
         peers.retain(|p| {
-            if !keyframe && p.queued_video.load(Relaxed) >= MAX_QUEUED_VIDEO {
-                p.needs_kf.store(true, Relaxed);
-                return true;
+            if !keyframe {
+                if p.awaiting_kf.load(Relaxed) {
+                    p.needs_kf.store(true, Relaxed);
+                    return true;
+                }
+                if p.queued_video.load(Relaxed) >= MAX_QUEUED_VIDEO {
+                    p.awaiting_kf.store(true, Relaxed);
+                    p.needs_kf.store(true, Relaxed);
+                    request_kf = true;
+                    return true;
+                }
             }
             let payload = if p.sframe {
                 let Some(c) = cryptor.as_ref() else {
@@ -864,6 +877,7 @@ impl Hub {
                 });
                 let Some(buf) = enc.as_ref() else {
                     // Fail closed: never transmit unencrypted video; wait for a fresh keyframe.
+                    p.awaiting_kf.store(true, Relaxed);
                     p.needs_kf.store(true, Relaxed);
                     request_kf = true;
                     return true;
@@ -872,6 +886,9 @@ impl Hub {
             } else {
                 data.clone()
             };
+            if keyframe {
+                p.awaiting_kf.store(false, Relaxed);
+            }
             p.queued_video.fetch_add(1, Relaxed);
             if p.tx
                 .send(Msg::Video(payload, capture_time_100ns, keyframe))
@@ -973,6 +990,7 @@ impl Hub {
         let queued_video = Arc::new(AtomicUsize::new(0));
         let queued_audio = Arc::new(AtomicUsize::new(0));
         let needs_kf = Arc::new(AtomicBool::new(false));
+        let awaiting_kf = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel::<Msg>();
         let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
         {
@@ -1009,6 +1027,7 @@ impl Hub {
                 queued_video: queued_video.clone(),
                 queued_audio: queued_audio.clone(),
                 needs_kf: needs_kf.clone(),
+                awaiting_kf,
                 sframe: false,
                 cid: cid.into(),
             });
@@ -1027,7 +1046,7 @@ impl Hub {
         if let Err(e) = std::thread::Builder::new()
             .name("instscreen-peer".into())
             .spawn(move || {
-                crate::prio::below_normal("Network");
+                crate::prio::streaming("Network");
                 let started = Instant::now();
                 if let Err(e) = run_peer(
                     rtc,
@@ -1394,6 +1413,98 @@ pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
     best.map(|(_, pt)| pt)
 }
 
+/// Spreads large video UDP bursts (e.g. 60–120 packet IDR keyframes) across a few milliseconds
+/// so home routers, Wi-Fi, and VPS NICs don't drop packets from instantaneous 4 Gbps bursts.
+/// Small packets (STUN, DTLS, RTCP, NACK, Opus audio <= 500 B) bypass pacing immediately, but the
+/// short tail of a video frame never does: overtaking its own frame looks like packet loss and
+/// makes the receiver NACK packets that are still queued here.
+struct BurstPacer {
+    queue: VecDeque<(SocketAddr, SocketAddr, Vec<u8>)>,
+    burst_sent: usize,
+    next_slot: Instant,
+}
+
+impl BurstPacer {
+    /// Non-video packets at or below this size (Opus audio, RTCP, NACK, STUN) send immediately.
+    const SMALL_BYTES: usize = 500;
+    /// Large video packets allowed per pacing slot (~115 Mbps peak, ~7 ms for a 90-packet IDR).
+    const BURST_PKTS: usize = 6;
+    const STEP: Duration = Duration::from_micros(500);
+    const MAX_QUEUED: usize = 256;
+
+    fn new(now: Instant) -> Self {
+        Self {
+            queue: VecDeque::with_capacity(64),
+            burst_sent: 0,
+            next_slot: now,
+        }
+    }
+
+    /// SRTP leaves the RTP header readable: version 2 and the negotiated video payload type.
+    /// RTCP types (200–206) land on 72–78 here, which dynamic payload types never use.
+    fn is_video(data: &[u8], video_pt: Option<u8>) -> bool {
+        data.len() > 1 && data[0] >> 6 == 2 && Some(data[1] & 0x7f) == video_pt
+    }
+
+    fn send_or_queue(
+        &mut self,
+        now: Instant,
+        video_pt: Option<u8>,
+        source: SocketAddr,
+        dest: SocketAddr,
+        data: Vec<u8>,
+        send: &mut impl FnMut(SocketAddr, SocketAddr, &[u8]),
+    ) {
+        if data.len() <= Self::SMALL_BYTES && !Self::is_video(&data, video_pt) {
+            send(source, dest, &data);
+            return;
+        }
+        if self.queue.is_empty() {
+            if now >= self.next_slot {
+                self.burst_sent = 0;
+                self.next_slot = now + Self::STEP;
+            }
+            if self.burst_sent < Self::BURST_PKTS {
+                self.burst_sent += 1;
+                send(source, dest, &data);
+                return;
+            }
+        }
+        if self.queue.len() >= Self::MAX_QUEUED {
+            // Never let pacing accumulate unbounded latency: drain the front immediately.
+            if let Some((s, d, p)) = self.queue.pop_front() {
+                send(s, d, &p);
+            }
+        }
+        self.queue.push_back((source, dest, data));
+    }
+
+    fn flush_due(&mut self, now: Instant, send: &mut impl FnMut(SocketAddr, SocketAddr, &[u8])) {
+        if self.queue.is_empty() || now < self.next_slot {
+            return;
+        }
+        // Catch up across missed slots without bursting more than 2× BURST_PKTS at once.
+        let slots = (now.saturating_duration_since(self.next_slot).as_micros()
+            / Self::STEP.as_micros().max(1)
+            + 1)
+        .min(2) as usize;
+        let budget = slots * Self::BURST_PKTS;
+        let mut sent = 0;
+        while sent < budget
+            && let Some((s, d, p)) = self.queue.pop_front()
+        {
+            send(s, d, &p);
+            sent += 1;
+        }
+        self.burst_sent = sent.min(Self::BURST_PKTS);
+        self.next_slot = now + Self::STEP;
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        (!self.queue.is_empty()).then_some(self.next_slot)
+    }
+}
+
 /// What `run_peer` needs to know when we made the offer (SFU) instead of answering one.
 struct Publisher {
     video: Mid,
@@ -1434,29 +1545,55 @@ fn run_peer(
     }
     let mut connected = false;
     let mut awaiting_kf = false;
+    let mut rtx_tuned = false;
     let mut disconnected_at: Option<Instant> = None;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut sent_bytes = 0u64;
     let mut sent_mark = (Instant::now(), 0u64);
     let mut loss = LossEstimator::default();
     let started = Instant::now();
+    let mut pacer = BurstPacer::new(started);
+    let mut send_udp = |source: SocketAddr, dest: SocketAddr, data: &[u8]| {
+        if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == source) {
+            let _ = s.send_to(data, dest);
+        }
+    };
+    let tune_rtx = |rtc: &mut Rtc, video: Option<(Mid, Pt)>, tuned: &mut bool| {
+        if !*tuned
+            && let Some((mid, _)) = video
+            && let Some(s) = rtc.direct_api().stream_tx_by_mid(mid, None)
+        {
+            // Disable str0m's 15% RTX ratio cap: during IDR loss bursts, dropping the resend
+            // queue forces browsers to freeze at 0-1 fps until the next keyframe.
+            s.set_rtx_cache(2048, Duration::from_secs(3), None);
+            *tuned = true;
+        }
+    };
+    tune_rtx(&mut rtc, video, &mut rtx_tuned);
     // Kick str0m's ICE agent immediately (poll_timeout stays None until the first Timeout input,
     // which otherwise stalls ICE connectivity checks for the full 1 s stats interval).
     rtc.handle_input(Input::Timeout(started))?;
     loop {
+        pacer.flush_due(Instant::now(), &mut send_udp);
         let timeout = loop {
             match rtc.poll_output()? {
                 Output::Timeout(t) => break t,
                 Output::Transmit(t) => {
-                    if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
-                        let _ = s.send_to(&t.contents, t.destination);
-                    }
+                    pacer.send_or_queue(
+                        Instant::now(),
+                        video.map(|(_, pt)| *pt),
+                        t.source,
+                        t.destination,
+                        t.contents.into(),
+                        &mut send_udp,
+                    );
                 }
                 Output::Event(e) => match e {
                     Event::Connected => {
                         connected = true;
                         disconnected_at = None;
                         info.lock().unwrap().connected = true;
+                        tune_rtx(&mut rtc, video, &mut rtx_tuned);
                         if let Some(f) = on_up.take() {
                             f();
                         }
@@ -1465,6 +1602,7 @@ fn run_peer(
                     Event::MediaAdded(m) => {
                         if m.kind == MediaKind::Video {
                             video = pick_pt(&mut rtc, m.mid, Codec::H264).map(|pt| (m.mid, pt));
+                            tune_rtx(&mut rtc, video, &mut rtx_tuned);
                         } else {
                             audio = pick_pt(&mut rtc, m.mid, Codec::Opus).map(|pt| (m.mid, pt));
                         }
@@ -1514,11 +1652,16 @@ fn run_peer(
             on_keyframe();
         }
         let now = Instant::now();
+        pacer.flush_due(now, &mut send_udp);
         if now >= timeout {
             rtc.handle_input(Input::Timeout(now))?;
             continue;
         }
-        let wait = timeout
+        let next_wake = match pacer.next_due() {
+            Some(due) => timeout.min(due),
+            None => timeout,
+        };
+        let wait = next_wake
             .saturating_duration_since(now)
             .min(Duration::from_millis(250));
         let first = match rx.recv_timeout(wait) {
@@ -1527,8 +1670,11 @@ fn run_peer(
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         let now = Instant::now();
+        pacer.flush_due(now, &mut send_udp);
         if first.is_none() {
-            rtc.handle_input(Input::Timeout(now))?;
+            if now >= timeout {
+                rtc.handle_input(Input::Timeout(now))?;
+            }
         } else {
             let mut next = first;
             let mut batch = 0usize;
@@ -1574,12 +1720,11 @@ fn run_peer(
                             if send_now && let Some(w) = rtc.writer(mid) {
                                 sent_bytes += data.len() as u64;
                                 let rtp = MediaTime::from_90khz((t.max(0) as u64) * 9 / 1000);
-                                w.playout_delay(MediaTime::ZERO, MediaTime::ZERO).write(
-                                    pt,
-                                    qpc.instant(t),
-                                    rtp,
-                                    data,
-                                )?;
+                                // min=0 lets receivers render immediately on clean links; max=100ms
+                                // gives Chrome room to absorb jitter and NACK/RTX recovery instead
+                                // of freezing when max=0 drops slightly late packets.
+                                w.playout_delay(MediaTime::ZERO, MediaTime::from_millis(100))
+                                    .write(pt, qpc.instant(t), rtp, data)?;
                             }
                         }
                     }
@@ -1589,15 +1734,19 @@ fn run_peer(
                             && let Some(w) = rtc.writer(mid)
                         {
                             sent_bytes += data.len() as u64;
-                            // Capture wallclock (not send time) + zero playout-delay, matching
-                            // video, so the browser can lip-sync via RTCP SR / abs-capture-time
-                            // instead of buffering audio on a later timeline.
-                            w.playout_delay(MediaTime::ZERO, MediaTime::ZERO).write(
-                                pt,
-                                qpc.instant(capture_time),
-                                MediaTime::new(rtp_time, str0m::media::Frequency::FORTY_EIGHT_KHZ),
-                                data,
-                            )?;
+                            // Capture wallclock (not send time) for RTCP SR lip-sync, with a small
+                            // 20–80 ms playout window so NetEQ absorbs internet jitter without
+                            // starving (0 ms stutter) or bloating to 400 ms lag.
+                            w.playout_delay(MediaTime::from_millis(20), MediaTime::from_millis(80))
+                                .write(
+                                    pt,
+                                    qpc.instant(capture_time),
+                                    MediaTime::new(
+                                        rtp_time,
+                                        str0m::media::Frequency::FORTY_EIGHT_KHZ,
+                                    ),
+                                    data,
+                                )?;
                         }
                     }
                     Msg::Close => {
@@ -1784,6 +1933,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
     let queued_video = Arc::new(AtomicUsize::new(0));
     let queued_audio = Arc::new(AtomicUsize::new(0));
     let needs_kf = Arc::new(AtomicBool::new(false));
+    let awaiting_kf = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel::<Msg>();
     let sockets: Vec<Arc<UdpSocket>> = sockets.into_iter().map(Arc::new).collect();
     {
@@ -1803,6 +1953,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
             queued_video: queued_video.clone(),
             queued_audio: queued_audio.clone(),
             needs_kf: needs_kf.clone(),
+            awaiting_kf,
             sframe: true,
             cid: String::new(),
         });
@@ -2156,6 +2307,7 @@ mod tests {
                 queued_video: Arc::new(AtomicUsize::new(0)),
                 queued_audio: Arc::new(AtomicUsize::new(queued_audio)),
                 needs_kf: Arc::new(AtomicBool::new(false)),
+                awaiting_kf: Arc::new(AtomicBool::new(false)),
                 sframe: false,
                 cid: String::new(),
             },
@@ -2199,5 +2351,86 @@ mod tests {
             Err(e) => panic!("expected Audio, channel error {e}"),
         }
         assert_eq!(hub.peers.lock().unwrap()[0].queued_audio.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn burst_pacer_sends_small_immediately_and_paces_idr_bursts() {
+        const PT: u8 = 108;
+        let t0 = Instant::now();
+        let mut p = BurstPacer::new(t0);
+        let sa: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        // RTP header (version 2 + payload type), then a sequence number to check the order.
+        let pkt = |pt: u8, seq: u8, len: usize| {
+            let mut v = vec![0u8; len];
+            v[..3].copy_from_slice(&[0x80, pt, seq]);
+            v
+        };
+        let sent = std::cell::RefCell::new(Vec::new());
+        let mut emit = |_: SocketAddr, _: SocketAddr, b: &[u8]| {
+            sent.borrow_mut().push((b[1] & 0x7f, b[2]));
+        };
+
+        // 18-packet keyframe whose last fragment is tiny (marker bit set): the first BURST_PKTS go
+        // now, the rest queue, and the tail must not overtake them.
+        for seq in 0..17 {
+            p.send_or_queue(t0, Some(PT), sa, sa, pkt(PT, seq, 1200), &mut emit);
+        }
+        p.send_or_queue(t0, Some(PT), sa, sa, pkt(PT | 0x80, 17, 90), &mut emit);
+        assert_eq!(sent.borrow().len(), BurstPacer::BURST_PKTS);
+        assert!(p.next_due().is_some());
+
+        // Audio arriving while video is queued bypasses pacing immediately.
+        p.send_or_queue(t0, Some(PT), sa, sa, pkt(111, 0, 120), &mut emit);
+        assert_eq!(sent.borrow().last().copied(), Some((111, 0)));
+
+        // Advance time until all queued video packets drain, still in order.
+        while let Some(due) = p.next_due() {
+            assert!(due <= t0 + Duration::from_millis(5));
+            p.flush_due(due, &mut emit);
+        }
+        let video: Vec<u8> = sent
+            .borrow()
+            .iter()
+            .filter(|(pt, _)| *pt == PT)
+            .map(|(_, seq)| *seq)
+            .collect();
+        assert_eq!(video, (0..18).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn send_video_skips_orphaned_deltas_until_keyframe_after_drop() {
+        let kf_reqs = Arc::new(AtomicUsize::new(0));
+        let kf2 = kf_reqs.clone();
+        let hub = Hub::new(
+            6000,
+            0,
+            5,
+            Arc::new(move || {
+                kf2.fetch_add(1, Relaxed);
+            }),
+        );
+        let (peer, rx) = test_peer(0);
+        peer.queued_video.store(MAX_QUEUED_VIDEO, Relaxed);
+        let qv = peer.queued_video.clone();
+        {
+            let mut peers = hub.peers.lock().unwrap();
+            peers.push(peer);
+            hub.peer_count.store(1, Relaxed);
+        }
+        // Queue full -> delta dropped, awaiting_kf armed, immediate keyframe requested.
+        hub.send_video(vec![0, 0, 0, 1, 0x41, 1].into(), 100, false);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(kf_reqs.load(Relaxed), 1);
+
+        // Even after queue drains, subsequent delta frames are skipped (no orphaned refs).
+        qv.store(0, Relaxed);
+        hub.send_video(vec![0, 0, 0, 1, 0x41, 2].into(), 200, false);
+        assert!(rx.try_recv().is_err());
+
+        // Fresh keyframe clears awaiting_kf and resumes delivery.
+        hub.send_video(vec![0, 0, 0, 1, 0x65, 3].into(), 300, true);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Video(_, 300, true))));
+        hub.send_video(vec![0, 0, 0, 1, 0x41, 4].into(), 400, false);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Video(_, 400, false))));
     }
 }

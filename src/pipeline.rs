@@ -65,16 +65,16 @@ impl VideoPipeline {
         let conv = Mutex::new(Converter::new(&gpu, src_w, src_h, out_w, out_h, fps)?);
         let enc2 = encoder.clone();
         let st2 = stats.clone();
-        // Last converted frame and its time: Windows only captures when something changes, so it is
-        // repeated to keep the frame rate steady (cheap: GPU encoder only, no capture/convert).
-        type LastFrame = Arc<Mutex<Option<(Arc<SendCom<ID3D11Texture2D>>, i64)>>>;
+        // Last converted frame and its push state: Windows only captures when something changes, so
+        // it is repeated to keep the frame rate steady (cheap: GPU encoder only, no capture/convert).
+        type LastFrame = Arc<Mutex<Option<(Arc<SendCom<ID3D11Texture2D>>, HeartbeatState)>>>;
         let last: LastFrame = Arc::new(Mutex::new(None));
         let last2 = last.clone();
         let g = gpu.clone();
         let mut prio_set = false;
         let on_frame = Box::new(move |tex: &ID3D11Texture2D, t: i64| {
             if !prio_set {
-                crate::prio::below_normal("Capture");
+                crate::prio::streaming("Capture");
                 prio_set = true;
             }
             st2.captured.fetch_add(1, Relaxed);
@@ -98,11 +98,13 @@ impl VideoPipeline {
                     // Pushed under the lock: a repeat must never land after a newer frame, and
                     // consecutive frames must stay at least 1 RTP tick (90 kHz) apart.
                     let mut l = last2.lock().unwrap();
-                    let t = l
-                        .as_ref()
-                        .map_or(t, |(_, prev)| t.max(prev + MIN_FRAME_GAP_100NS));
-                    *l = Some((nv12.clone(), t));
-                    enc2.push(nv12, t);
+                    let next = HeartbeatState::on_capture(
+                        l.as_ref().map(|(_, s)| *s),
+                        t,
+                        crate::rtc::qpc_now_100ns(),
+                    );
+                    *l = Some((nv12.clone(), next));
+                    enc2.push(nv12, next.media_ts);
                 }
                 Ok(None) => {
                     // Every ring texture is still in use by the encoder: drop without overwriting.
@@ -118,7 +120,7 @@ impl VideoPipeline {
         let heartbeat = std::thread::Builder::new()
             .name("instscreen-heartbeat".into())
             .spawn(move || {
-                crate::prio::below_normal("Capture");
+                crate::prio::streaming("Capture");
                 while !stop2.load(Relaxed) {
                     let fps = fps2.load(Relaxed).max(1);
                     std::thread::park_timeout(std::time::Duration::from_secs(1) / (fps * 4));
@@ -126,10 +128,9 @@ impl VideoPipeline {
                         break;
                     }
                     let mut g = last.lock().unwrap();
-                    if let Some((tex, t)) = g.as_mut()
-                        && let Some(ts) = repeat_at(*t, crate::rtc::qpc_now_100ns(), fps)
+                    if let Some((tex, state)) = g.as_mut()
+                        && let Some(ts) = state.poll_repeat(crate::rtc::qpc_now_100ns(), fps)
                     {
-                        *t = ts;
                         enc3.push(tex.clone(), ts);
                     }
                 }

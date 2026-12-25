@@ -49,33 +49,68 @@ impl Preset {
 /// never collapse onto the same RTP timestamp.
 pub(crate) const MIN_FRAME_GAP_100NS: i64 = 1_000;
 
-/// When the last frame must be repeated to hold a steady `fps`: returns the timestamp of the
-/// repeat, or `None` while a fresh capture frame can still arrive in time. Times are in 100 ns.
-pub(crate) fn repeat_at(last: i64, now: i64, fps: u32) -> Option<i64> {
-    let period = 10_000_000 / i64::from(fps.max(1));
-    // Quarter-frame slack (~4 ms at 60 fps) absorbs normal capture jitter without duplicates while
-    // keeping a steady constant frame rate on a static screen.
-    let slack = period / 4;
-    if now - last < period + slack {
-        return None;
+/// Tracks when the last frame was pushed so the static-screen heartbeat does not race with
+/// capture timestamps that arrive several ms behind wallclock (e.g. WGC `SystemRelativeTime`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeartbeatState {
+    pub media_ts: i64,
+    pub pushed_at: i64,
+    pub repeating: bool,
+}
+
+impl HeartbeatState {
+    pub(crate) fn on_capture(prev: Option<Self>, capture_ts: i64, now: i64) -> Self {
+        let media_ts = prev.map_or(capture_ts, |p| {
+            capture_ts.max(p.media_ts + MIN_FRAME_GAP_100NS)
+        });
+        Self {
+            media_ts,
+            pushed_at: now,
+            repeating: false,
+        }
     }
-    // One frame after the last keeps an even pace; after a long stall, re-anchor near `now` so
-    // we don't emit a catch-up burst.
-    Some((last + period).max(now - period))
+
+    /// Returns the media timestamp for a repeat frame when due, updating state in place.
+    /// After a real capture frame, waits 1.5 frame periods from `pushed_at` so an active 60 fps
+    /// capture never gets interleaved duplicates; once repeating on a static screen, paces evenly
+    /// at one frame per period.
+    pub(crate) fn poll_repeat(&mut self, now: i64, fps: u32) -> Option<i64> {
+        let period = 10_000_000 / i64::from(fps.max(1));
+        let wait = if self.repeating {
+            period
+        } else {
+            period + period / 2
+        };
+        if now - self.pushed_at < wait {
+            return None;
+        }
+        let next_ts = (self.media_ts + period)
+            .max(now - period)
+            .max(self.media_ts + MIN_FRAME_GAP_100NS);
+        self.media_ts = next_ts;
+        self.pushed_at = if self.repeating {
+            (self.pushed_at + period).max(now - period)
+        } else {
+            now
+        };
+        self.repeating = true;
+        Some(next_ts)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_FRAME_GAP_100NS, repeat_at};
+    use super::{HeartbeatState, MIN_FRAME_GAP_100NS};
 
     #[test]
     fn still_screen_keeps_the_frame_rate() {
         for fps in [30, 60] {
-            let (mut last, mut n) = (0, 0);
+            let mut st = HeartbeatState::on_capture(None, 0, 0);
+            let mut n = 0;
             for now in (0..10_000_000).step_by(20_000) {
-                if let Some(ts) = repeat_at(last, now, fps) {
-                    assert!(ts >= last + MIN_FRAME_GAP_100NS && ts <= now);
-                    last = ts;
+                let prev = st.media_ts;
+                if let Some(ts) = st.poll_repeat(now, fps) {
+                    assert!(ts >= prev + MIN_FRAME_GAP_100NS && ts <= now);
                     n += 1;
                 }
             }
@@ -84,9 +119,28 @@ mod tests {
     }
 
     #[test]
-    fn moving_screen_gets_no_repeats() {
-        assert_eq!(repeat_at(0, 195_000, 60), None); // ~3 ms late (within 1/4-frame slack)
-        assert_eq!(repeat_at(0, 100_000_000, 60), Some(100_000_000 - 166_666)); // after a stall
+    fn active_capture_behind_wallclock_gets_no_duplicate_repeats() {
+        // WGC frames arrive ~10 ms after SystemRelativeTime at 60 fps: heartbeat must never fire
+        // between real frames and double up timestamps 0.1 ms apart.
+        let period = 10_000_000 / 60;
+        let lag = 100_000; // 10 ms behind wallclock
+        let mut st = HeartbeatState::on_capture(None, 0, lag);
+        for i in 1..120 {
+            let cap_ts = i * period;
+            let arrival = cap_ts + lag;
+            // Heartbeat checks 1 ms before the next real capture arrives.
+            assert_eq!(st.poll_repeat(arrival - 10_000, 60), None, "frame {i}");
+            st = HeartbeatState::on_capture(Some(st), cap_ts, arrival);
+            assert_eq!(st.media_ts, cap_ts);
+        }
+    }
+
+    #[test]
+    fn long_stall_reanchors_without_burst() {
+        let mut st = HeartbeatState::on_capture(None, 0, 0);
+        let ts = st.poll_repeat(100_000_000, 60).unwrap();
+        assert_eq!(ts, 100_000_000 - 166_666);
+        assert_eq!(st.poll_repeat(100_000_000, 60), None);
     }
 
     #[test]

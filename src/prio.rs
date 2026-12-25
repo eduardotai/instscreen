@@ -1,11 +1,11 @@
-//! Thread priority and active-session timer resolution: the game always wins (PRD §3).
+//! Thread priority and active-session timer resolution: never above the game (PRD §3).
 
 use std::sync::Mutex;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
     PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
-    SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
 };
 
 #[link(name = "winmm")]
@@ -82,9 +82,20 @@ fn set_power_throttling(allowed: bool) -> windows::core::Result<()> {
     }
 }
 
+/// For threads a viewer sees or hears: capture, encode, network, audio.
+///
+/// They run at NORMAL, the same level as the game and never above it (so no MMCSS, PRD §7). They
+/// used to be BELOW_NORMAL, but Windows does not run those at all while busier NORMAL threads fill
+/// every core. Measured with one busy thread per core: 0 fps for up to 4.7 s and more than half the
+/// audio missing, against a steady 60 fps and no gaps at NORMAL. They use about 1% CPU in total.
+pub fn streaming(_role: &str) {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    }
+}
+
+/// For background work nobody notices being late.
 pub fn below_normal(_role: &str) {
-    // MMCSS was considered (PRD §7) but its "Capture" task boosts priority above normal, which
-    // competes with the game; plain BELOW_NORMAL is what we want. The GPU encoder block does the work.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
@@ -92,6 +103,23 @@ pub fn below_normal(_role: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streaming_threads_run_level_with_the_game() {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_NORMAL,
+        };
+        std::thread::spawn(|| {
+            let level = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            super::below_normal("test");
+            assert_eq!(level(), THREAD_PRIORITY_BELOW_NORMAL.0);
+            super::streaming("test");
+            assert_eq!(level(), THREAD_PRIORITY_NORMAL.0);
+        })
+        .join()
+        .unwrap();
+    }
+
     #[test]
     fn windows_accepts_the_throttling_opt_out() {
         super::set_power_throttling(false).unwrap();

@@ -7,3 +7,4 @@ worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
 sfu/instscreen-sfu
+evals/.runs/

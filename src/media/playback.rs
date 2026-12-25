@@ -25,7 +25,7 @@ pub struct Tuning {
 pub const STREAM: Tuning = Tuning {
     target_ms: 40,
     max_ms: 100,
-    device_ms: 10,
+    device_ms: 20,
 };
 
 /// Voice chat: 10 ms Opus frames, two frames of cushion, a tight cap.
@@ -65,7 +65,7 @@ impl Playback {
         let thread = std::thread::Builder::new()
             .name("instscreen-mix".into())
             .spawn(move || {
-                crate::prio::below_normal("Audio");
+                crate::prio::streaming("Audio");
                 let mut next = std::time::Instant::now();
                 let mut buf = vec![0f32; 20 * PER_MS];
                 while !s.load(Relaxed) {

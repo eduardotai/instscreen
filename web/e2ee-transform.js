@@ -30,7 +30,9 @@ async function rewrite(frame, role, kind) {
       : await self.instscreenE2ee.unprotectVideo(k, data);
   }
   if (!out) return null;
-  frame.data = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+  frame.data = out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
+    ? out.buffer
+    : out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
   return frame;
 }
 

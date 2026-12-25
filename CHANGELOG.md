@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+The host must update for the freeze and audio fixes. The relay server and the Worker do not change.
+
+- Streams no longer freeze at 0 fps with choppy audio when a game or another program uses the
+  whole CPU. Windows was not running the capture, encode, network and audio threads at all while
+  every core was busy. They now run level with the game, never above it.
+- The app shows the video when you watch in a window. It was black except in full screen.
+- Full frames are sent over a few milliseconds instead of all at once, so home routers stop
+  dropping part of them, and resending lost packets is no longer capped at 15% of the stream.
+- Audio no longer gets short silences mixed in while something is playing, and browsers keep a
+  small audio and video buffer (40 ms and 30 ms) instead of none.
+
 ## v0.12.13
 
 - Lower CPU and RAM usage across the live media path: SFrame E2EE (`src/media/e2ee.rs`)

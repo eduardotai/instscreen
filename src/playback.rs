@@ -47,7 +47,7 @@ fn run(
     tuning: Tuning,
     ready: &std::sync::mpsc::SyncSender<Result<()>>,
 ) -> Result<()> {
-    crate::prio::below_normal("Audio");
+    crate::prio::streaming("Audio");
     let _com = ComGuard::init();
     let mut signaled_ready = false;
     unsafe {

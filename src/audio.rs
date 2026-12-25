@@ -70,7 +70,7 @@ impl AudioCapture {
         let thread = std::thread::Builder::new()
             .name("instscreen-audio".into())
             .spawn(move || {
-                crate::prio::below_normal("Audio");
+                crate::prio::streaming("Audio");
                 let _com = ComGuard::init();
                 let open_all = || -> Result<Vec<(IAudioClient, Event)>> {
                     match &mode {
@@ -231,12 +231,12 @@ fn open_client(mode: &AudioMode) -> Result<(IAudioClient, Event)> {
             }
             AudioMode::Off | AudioMode::Apps(_) => unreachable!(),
         };
-        // Event-driven shared mode: MSDN wants hnsBufferDuration = 0 (engine minimum
-        // period, typically ~10 ms). A 100 ms request used to let the converter/engine
-        // sit on a full 100 ms of loopback before we saw it. Fall back to 20 then 40 ms
-        // if a device rejects 0 (process loopback on older builds).
+        // Event-driven shared mode: hnsBufferDuration is ring capacity (not latency — the event
+        // still fires every ~10 ms engine period). Asking for 0 gave only a 1-period (10 ms) ring
+        // that overflowed with DATA_DISCONTINUITY whenever the below-normal thread slipped >10 ms.
+        // 50 ms capacity absorbs scheduler jitter with zero extra steady-state latency.
         let mut init_err = None;
-        for hns in [0i64, 200_000, 400_000] {
+        for hns in [500_000i64, 400_000, 200_000, 0] {
             match client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hns, 0, &fmt, None) {
                 Ok(()) => {
                     init_err = None;
@@ -293,8 +293,10 @@ fn run(
     let mut heads: Vec<i64> = vec![0; clients.len()];
     let mut frame = vec![0f32; need];
     let mut packet = vec![0u8; 4000];
-    let mut next_silence = Instant::now() + Duration::from_millis(20);
+    let mut last_audio = Instant::now();
+    let mut next_silence = last_audio + Duration::from_millis(20);
     while !stop.load(Relaxed) {
+        let mut got_wasapi = false;
         unsafe {
             if handles.len() == 1 {
                 let _ = WaitForSingleObject(handles[0], 10);
@@ -319,7 +321,11 @@ fn run(
                         Some(&mut qpc_pos),
                     )?;
                     let samples = frames as usize * 2;
-                    if pcm.is_empty() && qpc_pos != 0 {
+                    if samples > 0 {
+                        got_wasapi = true;
+                    }
+                    let ts_bad = (flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32)) != 0;
+                    if pcm.is_empty() && qpc_pos != 0 && !ts_bad {
                         heads[i] = qpc_pos as i64;
                     }
                     if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
@@ -334,7 +340,7 @@ fn run(
                 }
             }
         }
-        // Drift guard: never let more than 40 ms pile up (latency over completeness).
+        // Drift guard: cap capture queue so latency cannot grow unbounded.
         let mut skip_rtp = 0u64;
         for (i, pcm) in qs.iter_mut().enumerate() {
             let skipped = trim_capture_queue(pcm, need);
@@ -372,11 +378,14 @@ fn run(
             emitted = true;
         }
         let now = Instant::now();
+        if got_wasapi || emitted {
+            last_audio = now;
+        }
         if emitted {
             next_silence = now + Duration::from_millis(20);
-        } else if now >= next_silence {
-            // Loopback delivers nothing while nothing plays: keep audio RTP advancing at real-time 20 ms
-            // (and drain any partial multi-app cushion without stalling).
+        } else if crate::media::audio::silence_keepalive_due(now, last_audio, next_silence) {
+            // Loopback delivers nothing while nothing plays: after SILENCE_GRACE without OS
+            // packets, keep audio RTP advancing at real-time 20 ms (never chopping active audio).
             while now >= next_silence {
                 let capture_time = audio_capture_time(&qs, &heads);
                 mix_frame(&mut qs, &mut frame);

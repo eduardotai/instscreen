@@ -25,27 +25,28 @@ async function mediaKey(token) {
 }
 
 function epbEncode(src) {
-  const out = [];
-  let zeros = 0;
+  // Worst case adds 1 byte per 2 bytes (all zeros); allocate exact ceiling once (zero Array GC).
+  const out = new Uint8Array(src.length + (src.length >> 1) + 1);
+  let j = 0, zeros = 0;
   for (let i = 0; i < src.length; i++) {
     const b = src[i];
-    if (zeros >= 2 && b <= 3) { out.push(0x03); zeros = 0; }
-    out.push(b);
+    if (zeros >= 2 && b <= 3) { out[j++] = 0x03; zeros = 0; }
+    out[j++] = b;
     zeros = b === 0 ? zeros + 1 : 0;
   }
-  return new Uint8Array(out);
+  return out.subarray(0, j);
 }
 
 function epbDecode(src) {
-  const out = [];
-  let zeros = 0;
+  const out = new Uint8Array(src.length);
+  let j = 0, zeros = 0;
   for (let i = 0; i < src.length; i++) {
     const b = src[i];
     if (zeros >= 2 && b === 3 && i + 1 < src.length && src[i + 1] <= 3) { zeros = 0; continue; }
-    out.push(b);
+    out[j++] = b;
     zeros = b === 0 ? zeros + 1 : 0;
   }
-  return new Uint8Array(out);
+  return out.subarray(0, j);
 }
 
 function nonce(counter, nalIdx) {

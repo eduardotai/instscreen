@@ -247,6 +247,10 @@ pub(crate) fn split_upload_shares(total: u32, counts: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+pub(crate) fn should_render_player(tab: Tab, watch_count: usize, any_live: bool) -> bool {
+    tab == Tab::Watch && (watch_count >= 2 || any_live)
+}
+
 pub(crate) fn is_server_link(url: &str) -> bool {
     url.to_ascii_lowercase().contains("servidor.html#")
 }
@@ -1151,7 +1155,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let any_live = self.watches.iter().any(|s| s.watch.phase() == Phase::Live);
-        let in_player = self.tab == Tab::Watch && (self.watches.len() >= 2 || any_live);
+        let in_player = should_render_player(self.tab, self.watches.len(), any_live);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1159,7 +1163,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::ZERO),
             )
             .show(ui, |ui| {
-                if in_player && self.fullscreen {
+                if in_player {
                     return self.player(ui);
                 }
                 if let Some(e) = self.error.clone() {
@@ -1291,5 +1295,16 @@ mod tests {
         assert!(!super::is_server_link(
             "https://instscreen.com.br/#s=abc&t=xyz"
         ));
+    }
+
+    #[test]
+    fn watch_player_renders_in_windowed_and_multi_screen_modes() {
+        use super::{Tab, should_render_player};
+        assert!(!should_render_player(Tab::Share, 1, true));
+        assert!(!should_render_player(Tab::Watch, 0, false));
+        assert!(!should_render_player(Tab::Watch, 1, false));
+        assert!(should_render_player(Tab::Watch, 1, true));
+        assert!(should_render_player(Tab::Watch, 2, false));
+        assert!(should_render_player(Tab::Watch, 2, true));
     }
 }
