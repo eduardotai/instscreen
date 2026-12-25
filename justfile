@@ -3,6 +3,17 @@ set dotenv-load := false
 # Full local verification (Linux native build; Windows cfg code is checked via `clippy-windows`)
 verify: fmt-check clippy test web-test worker-test gtk-guard
 
+# Fast local check using the compute-gated wrapper (lld + bounded jobs + optional shared target)
+verify-fast:
+    scripts/cargo-agent.sh --shared-target fmt --check
+    scripts/cargo-agent.sh --shared-target clippy --all-targets --locked -- -D warnings
+    scripts/cargo-agent.sh --shared-target test --locked
+    node --test tests/web_prop.test.mjs
+
+# Fast optimized binary for local benchmarking (no thin-LTO / no PDB; requires Cargo release-fast profile or falls back to release)
+build-fast:
+    scripts/cargo-agent.sh build --profile release-fast --locked
+
 fmt-check:
     cargo fmt --check
 

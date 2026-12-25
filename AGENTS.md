@@ -16,3 +16,10 @@
 - Relay changes: `just relay-e2e` runs a real host and viewers through the local Worker + SFU (needs Node and Go).
 - Windows CI still runs clippy + tests on `windows-latest`, plus a Linux job; after pushing a PR branch, monitor with `just ci-watch` (`gh run watch`).
 - For `web/` UI changes, inspect visually with `omarchy agent look page`.
+
+## Windows & Multi-Agent Compute Discipline
+- **Linker on Windows:** Do not download ad-hoc MinGW/MSVC toolchains. Rustup already bundles `lld-link.exe` inside `$(rustc --print sysroot)/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/`. Use `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo-agent.ps1` (PowerShell) or `scripts/cargo-agent.sh` (Bash/Linux), which auto-enables `lld-link.exe` / `lld` and `sccache` when present.
+- **Parallel agent cap:** Never spawn more than **2–3 concurrent subagents** on this repo. Spawning 6–8 parallel worktrees simultaneously saturates local CPU/RAM and drains LLM usage quota before measurements finish.
+- **Build gating & shared target:** Each cold Rust `target/` directory costs 1.2–2.5 GB of disk plus full dependency compilation. Always run Cargo via `scripts/cargo-agent.ps1` / `scripts/cargo-agent.sh` (which gates concurrent Rust builds to 2 slots and caps `CARGO_BUILD_JOBS`), and pass `-SharedTarget` / `--shared-target` (or `INSTSCREEN_SHARED_TARGET=1`) when running read/test/check worktrees in parallel.
+- **Fast local profiles:** Dev/test builds strip third-party debuginfo (`[profile.dev.package."*"] debug = 0`). For local benchmarks or perf probes, use `--profile release-fast` (no thin-LTO / no PDB) instead of full `--release`. Reserve `--release` for final release verification.
+- **Path-scoped verification:** When touching only `web/` or `worker/`, run `node --test tests/web_prop.test.mjs` or `npm --prefix worker test` instead of triggering unnecessary Rust rebuilds.
