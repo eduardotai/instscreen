@@ -150,7 +150,14 @@ func (e *Engine) recordFinal(id string, egress uint64) {
 	e.final[id] = egress
 	for len(e.finalOrder) > maxFinal {
 		delete(e.final, e.finalOrder[0])
+		e.finalOrder[0] = ""
 		e.finalOrder = e.finalOrder[1:]
+	}
+	// Reclaim front slack so long-running relays do not retain stale backing arrays.
+	if cap(e.finalOrder) >= 2*maxFinal && len(e.finalOrder) <= maxFinal {
+		compacted := make([]string, len(e.finalOrder), maxFinal)
+		copy(compacted, e.finalOrder)
+		e.finalOrder = compacted
 	}
 }
 
