@@ -8,7 +8,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::capture::Source;
-use crate::encoder::Encoder;
 use crate::gpu::Gpu;
 use crate::pipeline::{Preset, VideoPipeline};
 use crate::rtc::Hub;
@@ -92,15 +91,16 @@ pub struct Session {
 impl Session {
     pub fn start(gpu: Arc<Gpu>, cfg: SessionConfig) -> Result<Self> {
         let timer = crate::prio::HighResTimer::acquire();
-        let encoder: Arc<OnceLock<Arc<Encoder>>> = Arc::new(OnceLock::new());
-        let e2 = encoder.clone();
+        // Not the encoder itself: its thread holds the hub, so neither would ever be freed.
+        let keyframe: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>> = Arc::new(OnceLock::new());
+        let kf2 = keyframe.clone();
         let hub = Hub::new(
             cfg.preset.kbps,
             cfg.upload_kbps,
             cfg.max_peers,
             Arc::new(move || {
-                if let Some(e) = e2.get() {
-                    e.force_keyframe();
+                if let Some(force) = kf2.get() {
+                    force();
                 }
             }),
         );
@@ -134,7 +134,7 @@ impl Session {
             }
         })
         .context("Não deu para começar a transmitir")?;
-        let _ = encoder.set(pipeline.encoder.clone());
+        let _ = keyframe.set(pipeline.encoder.keyframe_handle());
         let encoder_name = pipeline.encoder.name.clone();
         #[cfg(target_os = "linux")]
         let (encoder_backend, encoder_soft) =
@@ -407,10 +407,7 @@ impl Session {
 mod tests {
     use super::*;
 
-    /// Regression for the Linux UI ABBA deadlock: holding `session.pipeline` (like the control
-    /// loop) and reading `encoder_label()` (like `App::live`) must never contend on `pipeline`.
-    #[test]
-    fn encoder_label_is_lock_free_while_pipeline_is_locked() {
+    fn test_session() -> Session {
         let gpu = Arc::new(Gpu::new().expect("linux gpu"));
         let cfg = SessionConfig {
             source: crate::capture::test_source::source(320, 180),
@@ -428,7 +425,28 @@ mod tests {
             cursor: false,
             replay_secs: 0,
         };
-        let session = Session::start(gpu, cfg).expect("test session");
+        Session::start(gpu, cfg).expect("test session")
+    }
+
+    /// The encoder's thread holds the hub: if the hub held the encoder back, every stop would leave
+    /// one running.
+    #[test]
+    fn stopping_frees_the_encoder_and_the_hub() {
+        let session = test_session();
+        let hub = Arc::downgrade(&session.hub);
+        drop(session);
+        let t = Instant::now();
+        while hub.strong_count() > 0 {
+            assert!(t.elapsed() < Duration::from_secs(5), "still alive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Regression for the Linux UI ABBA deadlock: holding `session.pipeline` (like the control
+    /// loop) and reading `encoder_label()` (like `App::live`) must never contend on `pipeline`.
+    #[test]
+    fn encoder_label_is_lock_free_while_pipeline_is_locked() {
+        let session = test_session();
         let _pipeline_guard = session.pipeline.lock().unwrap();
         let _last_guard = session.last.lock().unwrap();
         let _upload_guard = session.hub.upload_kbps.lock().unwrap();
@@ -437,18 +455,28 @@ mod tests {
     }
 }
 
+/// The hub goes first: viewers stop receiving the moment the user stops, and an offer still on its
+/// way through signaling is refused. Runs on the UI thread, so nothing here may wait for the network.
+pub(crate) fn end_share(
+    hub: &Hub,
+    relay: Option<crate::signal::Relay>,
+    http: Option<crate::signal::HttpServer>,
+) {
+    hub.close_all();
+    drop(relay);
+    drop(http);
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.stopped.store(true, Relaxed);
+        end_share(&self.hub, self.relay.take(), self.http.take());
         {
             let (lock, cv) = &*self.stop_signal;
             *lock.lock().unwrap() = true;
             cv.notify_all();
         }
         self.set_preview(false);
-        self.relay.take();
-        self.http.take();
-        self.hub.close_all();
         self.audio.take();
         if let Some(c) = self.control.take() {
             let _ = c.join();

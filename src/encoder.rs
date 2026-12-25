@@ -198,6 +198,15 @@ impl Encoder {
         self.pending.lock().unwrap().keyframe = true;
         self.has_pending.store(true, Release);
     }
+
+    /// `force_keyframe` for whoever may outlive the encoder: does not keep it alive.
+    pub fn keyframe_handle(&self) -> Box<dyn Fn() + Send + Sync> {
+        let (pending, has_pending) = (self.pending.clone(), self.has_pending.clone());
+        Box::new(move || {
+            pending.lock().unwrap().keyframe = true;
+            has_pending.store(true, Release);
+        })
+    }
 }
 
 impl Drop for Encoder {

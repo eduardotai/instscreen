@@ -429,6 +429,9 @@ impl Hub {
     ) -> Result<JoinGuard<'_>, String> {
         let name = clean_name(name);
         let cid = clean_cid(cid);
+        if self.closed.load(Relaxed) {
+            return Err("A transmissão terminou.".into());
+        }
         if self.is_viewer_banned(&name, cid) {
             return Err(
                 "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
@@ -2259,6 +2262,69 @@ mod tests {
         hub.close_all();
         hub.start_sfu_publisher();
         assert!(!hub.sfu.lock().unwrap().supervised);
+        assert!(hub.admit("Ana", "cidana001", true).is_err());
+    }
+
+    /// The signaling server takes the connection and then says nothing, like one behind a firewall
+    /// that drops packets: the connecting threads are stuck for seconds when the user stops.
+    #[test]
+    fn stopping_does_not_wait_for_a_silent_signaling_server() {
+        use crate::signal::{HttpServer, Relay, RelayConfig};
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        let (peer, viewer) = test_peer(0);
+        hub.peers.lock().unwrap().push(peer);
+        hub.peer_count.store(1, Relaxed);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", server.local_addr().unwrap());
+        let room = crate::session::Room {
+            id: "sala".into(),
+            token: "link".into(),
+            secret: "segredo".into(),
+        };
+        let cfg = RelayConfig {
+            brokers: vec![format!("{url}/mqtt")],
+            viewer_url: "https://example.org/".into(),
+            signal_url: url,
+        };
+        let offers = Arc::new(AtomicUsize::new(0));
+        let relay = Relay::start(cfg, &room, {
+            let offers = offers.clone();
+            Arc::new(move |_: &str| {
+                offers.fetch_add(1, Relaxed);
+                (200, "{}".into())
+            })
+        })
+        .unwrap();
+        let http = HttpServer::start(48787, hub.clone(), room.token.clone()).unwrap();
+        let stuck: Vec<_> = (0..2).map(|_| server.accept().unwrap().0).collect();
+
+        let t = Instant::now();
+        crate::session::end_share(&hub, Some(relay), Some(http));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        assert!(matches!(viewer.try_recv(), Ok(Msg::Close)));
+
+        // The server wakes up now, with an offer in hand: nobody is there to take it.
+        let vid = "viewer1";
+        let aad = crate::relay::aad_host_v3(&room.id);
+        let ts = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let offer = serde_json::json!({ "v": vid, "ts": ts, "body": {} }).to_string();
+        let sealed = crate::relay::seal_aad(
+            &crate::relay::key_for(&room.token),
+            aad.as_bytes(),
+            offer.as_bytes(),
+        );
+        let wire = serde_json::json!({ "v": vid, "p": crate::relay::hex_encode(&sealed) });
+        for s in stuck {
+            if let Ok(mut ws) = tungstenite::accept(s) {
+                let _ = ws.send(tungstenite::Message::text(wire.to_string()));
+            }
+        }
+        let t = Instant::now();
+        while Arc::strong_count(&offers) > 1 {
+            assert!(t.elapsed() < Duration::from_secs(8), "threads left behind");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(offers.load(Relaxed), 0);
     }
 
     #[test]

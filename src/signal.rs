@@ -23,7 +23,7 @@ pub const E2EE_TRANSFORM_JS: &str = include_str!("../web/e2ee-transform.js");
 pub const SFU_JS: &str = include_str!("../web/sfu.js");
 
 pub struct HttpServer {
-    server: Arc<tiny_http::Server>,
+    server: Option<Arc<tiny_http::Server>>,
     thread: Option<JoinHandle<()>>,
     pub port: u16,
 }
@@ -292,7 +292,7 @@ impl HttpServer {
                 }
             })?;
         Ok(Self {
-            server,
+            server: Some(server),
             thread: Some(thread),
             port,
         })
@@ -317,10 +317,20 @@ impl HttpServer {
 
 impl Drop for HttpServer {
     fn drop(&mut self) {
-        self.server.unblock();
+        let server = self.server.take();
+        if let Some(s) = &server {
+            s.unblock();
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        drop(server); // the last one: closes
+        // It wakes its accept thread by connecting to the address it listens on, and Windows refuses
+        // to connect to 0.0.0.0: without this the port stays taken until the app quits.
+        let _ = std::net::TcpStream::connect_timeout(
+            &(std::net::Ipv4Addr::LOCALHOST, self.port).into(),
+            Duration::from_millis(200),
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -415,6 +425,19 @@ mod tests {
         let (_, r) = ask("Bia", "cidbia001", 0);
         assert!(r.get("relay").is_none());
         assert!(r["error"].as_str().unwrap().contains("SDP"));
+    }
+
+    #[test]
+    fn stopping_frees_the_port() {
+        let hub = crate::rtc::Hub::new(4000, 0, 2, std::sync::Arc::new(|| {}));
+        let http = super::HttpServer::start(48887, hub, "tok".into()).unwrap();
+        let port = http.port;
+        drop(http);
+        let t = std::time::Instant::now();
+        while std::net::TcpListener::bind(("0.0.0.0", port)).is_err() {
+            assert!(t.elapsed().as_secs() < 2, "port {port} still taken");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]

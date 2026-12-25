@@ -13,7 +13,6 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -424,7 +423,14 @@ struct Wire {
     p: String,
 }
 
-fn connect_wss(url: &str, subprotocol: Option<&str>, timeout: Duration) -> Result<Ws> {
+/// `cancel` is checked between the blocking steps: one step already under way still runs to its end.
+fn connect_wss(
+    url: &str,
+    subprotocol: Option<&str>,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Ws> {
+    let cancelled = || cancel.is_some_and(|c| c.load(Relaxed));
     let mut req = tungstenite::client::IntoClientRequest::into_client_request(url)?;
     if let Some(proto) = subprotocol {
         req.headers_mut()
@@ -455,6 +461,9 @@ fn connect_wss(url: &str, subprotocol: Option<&str>, timeout: Duration) -> Resul
     let mut tcp = None;
     let mut last_err = None;
     for addr in addrs {
+        if cancelled() {
+            bail!("cancelado");
+        }
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(s) => {
                 tcp = Some(s);
@@ -468,6 +477,9 @@ fn connect_wss(url: &str, subprotocol: Option<&str>, timeout: Duration) -> Resul
             .map(anyhow::Error::from)
             .unwrap_or_else(|| anyhow!("sem endereço para {host}:{port}"))
     })?;
+    if cancelled() {
+        bail!("cancelado");
+    }
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
     let (ws, _) = tungstenite::client_tls(req, tcp).map_err(|e| anyhow!("conectar {url}: {e}"))?;
@@ -500,8 +512,8 @@ struct Conn {
 }
 
 impl Conn {
-    fn open(url: &str, topics: &[String]) -> Result<Self> {
-        let mut ws = connect_wss(url, Some("mqtt"), Duration::from_secs(5))?;
+    fn open(url: &str, topics: &[String], cancel: Option<&AtomicBool>) -> Result<Self> {
+        let mut ws = connect_wss(url, Some("mqtt"), Duration::from_secs(5), cancel)?;
         let id = format!("is-{:016x}", rand::random::<u64>());
         ws.send(Message::binary(mqtt_connect(&id, 30)))?;
         let mut c = Conn {
@@ -579,7 +591,6 @@ struct Envelope {
 
 pub struct Relay {
     stop: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
     #[allow(dead_code)]
     pub connected: Arc<Mutex<Vec<bool>>>,
 }
@@ -590,11 +601,11 @@ fn spawn_host_loop(
     connected: &Arc<Mutex<Vec<bool>>>,
     idx: usize,
     mut run: impl FnMut(&dyn Fn(bool)) -> Result<()> + Send + 'static,
-) -> Result<JoinHandle<()>> {
+) -> Result<()> {
     let stop = stop.clone();
     let connected = connected.clone();
     let name = name.to_string();
-    Ok(std::thread::Builder::new()
+    std::thread::Builder::new()
         .name(name.clone())
         .spawn(move || {
             let mut backoff = Duration::from_secs(1);
@@ -611,7 +622,9 @@ fn spawn_host_loop(
                 if was_ok.load(Relaxed) && started.elapsed() > Duration::from_secs(15) {
                     backoff = Duration::from_secs(1);
                 }
-                if let Err(e) = r {
+                if let Err(e) = r
+                    && !stop.load(Relaxed)
+                {
                     eprintln!("[relay] {name}: {e:#}");
                 }
                 let until = Instant::now() + backoff;
@@ -620,7 +633,8 @@ fn spawn_host_loop(
                 }
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
-        })?)
+        })?;
+    Ok(())
 }
 
 impl Relay {
@@ -636,7 +650,6 @@ impl Relay {
         // Offers can arrive through the Worker and several brokers at once; answer each viewer once.
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let active_workers: Arc<AtomicUsize> = Arc::default();
-        let mut threads = Vec::new();
         let mut idx = 0usize;
         if has_worker {
             let (url, stop_run, handler, connected2, seen, active, room_id, secret) = (
@@ -651,17 +664,11 @@ impl Relay {
             );
             let i = idx;
             idx += 1;
-            threads.push(spawn_host_loop(
-                "instscreen-signal",
-                &stop,
-                &connected2,
-                i,
-                move |set_ok| {
-                    host_loop_worker(
-                        &url, &room_id, &secret, &key, &handler, &stop_run, &seen, &active, set_ok,
-                    )
-                },
-            )?);
+            spawn_host_loop("instscreen-signal", &stop, &connected2, i, move |set_ok| {
+                host_loop_worker(
+                    &url, &room_id, &secret, &key, &handler, &stop_run, &seen, &active, set_ok,
+                )
+            })?;
         }
         for url in cfg.brokers.iter() {
             let (url, stop_run, handler, connected2, seen, active) = (
@@ -676,33 +683,23 @@ impl Relay {
             let token = room.token.clone();
             let i = idx;
             idx += 1;
-            threads.push(spawn_host_loop(
-                "instscreen-relay",
-                &stop,
-                &connected2,
-                i,
-                move |set_ok| {
-                    host_loop(
-                        &url, &room_id, &token, &key, &handler, &stop_run, &seen, &active, set_ok,
-                    )
-                },
-            )?);
+            spawn_host_loop("instscreen-relay", &stop, &connected2, i, move |set_ok| {
+                host_loop(
+                    &url, &room_id, &token, &key, &handler, &stop_run, &seen, &active, set_ok,
+                )
+            })?;
         }
         let _ = idx;
-        Ok(Self {
-            stop,
-            threads,
-            connected,
-        })
+        Ok(Self { stop, connected })
     }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        // Don't join: a connection attempt can block for seconds and this runs on the UI thread.
+        // Each thread sees `stop` at its next step and ends by itself; until then the closed hub
+        // refuses whoever still gets through.
         self.stop.store(true, Relaxed);
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
     }
 }
 
@@ -736,7 +733,7 @@ fn host_loop(
         topic_host_v2(token, sub_day.saturating_sub(1)),
         topic_host(room),
     ];
-    let mut c = Conn::open(url, &topics)?;
+    let mut c = Conn::open(url, &topics, Some(stop))?;
     set_connected(true);
     let (reply_tx, reply_rx): (Sender<(String, Vec<u8>)>, Receiver<_>) = channel();
     let mut last_ping = Instant::now();
@@ -880,7 +877,7 @@ fn host_loop_worker(
     set_connected: &dyn Fn(bool),
 ) -> Result<()> {
     let url = signal_host_ws_url(base, room, secret);
-    let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
+    let mut ws = connect_wss(&url, None, Duration::from_secs(4), Some(stop))?;
     set_timeout(&ws, Some(Duration::from_millis(250)));
     set_connected(true);
     let aad_h = aad_host_v3(room);
@@ -971,7 +968,7 @@ pub fn viewer_request_with_vid(
     let t_v2_v = topic_viewer_v2(token, day, vid);
     let t_v1_h = topic_host(room);
     let t_v1_v = topic_viewer(room, vid);
-    let mut c = Conn::open(url, &[t_v2_v.clone(), t_v1_v.clone()])?;
+    let mut c = Conn::open(url, &[t_v2_v.clone(), t_v1_v.clone()], cancel)?;
     if cancel.is_some_and(|c| c.load(Relaxed)) {
         bail!("cancelado");
     }
@@ -1054,7 +1051,7 @@ pub fn viewer_request_worker(
     }
     let key = key_for(token);
     let url = signal_ws_url(signal_url, room, "viewer", Some(vid));
-    let mut ws = connect_wss(&url, None, Duration::from_secs(4))?;
+    let mut ws = connect_wss(&url, None, Duration::from_secs(4), cancel)?;
     set_timeout(&ws, Some(Duration::from_millis(250)));
     if cancel.is_some_and(|c| c.load(Relaxed)) {
         bail!("cancelado");
