@@ -196,7 +196,7 @@ jobs:
             }
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
           path: dist/
@@ -205,9 +205,14 @@ jobs:
   build-linux:
     runs-on: ubuntu-latest
     container: archlinux:latest
+    env:
+      # The Linux packaging step runs `strip --strip-debug` right after building,
+      # so emitting debug=1 across ~200 crates only wastes CPU, RAM, and disk.
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf wayland libxkbcommon clang libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs tar
+        run: pacman -Syu --noconfirm --needed base-devel git rustup openssl pkgconf wayland libxkbcommon clang lld libpipewire gstreamer gst-plugins-base-libs gst-plugins-base gst-plugins-good gst-plugins-bad-libs tar
 
       - uses: actions/checkout@v7
 
@@ -232,7 +237,7 @@ jobs:
           cp docs/linux.md dist/instscreen/README-linux.md
           tar -C dist -czf instscreen-linux-x86_64.tar.gz instscreen
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
           path: instscreen-linux-x86_64.tar.gz
@@ -243,7 +248,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
