@@ -1124,6 +1124,15 @@ impl eframe::App for App {
             }
             self.measuring = None;
         }
+        // Minimized only: a window that is covered or on another workspace may still be seen.
+        let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+        for s in &self.watches {
+            s.watch.set_paused(minimized);
+        }
+        if minimized && !self.watches.is_empty() {
+            // Paused streams ask for no repaint, and not every system tells us about the restore.
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         let any_live_watch = self.watches.iter().any(|s| s.watch.phase() == Phase::Live);
         if self.fullscreen && !any_live_watch {
             self.fullscreen = false;
