@@ -437,18 +437,28 @@ mod tests {
     }
 }
 
+/// The hub goes first: viewers stop receiving the moment the user stops, and an offer still on its
+/// way through signaling is refused. Runs on the UI thread, so nothing here may wait for the network.
+pub(crate) fn end_share(
+    hub: &Hub,
+    relay: Option<crate::signal::Relay>,
+    http: Option<crate::signal::HttpServer>,
+) {
+    hub.close_all();
+    drop(relay);
+    drop(http);
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.stopped.store(true, Relaxed);
+        end_share(&self.hub, self.relay.take(), self.http.take());
         {
             let (lock, cv) = &*self.stop_signal;
             *lock.lock().unwrap() = true;
             cv.notify_all();
         }
         self.set_preview(false);
-        self.relay.take();
-        self.http.take();
-        self.hub.close_all();
         self.audio.take();
         if let Some(c) = self.control.take() {
             let _ = c.join();
