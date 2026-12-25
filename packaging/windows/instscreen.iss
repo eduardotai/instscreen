@@ -10,7 +10,7 @@
 ; would still be a per-user folder under lowest but a less obvious path).
 ;
 ; Compile: iscc packaging\windows\instscreen.iss
-; Override version: iscc /DMyAppVersion=0.12.12 packaging\windows\instscreen.iss
+; Override version: iscc /DMyAppVersion=0.12.13 packaging\windows\instscreen.iss
 ; Output filename is versionless (instscreen-setup.exe) so
 ; GitHub releases/latest/download/instscreen-setup.exe stays stable.
 
@@ -19,7 +19,7 @@
 #define MyAppURL "https://instscreen.com.br/"
 #define MyAppExeName "instscreen.exe"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.12.12"
+  #define MyAppVersion "0.12.13"
 #endif
 
 [Setup]

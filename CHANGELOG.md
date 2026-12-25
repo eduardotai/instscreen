@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.12.13
+
+- Lower CPU and RAM usage across the live media path: SFrame E2EE (`src/media/e2ee.rs`)
+  now encrypts and decrypts in-place without intermediate full-frame copies, and
+  the Go SFU (`sfu/`) forwards RTP packets zero-copy and lock-free while compacting
+  closed-session history.
+- Browser sharing (`web/broadcast.js`) now clears direct-peer handshake and SFU
+  disconnect timers on connect/cleanup, fixing timer/closure retention and speeding
+  up the web test suite by 13×.
+- Build and CI compute optimizations: stripped third-party dev debuginfo, added a
+  `release-fast` local benchmark profile, trimmed 4 unused Windows crate features,
+  path-gated and deduplicated CI jobs, and added compute-gated Cargo wrappers
+  (`scripts/cargo-agent.{ps1,sh}`).
+
 ## v0.12.12
 
 - Still screens now stay at a steady 60 fps instead of dropping to 0 fps on Chrome
