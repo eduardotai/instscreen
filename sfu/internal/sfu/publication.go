@@ -24,7 +24,7 @@ type Publication struct {
 	kind      webrtc.RTPCodecType
 
 	mu         sync.Mutex
-	forward    *webrtc.TrackLocalStaticRTP
+	forward    atomic.Pointer[webrtc.TrackLocalStaticRTP]
 	remote     *webrtc.TrackRemote
 	pubPC      *webrtc.PeerConnection
 	ssrc       webrtc.SSRC
@@ -50,8 +50,8 @@ func (p *Publication) localTrack() (*webrtc.TrackLocalStaticRTP, error) {
 	if p.closed.Load() {
 		return nil, errors.New("publication closed")
 	}
-	if p.forward != nil {
-		return p.forward, nil
+	if f := p.forward.Load(); f != nil {
+		return f, nil
 	}
 	capab := webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}
 	if p.kind == webrtc.RTPCodecTypeAudio {
@@ -63,7 +63,7 @@ func (p *Publication) localTrack() (*webrtc.TrackLocalStaticRTP, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.forward = t
+	p.forward.Store(t)
 	return t, nil
 }
 
@@ -72,14 +72,14 @@ func (p *Publication) attachRemote(pc *webrtc.PeerConnection, remote *webrtc.Tra
 	p.pubPC = pc
 	p.remote = remote
 	p.ssrc = remote.SSRC()
-	if p.forward == nil {
+	if p.forward.Load() == nil {
 		capab := remote.Codec().RTPCodecCapability
 		t, err := webrtc.NewTrackLocalStaticRTP(capab, p.trackName, p.sessionID)
 		if err != nil {
 			p.mu.Unlock()
 			return err
 		}
-		p.forward = t
+		p.forward.Store(t)
 	}
 	p.mu.Unlock()
 	if p.pendingPLI.Load() {
@@ -148,9 +148,7 @@ func (p *Publication) forwardRTP(pkt []byte) error {
 		return io.ErrClosedPipe
 	}
 	p.bytesIn.Add(uint64(len(pkt)))
-	p.mu.Lock()
-	fwd := p.forward
-	p.mu.Unlock()
+	fwd := p.forward.Load()
 	if fwd == nil {
 		return nil
 	}
@@ -174,7 +172,7 @@ func (p *Publication) isLive() bool {
 func (p *Publication) close() {
 	if p.closed.CompareAndSwap(false, true) {
 		p.mu.Lock()
-		p.forward = nil
+		p.forward.Store(nil)
 		p.remote = nil
 		p.pubPC = nil
 		p.mu.Unlock()

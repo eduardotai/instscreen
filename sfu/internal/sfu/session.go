@@ -155,9 +155,10 @@ func (s *Session) readPublisherRTP(pub *Publication, remote *webrtc.TrackRemote)
 		if err != nil {
 			return
 		}
-		pkt := make([]byte, n)
-		copy(pkt, buf[:n])
-		if err := pub.forwardRTP(pkt); err != nil {
+		// TrackLocalStaticRTP.Write unmarshals synchronously, and pion's NACK responder
+		// (PacketFactoryCopy) and SRTP writers copy before Write returns, so buf[:n] can
+		// be reused without a per-packet heap allocation.
+		if err := pub.forwardRTP(buf[:n]); err != nil {
 			return
 		}
 	}
