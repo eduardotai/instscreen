@@ -76,6 +76,12 @@ impl FrameCryptor {
 /// Insert 0x03 after 0x00 0x00 when the next byte would be 0x00..=0x03 (H.264 EPB).
 pub fn epb_encode(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len() + src.len() / 128 + 1);
+    epb_encode_into(src, &mut out);
+    out
+}
+
+fn epb_encode_into(src: &[u8], out: &mut Vec<u8>) {
+    out.reserve(src.len() + src.len() / 128 + 1);
     let mut zeros = 0u8;
     for &b in src {
         if zeros >= 2 && b <= 3 {
@@ -85,12 +91,17 @@ pub fn epb_encode(src: &[u8]) -> Vec<u8> {
         out.push(b);
         zeros = if b == 0 { zeros.saturating_add(1) } else { 0 };
     }
-    out
 }
 
 /// Inverse of [`epb_encode`]. Invalid sequences are copied through (never panics).
 pub fn epb_decode(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len());
+    epb_decode_into(src, &mut out);
+    out
+}
+
+fn epb_decode_into(src: &[u8], out: &mut Vec<u8>) {
+    out.reserve(src.len());
     let mut zeros = 0u8;
     let mut i = 0;
     while i < src.len() {
@@ -104,7 +115,6 @@ pub fn epb_decode(src: &[u8]) -> Vec<u8> {
         zeros = if b == 0 { zeros.saturating_add(1) } else { 0 };
         i += 1;
     }
-    out
 }
 
 fn nonce(counter: u64, nal_idx: u8) -> [u8; 12] {
@@ -133,47 +143,83 @@ fn next_idx(idx: &mut u8) -> Option<u8> {
     Some(i)
 }
 
-/// Protect one NAL payload (bytes after the header). Returns EPB-encoded ciphertext blob.
-fn protect_payload(
+/// Protect one NAL payload (bytes after the header) directly into `out`, reusing `scratch`
+/// to avoid per-NAL temporary allocations and redundant full-frame copies.
+fn protect_payload_into(
     c: &FrameCryptor,
     header: u8,
     counter: u64,
     nal_idx: u8,
     plain: &[u8],
-) -> Vec<u8> {
+    scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) {
     let aad = [VIDEO_VERSION, header];
-    let sealed = c.seal(&nonce(counter, nal_idx), &aad, plain);
-    let mut inner = Vec::with_capacity(1 + 8 + sealed.len());
-    inner.push(VIDEO_VERSION);
-    inner.extend_from_slice(&counter.to_be_bytes());
-    inner.extend_from_slice(&sealed);
+    let n = nonce(counter, nal_idx);
+    let n = aes_gcm::Nonce::try_from(&n[..]).expect("12-byte nonce");
+    scratch.clear();
+    scratch.reserve(1 + 8 + plain.len() + 16);
+    scratch.push(VIDEO_VERSION);
+    scratch.extend_from_slice(&counter.to_be_bytes());
+    scratch.extend_from_slice(plain);
+    let tag =
+        c.0.encrypt_inout_detached(&n, &aad, (&mut scratch[9..]).into())
+            .expect("encrypt");
+    scratch.extend_from_slice(tag.as_slice());
     // RBSP stop bit so Annex-B packetizers that strip trailing zeros cannot eat GCM `0x00`.
-    let mut blob = epb_encode(&inner);
-    blob.push(0x80);
-    blob
+    epb_encode_into(scratch, out);
+    out.push(0x80);
 }
 
-fn unprotect_payload(c: &FrameCryptor, header: u8, nal_idx: u8, blob: &[u8]) -> Option<Vec<u8>> {
-    let mut blob = blob.to_vec();
-    while blob.last() == Some(&0) {
-        blob.pop();
+/// Unprotect one NAL payload directly into `out` in-place (zero intermediate allocations).
+fn unprotect_payload_into(
+    c: &FrameCryptor,
+    header: u8,
+    nal_idx: u8,
+    blob: &[u8],
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let mut end = blob.len();
+    while end > 0 && blob[end - 1] == 0 {
+        end -= 1;
     }
-    if blob.pop() != Some(0x80) {
+    if end == 0 || blob[end - 1] != 0x80 {
         return None;
     }
-    let inner = epb_decode(&blob);
-    if inner.len() < 1 + 8 + 16 {
+    let start = out.len();
+    epb_decode_into(&blob[..end - 1], out);
+    let decoded_len = out.len() - start;
+    if decoded_len < 1 + 8 + 16 {
+        out.truncate(start);
         return None;
     }
-    let ver = inner[0];
+    let ver = out[start];
     if ver != VERSION && ver != VIDEO_VERSION {
+        out.truncate(start);
         return None;
     }
     let mut ctr_bytes = [0u8; 8];
-    ctr_bytes.copy_from_slice(&inner[1..9]);
+    ctr_bytes.copy_from_slice(&out[start + 1..start + 9]);
     let counter = u64::from_be_bytes(ctr_bytes);
     let aad = [ver, header];
-    c.open(&nonce(counter, nal_idx), &aad, &inner[9..])
+    let n = nonce(counter, nal_idx);
+    let n = aes_gcm::Nonce::try_from(&n[..]).ok()?;
+    let tag_start = out.len() - 16;
+    let mut tag_bytes = [0u8; 16];
+    tag_bytes.copy_from_slice(&out[tag_start..]);
+    let tag = aes_gcm::Tag::try_from(&tag_bytes[..]).ok()?;
+    let plain_start = start + 9;
+    let plain_len = tag_start - plain_start;
+    if c.0
+        .decrypt_inout_detached(&n, &aad, (&mut out[plain_start..tag_start]).into(), &tag)
+        .is_err()
+    {
+        out.truncate(start);
+        return None;
+    }
+    out.copy_within(plain_start..tag_start, start);
+    out.truncate(start + plain_len);
+    Some(())
 }
 
 #[cfg(test)]
@@ -247,6 +293,7 @@ pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Option<Vec<
         return None;
     }
     let mut out = Vec::with_capacity(au.len() + nals.len() * 48);
+    let mut scratch = Vec::new();
     let mut idx = 0u8;
     let mut first = true;
     for (sc, nal) in nals {
@@ -264,7 +311,7 @@ pub fn protect_annex_b(c: &FrameCryptor, au: &[u8], counter: u64) -> Option<Vec<
         if encrypts_nal_type(ty) && nal.len() > 1 {
             out.push(header);
             let i = next_idx(&mut idx)?;
-            out.extend_from_slice(&protect_payload(c, header, counter, i, &nal[1..]));
+            protect_payload_into(c, header, counter, i, &nal[1..], &mut scratch, &mut out);
         } else if clear_nal(nal) {
             out.extend_from_slice(nal);
         } else {
@@ -289,9 +336,8 @@ pub fn unprotect_annex_b(c: &FrameCryptor, au: &[u8]) -> Option<Vec<u8>> {
         let header = nal[0];
         let ty = header & 0x1f;
         if encrypts_nal_type(ty) && nal.len() > 1 {
-            let plain = unprotect_payload(c, header, next_idx(&mut idx)?, &nal[1..])?;
             out.push(header);
-            out.extend_from_slice(&plain);
+            unprotect_payload_into(c, header, next_idx(&mut idx)?, &nal[1..], &mut out)?;
         } else if clear_nal(nal) {
             out.extend_from_slice(nal);
         } else {
@@ -305,27 +351,27 @@ pub fn unprotect_annex_b(c: &FrameCryptor, au: &[u8]) -> Option<Vec<u8>> {
 pub fn protect_avcc(c: &FrameCryptor, data: &[u8], counter: u64) -> Option<Vec<u8>> {
     let nals = avcc_nals(data)?;
     let mut out = Vec::with_capacity(data.len() + nals.len() * 48);
+    let mut scratch = Vec::new();
     let mut idx = 0u8;
     for nal in nals {
+        let len_pos = out.len();
+        out.extend_from_slice(&[0; 4]);
         if nal.is_empty() {
-            out.extend_from_slice(&0u32.to_be_bytes());
             continue;
         }
         let header = nal[0];
         let ty = header & 0x1f;
-        let body = if encrypts_nal_type(ty) && nal.len() > 1 {
-            let mut b = Vec::with_capacity(1 + nal.len() + 48);
-            b.push(header);
+        if encrypts_nal_type(ty) && nal.len() > 1 {
+            out.push(header);
             let i = next_idx(&mut idx)?;
-            b.extend_from_slice(&protect_payload(c, header, counter, i, &nal[1..]));
-            b
+            protect_payload_into(c, header, counter, i, &nal[1..], &mut scratch, &mut out);
         } else if clear_nal(nal) {
-            nal.to_vec()
+            out.extend_from_slice(nal);
         } else {
             return None;
-        };
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        out.extend_from_slice(&body);
+        }
+        let body_len = (out.len() - len_pos - 4) as u32;
+        out[len_pos..len_pos + 4].copy_from_slice(&body_len.to_be_bytes());
     }
     Some(out)
 }
@@ -335,25 +381,23 @@ pub fn unprotect_avcc(c: &FrameCryptor, data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len());
     let mut idx = 0u8;
     for nal in nals {
+        let len_pos = out.len();
+        out.extend_from_slice(&[0; 4]);
         if nal.is_empty() {
-            out.extend_from_slice(&0u32.to_be_bytes());
             continue;
         }
         let header = nal[0];
         let ty = header & 0x1f;
-        let body = if encrypts_nal_type(ty) && nal.len() > 1 {
-            let plain = unprotect_payload(c, header, next_idx(&mut idx)?, &nal[1..])?;
-            let mut b = Vec::with_capacity(1 + plain.len());
-            b.push(header);
-            b.extend_from_slice(&plain);
-            b
+        if encrypts_nal_type(ty) && nal.len() > 1 {
+            out.push(header);
+            unprotect_payload_into(c, header, next_idx(&mut idx)?, &nal[1..], &mut out)?;
         } else if clear_nal(nal) {
-            nal.to_vec()
+            out.extend_from_slice(nal);
         } else {
             return None;
-        };
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        out.extend_from_slice(&body);
+        }
+        let body_len = (out.len() - len_pos - 4) as u32;
+        out[len_pos..len_pos + 4].copy_from_slice(&body_len.to_be_bytes());
     }
     Some(out)
 }
@@ -401,11 +445,16 @@ pub fn unprotect_video(c: &FrameCryptor, data: &[u8]) -> Option<Vec<u8>> {
 /// Whole-packet Opus encryption. Layout: version || counter || ciphertext||tag (no EPB).
 pub fn protect_opus(c: &FrameCryptor, pkt: &[u8], counter: u64) -> Vec<u8> {
     let aad = [VERSION, 0xff];
-    let sealed = c.seal(&nonce(counter, 0xff), &aad, pkt);
-    let mut out = Vec::with_capacity(1 + 8 + sealed.len());
+    let n = nonce(counter, 0xff);
+    let n = aes_gcm::Nonce::try_from(&n[..]).expect("12-byte nonce");
+    let mut out = Vec::with_capacity(1 + 8 + pkt.len() + 16);
     out.push(VERSION);
     out.extend_from_slice(&counter.to_be_bytes());
-    out.extend_from_slice(&sealed);
+    out.extend_from_slice(pkt);
+    let tag =
+        c.0.encrypt_inout_detached(&n, &aad, (&mut out[9..]).into())
+            .expect("encrypt");
+    out.extend_from_slice(tag.as_slice());
     out
 }
 
