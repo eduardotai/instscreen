@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.12.15
 
 The host must update for the freeze and audio fixes. The relay server and the Worker do not change.
+
+v0.12.14 shipped with the app still reporting 0.12.13, so it kept offering itself as an update; v0.12.15 reports
+its own version again.
 
 - Streams no longer freeze at 0 fps with choppy audio when a game or another program uses the
   whole CPU. Windows was not running the capture, encode, network and audio threads at all while
@@ -12,6 +15,9 @@ The host must update for the freeze and audio fixes. The relay server and the Wo
   dropping part of them, and resending lost packets is no longer capped at 15% of the stream.
 - Audio no longer gets short silences mixed in while something is playing, and browsers keep a
   small audio and video buffer (40 ms and 30 ms) instead of none.
+- Relay viewers are back in 1 s, not 9 s, when someone is removed (#88).
+- Stop ends the stream at once and frees its encoder and port (#89).
+- Joining on the local network no longer waits for the internet (#91).
 
 ## v0.12.13
 
