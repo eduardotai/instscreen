@@ -1370,6 +1370,61 @@ test("browser host: without encryption nothing is published", async () => {
   h.ctrl.stop();
 });
 
+test("browser host: stop clears direct-peer handshake and SFU disconnect timers", async () => {
+  const activeTimers = new Set();
+  let seq = 0;
+  const origSetTimeout = setTimeout;
+  const origClearTimeout = clearTimeout;
+  const calls = [];
+  let offer;
+  const track = { kind: "video", label: "Tela", stop() {}, addEventListener() {}, removeEventListener() {} };
+  const stream = { getVideoTracks: () => [track], getAudioTracks: () => [], getTracks: () => [track] };
+  class PC {
+    constructor() { this.connectionState = "new"; this.iceGatheringState = "complete"; this.trs = []; }
+    addTransceiver(t) {
+      const tr = { mid: "0", sender: { track: t, getParameters: () => ({}), setParameters: async () => {}, replaceTrack: async () => {} }, receiver: { track: { kind: "video" } } };
+      this.trs.push(tr); return tr;
+    }
+    getTransceivers() { return this.trs; }
+    async createAnswer() { return { type: "answer", sdp: "v=0" }; }
+    async setLocalDescription(d) { this.localDescription = d; }
+    async setRemoteDescription() {}
+    addEventListener() {}
+    close() { this.connectionState = "closed"; }
+    async getStats() { return new Map(); }
+  }
+  const win = {
+    relayRandomId: n => "x".repeat(n),
+    relayHost: async (_r, _t, onOffer) => { offer = onOffer; return { connectedCount: () => 1, errors: () => "", stop() {} }; },
+    instscreenE2ee: {
+      supportsEncodedTransform: () => false, sframeRtcConfig: s => ({ iceServers: s }),
+      e2eeWorker: () => ({ terminate() {} }), setE2eeKey: () => {}, attachSenderE2ee: () => false,
+    },
+  };
+  const ctx = vm.createContext({
+    window: win, location: { href: "https://instscreen.com.br/transmitir.html" }, URL, crypto: webcrypto, TextEncoder,
+    Uint8Array, AbortController, console: { warn() {} }, navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    RTCPeerConnection: PC, performance,
+    setTimeout(fn, ms) {
+      const id = origSetTimeout(() => { activeTimers.delete(id); fn(); }, ms);
+      activeTimers.add(id);
+      calls.push(ms);
+      return id;
+    },
+    clearTimeout(id) { activeTimers.delete(id); origClearTimeout(id); },
+    setInterval() { return ++seq; }, clearInterval() {},
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ sfu: false, budget_ok: false }) }),
+  });
+  for (const f of ["sfu.js", "broadcast.js"]) vm.runInContext(fs.readFileSync(path.join(WEB_DIR, f), "utf8"), ctx);
+  const ctrl = await win.InstBrowserShare.start({ kind: "camera", preset: 0, maxViewers: 2 });
+  const r = await offer({ t: "x".repeat(22), name: "Ana", cid: "cidana0001", sdp: { type: "offer", sdp: "v=0" } });
+  assert.ok(r.answer);
+  assert.ok(calls.includes(25000), "schedules 25s handshake cleanup timer");
+  assert.ok(activeTimers.size > 0);
+  ctrl.stop();
+  assert.equal(activeTimers.size, 0, "stop() must clear all pending peer timers");
+});
+
 test("relay viewer shows the stream when it connects before the host's reply", async () => {
   const shown = [];
   const ctx = vm.createContext({
