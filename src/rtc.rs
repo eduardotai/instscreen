@@ -936,11 +936,13 @@ impl Hub {
     }
 
     /// Takes a browser SDP offer (JSON `{type, sdp}`), returns the answer JSON. Spawns the peer.
+    /// `stun`: see [`gather_candidates`].
     pub fn accept_offer(
         self: &Arc<Self>,
         offer_json: &str,
         name: &str,
         cid: &str,
+        stun: bool,
     ) -> Result<String> {
         let clean = clean_name(name);
         let cid = clean_cid(cid);
@@ -956,7 +958,7 @@ impl Hub {
             .set_stats_interval(Some(Duration::from_secs(1)))
             .build(Instant::now());
 
-        let sockets = gather_candidates(&mut rtc)?;
+        let sockets = gather_candidates(&mut rtc, stun)?;
         let answer = rtc
             .sdp_api()
             .accept_offer(offer)
@@ -1063,7 +1065,9 @@ impl Hub {
 
 /// Binds one socket per usable interface and adds host + server-reflexive candidates to `rtc`.
 /// Shared by the host (answerer) and the native viewer (offerer).
-pub fn gather_candidates(rtc: &mut Rtc) -> Result<Vec<UdpSocket>> {
+/// `stun`: ask for our public address. Only a peer across the internet needs it, and without an
+/// answer it costs 1.5 s.
+pub fn gather_candidates(rtc: &mut Rtc, stun: bool) -> Result<Vec<UdpSocket>> {
     let sockets = bind_sockets()?;
     // STUN all usable sockets in parallel (returns on first reply; max 1500 ms).
     // IPv4 learns the NAT/CGNAT mapping; IPv6 discovers NAT66/NPTv6 mappings if present.
@@ -1072,6 +1076,9 @@ pub fn gather_candidates(rtc: &mut Rtc) -> Result<Vec<UdpSocket>> {
             .iter()
             .map(|s| {
                 sc.spawn(move || {
+                    if !stun {
+                        return None;
+                    }
                     let local = s.local_addr().ok()?;
                     if local.is_ipv4() && !is_private_or_cgnat(local.ip()).0 {
                         return None;
@@ -1282,6 +1289,18 @@ fn is_private_or_cgnat(ip: IpAddr) -> (bool, bool) {
             (!global, !global)
         }
     }
+}
+
+/// Clearly on our own network: both ends reach each other at their own addresses, without STUN.
+/// Stricter than [`is_private_or_cgnat`]: CGNAT can be a stranger at the same provider, loopback can
+/// be the end of a tunnel, and `bind_sockets` offers no link-local or IPv6 ULA address.
+fn is_lan_ip(ip: IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V4(v) if v.is_private())
+}
+
+/// [`is_lan_ip`] for the `ip:port` of a link, `Host` header or socket. A name is not clear enough.
+pub fn is_lan_addr(addr: &str) -> bool {
+    addr.parse::<SocketAddr>().is_ok_and(|a| is_lan_ip(a.ip()))
 }
 
 /// Virtual host-only adapters (WSL, Hyper-V, VirtualBox, VMware, Docker) rarely carry real peer
@@ -1768,7 +1787,8 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         .enable_bwe(None)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
-    let sockets = gather_candidates(&mut rtc)?;
+    // The relay has a public address and learns ours from our first packet.
+    let sockets = gather_candidates(&mut rtc, false)?;
     let mut api = rtc.sdp_api();
     let vmid = api.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
     let amid = api.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
@@ -2332,6 +2352,41 @@ mod tests {
             },
             rx,
         )
+    }
+
+    #[test]
+    fn stun_is_skipped_only_for_clearly_local_addresses() {
+        for a in [
+            "192.168.0.9:8787",
+            "10.1.2.3:8787",
+            "172.16.0.1:80",
+            "172.31.255.254:80",
+            "[::ffff:192.168.0.9]:8787",
+        ] {
+            assert!(is_lan_addr(a), "{a}");
+        }
+        for a in [
+            "203.0.113.9:8787",
+            "172.15.0.1:80",
+            "172.32.0.1:80",
+            "192.169.0.1:80",
+            "100.64.0.1:8787",
+            "100.127.255.254:8787",
+            "169.254.3.4:8787",
+            "127.0.0.1:8787",
+            "[::ffff:203.0.113.9]:8787",
+            "[::ffff:100.64.0.1]:8787",
+            "[::1]:8787",
+            "[fe80::1]:8787",
+            "[fd7a:115c:a1e0::1]:8787",
+            "[2001:db8::1]:8787",
+            "192.168.0.9",
+            "192.168.0.9.example.org:8787",
+            "meu-pc:8787",
+            "",
+        ] {
+            assert!(!is_lan_addr(a), "{a}");
+        }
     }
 
     #[test]

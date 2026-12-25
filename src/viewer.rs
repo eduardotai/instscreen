@@ -492,7 +492,8 @@ fn session(ctx: &Ctx, who: &Who, force_p2p: bool) -> std::result::Result<(), (En
         .set_reordering_size_video(8)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
-    let sockets = crate::rtc::gather_candidates(&mut rtc).map_err(sig)?;
+    let stun = !matches!(link, Link::Lan { addr, .. } if crate::rtc::is_lan_addr(addr));
+    let sockets = crate::rtc::gather_candidates(&mut rtc, stun).map_err(sig)?;
     let local_v6 = sockets
         .iter()
         .any(|s| s.local_addr().is_ok_and(|a| a.is_ipv6()));
@@ -590,7 +591,8 @@ fn sfu_play(
         .set_reordering_size_video(8)
         .set_stats_interval(Some(Duration::from_secs(1)))
         .build(Instant::now());
-    let sockets = crate::rtc::gather_candidates(&mut rtc).map_err(sig)?;
+    // The relay has a public address and learns ours from our first packet.
+    let sockets = crate::rtc::gather_candidates(&mut rtc, false).map_err(sig)?;
     let answer = rtc
         .sdp_api()
         .accept_offer(offer)
