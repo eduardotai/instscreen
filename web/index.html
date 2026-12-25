@@ -742,6 +742,8 @@ const $ = id => document.getElementById(id);
 const P = new URLSearchParams(location.hash.slice(1));
 const TOKEN = P.get("k") || P.get("t"), ROOM = P.get("s"), CUSTOM_BROKER = P.get("b"), SIGNAL_URL = P.get("signal");
 const ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
+// Opened at an address of the local network: both sides connect directly, and without internet STUN only costs time.
+const ON_LAN = !ROOM && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d+)+$/.test(location.hostname);
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
 let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, restartTries = 0;
@@ -876,7 +878,7 @@ async function connect(name, opts) {
   $("connMsg").textContent = waitMsg || "Preparando conexão…";
   diag = Object.assign(diag && opts && opts.forceP2p ? diag : {}, { when: new Date().toISOString(), mode: ROOM ? "internet" : "lan", ua: navigator.userAgent });
   const t0 = performance.now();
-  pc = new RTCPeerConnection({ iceServers: ICE });
+  pc = new RTCPeerConnection({ iceServers: ON_LAN ? [] : ICE });
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
   const ms = new MediaStream();
@@ -980,7 +982,8 @@ async function connectSfu(name, mintedFromHost) {
     return fail("Não deu para abrir a transmissão", "Recarregue a página ou peça um link novo.", []);
   }
   if (!mintedFromHost) return relayFail(new Error("relé sem sessionDescription"));
-  pc = new RTCPeerConnection(window.instscreenE2ee.sframeRtcConfig(ICE));
+  // No STUN: the relay has a public address and learns ours from the first packet.
+  pc = new RTCPeerConnection(window.instscreenE2ee.sframeRtcConfig([]));
   let worker;
   // `mk`: the key changed since the link was made (someone was removed).
   try { worker = sfuWorker = window.instscreenE2ee.e2eeWorker(mintedFromHost.mk || TOKEN); }

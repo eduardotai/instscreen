@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::rtc::Hub;
+use crate::rtc::{Hub, is_lan_addr};
 
 pub use crate::relay::{Relay, RelayConfig};
 
@@ -69,17 +69,28 @@ pub fn token_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// Handles one signaling request (shared by HTTP and relay). Returns (status, json).
-/// `allow_relay` is true only for internet signaling: LAN stays P2P.
-pub fn handle_offer(hub: &Arc<Hub>, token: &str, body: &str) -> (u16, String) {
-    handle_offer_ex(hub, token, body, false)
+/// Handles one request to our own HTTP server. `on_lan`: the viewer is clearly on our network.
+pub fn handle_offer(hub: &Arc<Hub>, token: &str, body: &str, on_lan: bool) -> (u16, String) {
+    answer_offer(hub, token, body, false, !on_lan)
 }
 
+/// Handles one signaling request (shared by HTTP and relay). Returns (status, json).
+/// `allow_relay` is true only for internet signaling: LAN stays P2P.
 pub fn handle_offer_ex(
     hub: &Arc<Hub>,
     token: &str,
     body: &str,
     allow_relay: bool,
+) -> (u16, String) {
+    answer_offer(hub, token, body, allow_relay, true)
+}
+
+fn answer_offer(
+    hub: &Arc<Hub>,
+    token: &str,
+    body: &str,
+    allow_relay: bool,
+    stun: bool,
 ) -> (u16, String) {
     let req: OfferReq = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -184,7 +195,7 @@ pub fn handle_offer_ex(
             }
         }
     }
-    match hub.accept_offer(&req.sdp.to_string(), &req.name, &req.cid) {
+    match hub.accept_offer(&req.sdp.to_string(), &req.name, &req.cid, stun) {
         Ok(answer) => {
             if allow_relay {
                 hub.maybe_publish_sfu(hub.len(), false);
@@ -205,6 +216,15 @@ impl Drop for WorkerGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Relaxed);
     }
+}
+
+/// Both where the request came from and the address the viewer used must be local: a router or
+/// proxy that forwards visitors from the internet can show up with an address of our network.
+fn came_from_lan(req: &tiny_http::Request) -> bool {
+    let host = req.headers().iter().find(|h| h.field.equiv("Host"));
+    req.remote_addr()
+        .is_some_and(|a| is_lan_addr(&a.to_string()))
+        && host.is_some_and(|h| is_lan_addr(h.value.as_str()))
 }
 
 impl HttpServer {
@@ -272,7 +292,8 @@ impl HttpServer {
                                     {
                                         (400, "{}".into(), "application/json")
                                     } else {
-                                        let (s, b) = handle_offer(&hub, &token, &body);
+                                        let on_lan = came_from_lan(&req);
+                                        let (s, b) = handle_offer(&hub, &token, &body, on_lan);
                                         (s, b, "application/json")
                                     }
                                 }
@@ -381,10 +402,71 @@ mod tests {
         let ok: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert_eq!(ok["ok"], true);
         // LAN path never relays even if the SFU is up.
-        let (st, r) = super::handle_offer(&hub, "tok", &body.to_string());
+        let (st, r) = super::handle_offer(&hub, "tok", &body.to_string(), true);
         assert_ne!(st, 0);
         let lan: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert!(lan.get("relay").is_none());
+    }
+
+    /// Real HTTP server and a STUN server that always answers with the same public address.
+    #[test]
+    fn only_viewers_on_our_network_skip_stun() {
+        use std::io::{Read, Write};
+        let Some(ip) = if_addrs::get_if_addrs()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.ip())
+            .find(|i| matches!(i, std::net::IpAddr::V4(v) if v.is_private()))
+        else {
+            return; // no local network here
+        };
+        let stun = std::net::UdpSocket::bind((ip, 0)).unwrap();
+        crate::stun::set_servers(vec![stun.local_addr().unwrap().to_string()]);
+        std::thread::spawn(move || {
+            let mut b = [0u8; 64];
+            while let Ok((_, from)) = stun.recv_from(&mut b) {
+                let mut m = vec![1, 1, 0, 12, 0x21, 0x12, 0xa4, 0x42];
+                m.extend_from_slice(&b[8..20]);
+                // XOR-MAPPED-ADDRESS 203.0.113.9:4096
+                m.extend_from_slice(&[0, 0x20, 0, 8, 0, 1, 0x31, 0x12]);
+                m.extend_from_slice(&[203 ^ 0x21, 0x12, 113 ^ 0xa4, 9 ^ 0x42]);
+                let _ = stun.send_to(&m, from);
+            }
+        });
+        let hub = crate::rtc::Hub::new(4000, 0, 9, std::sync::Arc::new(|| {}));
+        let mut rtc = str0m::RtcConfig::new().build(std::time::Instant::now());
+        let mut api = rtc.sdp_api();
+        let (kind, dir) = (
+            str0m::media::MediaKind::Video,
+            str0m::media::Direction::RecvOnly,
+        );
+        api.add_media(kind, dir, None, None, None);
+        let (offer, _pending) = api.apply().unwrap();
+        let body = serde_json::json!({ "sdp": offer, "name": "Ana", "t": "tok" }).to_string();
+        let srv = super::HttpServer::start(18887, hub.clone(), "tok".into()).unwrap();
+        let post = |to: std::net::IpAddr, host: &str| {
+            let mut s = std::net::TcpStream::connect((to, srv.port)).unwrap();
+            write!(
+                s,
+                "POST /offer HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut r = String::new();
+            s.read_to_string(&mut r).unwrap();
+            assert!(r.contains("typ host"), "{r}");
+            r.contains("203.0.113.9")
+        };
+        let lan = format!("{ip}:{}", srv.port);
+        assert!(!post(ip, &lan), "same network");
+        assert!(post(ip, "198.51.100.7:8787"), "forwarded port");
+        assert!(post(ip, "tela.example.org"), "proxy");
+        let localhost = std::net::Ipv4Addr::LOCALHOST.into();
+        assert!(post(localhost, &lan), "end of a tunnel");
+        let (_, r) = super::handle_offer_ex(&hub, "tok", &body, true);
+        assert!(r.contains("203.0.113.9"), "internet: {r}");
+        hub.close_all();
+        crate::stun::set_servers(vec![]);
     }
 
     #[test]
@@ -613,7 +695,7 @@ mod tests {
         let ask = |name: &str| {
             let body =
                 serde_json::json!({ "sdp": {"type":"offer","sdp":"x"}, "name": name, "t": "tok" });
-            let (_, r) = super::handle_offer(&hub, "tok", &body.to_string());
+            let (_, r) = super::handle_offer(&hub, "tok", &body.to_string(), true);
             serde_json::from_str::<serde_json::Value>(&r).unwrap()
         };
         // Public: straight to the offer (this junk one fails there, not at the door).

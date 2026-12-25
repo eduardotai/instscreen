@@ -1508,6 +1508,16 @@ test("relay goodbye brings the viewer back at once, and an old connection's good
   assert.equal(ctx.direct, 2);
 });
 
+test("viewer page skips STUN only when opened at a local network address", () => {
+  const line = INDEX_HTML.match(/^const ON_LAN = .*$/m)[0].replace("const ON_LAN =", "");
+  const onLan = (url, ROOM = null) => vm.runInNewContext(line, { ROOM, location: new URL(url) });
+  for (const h of ["192.168.0.9", "10.1.2.3", "172.16.0.1", "172.31.9.9"]) assert.equal(onLan(`http://${h}:8787/`), true, h);
+  for (const h of ["203.0.113.9", "172.15.0.1", "172.32.0.1", "192.169.0.1", "100.64.0.1", "169.254.3.4", "127.0.0.1", "localhost", "[::ffff:192.168.0.9]",
+    "[fe80::1]", "[fd00::1]", "10.example.org", "192.168.0.9.example.org", "instscreen.com.br"]) assert.equal(onLan(`http://${h}:8787/`), false, h);
+  assert.equal(onLan("http://192.168.0.9:8787/", "sala"), false, "internet link");
+  assert.match(extractFunction(INDEX_HTML, "connect"), /iceServers: ON_LAN \? \[\] : ICE/);
+});
+
 test("every page's scripts load together, as in a real browser", async () => {
   for (const [name, html] of [["index.html", INDEX_HTML], ["transmitir.html", TRANSMITIR_HTML]]) {
     const ctx = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, URL, WebSocket: class {}, location: { href: "https://x/" } });
