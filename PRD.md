@@ -129,7 +129,7 @@ Os três cabem em uma VPS de 1 a 2 vCPU com franquia fixa de tráfego. O requisi
 
 ### Regras de desempenho na implementação
 
-- Threads de captura, encode, rede e áudio com prioridade `BELOW_NORMAL`. O MMCSS foi descartado: a tarefa "Capture" eleva a prioridade acima do normal e disputaria a CPU com o jogo.
+- Threads de captura, encode, rede e áudio com prioridade `NORMAL`, igual à do jogo e nunca acima. Com `BELOW_NORMAL` o Windows deixava essas threads paradas quando o jogo ocupava todos os núcleos: a stream caía a 0 fps e o áudio picotava. O MMCSS foi descartado: a tarefa "Capture" eleva a prioridade acima do normal e disputaria a CPU com o jogo.
 - Tela estática: reenviar o último frame a 5 fps, para que quem entra sempre receba um keyframe.
 - Fila de frames com tamanho 1 a 2: se o encoder estiver atrasado, **descarta o frame**, nunca acumula.
 - Limitar a captura ao FPS da stream (WGC `MinUpdateInterval`), sem capturar a 240 Hz para mandar 60.

@@ -18,19 +18,41 @@
     .\scripts\cargo-agent.ps1 -SharedTarget clippy --all-targets --locked -- -D warnings
     .\scripts\cargo-agent.ps1 build --profile release-fast --locked
 #>
-[CmdletBinding(PositionalBinding = $false)]
-param(
-    [switch]$SharedTarget,
-    [int]$MaxConcurrent = 2,
-    [int]$Jobs = 0,
-    [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$CargoArgs
-)
+# No param() block on purpose: PowerShell would bind cargo's own flags as script parameters.
+# `-- -D warnings` failed with AmbiguousParameter, and `-V` / `-j` were swallowed.
+$SharedTarget = $false
+$MaxConcurrent = 2
+$Jobs = 0
+$CargoArgs = @()
+for ($i = 0; $i -lt $args.Count; $i++) {
+    $arg = [string]$args[$i]
+    if ($CargoArgs.Count -gt 0) { $CargoArgs += $arg; continue }
+    switch -Regex ($arg) {
+        '^--?shared-?target$' { $SharedTarget = $true; break }
+        '^--?max-?concurrent$' { $i++; $MaxConcurrent = [int]$args[$i]; break }
+        '^--?jobs$' { $i++; $Jobs = [int]$args[$i]; break }
+        default { $CargoArgs += $arg }
+    }
+}
+
+# Called from inside a PowerShell session (not with -File), PowerShell drops the first bare `--`.
+if ($CargoArgs -notcontains '--') {
+    $tail = switch ($CargoArgs[0]) {
+        'clippy' { '^-[DWAF]$' }
+        'test' { '^--(nocapture|ignored|include-ignored|test-threads.*|exact|skip)$' }
+    }
+    for ($i = 1; $tail -and $i -lt $CargoArgs.Count; $i++) {
+        if ($CargoArgs[$i] -cmatch $tail) {
+            $CargoArgs = @($CargoArgs[0..($i - 1)]) + '--' + @($CargoArgs[$i..($CargoArgs.Count - 1)])
+            break
+        }
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $CargoArgs -or $CargoArgs.Count -eq 0) {
-    Write-Error "Usage: .\scripts\cargo-agent.ps1 [-SharedTarget] [-MaxConcurrent 2] [-Jobs N] <cargo args...>"
+if ($CargoArgs.Count -eq 0) {
+    [Console]::Error.WriteLine("Usage: scripts/cargo-agent.ps1 [-SharedTarget] [-MaxConcurrent 2] [-Jobs N] <cargo args...>")
     exit 2
 }
 

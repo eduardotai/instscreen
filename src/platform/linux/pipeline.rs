@@ -91,9 +91,9 @@ impl VideoPipeline {
 
         let enc2 = encoder.clone();
         let st2 = stats.clone();
-        // Last frame and its time: PipeWire only delivers frames when the screen changes, so it
-        // is repeated to keep the frame rate steady (cheap: encoder only, no capture/convert).
-        type LastFrame = Arc<Mutex<Option<(Frame, i64)>>>;
+        // Last frame and its push state: PipeWire only delivers frames when the screen changes, so
+        // it is repeated to keep the frame rate steady (cheap: encoder only, no capture/convert).
+        type LastFrame = Arc<Mutex<Option<(Frame, HeartbeatState)>>>;
         let last: LastFrame = Arc::new(Mutex::new(None));
         let last2 = last.clone();
         let mut prio_set = false;
@@ -109,11 +109,13 @@ impl VideoPipeline {
             // Pushed under the lock: a repeat must never land after a newer frame, and consecutive
             // frames must stay at least 1 RTP tick (90 kHz) apart.
             if let Ok(mut l) = last2.lock() {
-                let t = l
-                    .as_ref()
-                    .map_or(t, |(_, prev)| t.max(prev + MIN_FRAME_GAP_100NS));
-                *l = Some((frame.clone(), t));
-                enc2.push(frame.clone(), t);
+                let next = HeartbeatState::on_capture(
+                    l.as_ref().map(|(_, s)| *s),
+                    t,
+                    crate::rtc::qpc_now_100ns(),
+                );
+                *l = Some((frame.clone(), next));
+                enc2.push(frame.clone(), next.media_ts);
             }
         });
         let capture = Capture::start(
@@ -139,10 +141,9 @@ impl VideoPipeline {
                         break;
                     }
                     if let Ok(mut g) = last.lock()
-                        && let Some((frame, t)) = g.as_mut()
-                        && let Some(ts) = repeat_at(*t, crate::rtc::qpc_now_100ns(), fps)
+                        && let Some((frame, state)) = g.as_mut()
+                        && let Some(ts) = state.poll_repeat(crate::rtc::qpc_now_100ns(), fps)
                     {
-                        *t = ts;
                         enc3.push(frame.clone(), ts);
                     }
                 }

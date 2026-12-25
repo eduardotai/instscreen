@@ -852,14 +852,21 @@ function mintedFromRelay(res) {
   return null;
 }
 
-// Smallest jitter buffer the browser allows. Screen share favors latency over smoothness;
-// without this, Chromium/Opera default-buffer audio (~100–400 ms) while video (playout-delay
-// 0 from the host) plays immediately — audio lag. Must run on both P2P and SFU tracks.
+// Tight, non-zero jitter buffer target. Setting 0 starves Chromium's audio NetEQ (stuttering)
+// and forces video render_immediately (freezes on minor jitter or NACK/RTX). 40 ms audio / 30 ms
+// video matches the native app's cushion while preventing Chromium's default 100–400 ms bloat.
 function tuneReceiverLatency(receiver) {
   if (!receiver) return;
+  const isAudio = receiver.track && receiver.track.kind === "audio";
+  const targetMs = isAudio ? 40 : 30;
+  const hintSec = targetMs / 1000;
   try {
-    if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
-    if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
+    if ("jitterBufferTarget" in receiver && receiver.jitterBufferTarget !== targetMs) {
+      receiver.jitterBufferTarget = targetMs;
+    }
+    if ("playoutDelayHint" in receiver && receiver.playoutDelayHint !== hintSec) {
+      receiver.playoutDelayHint = hintSec;
+    }
   } catch {}
 }
 

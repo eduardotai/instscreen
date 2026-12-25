@@ -89,7 +89,7 @@ impl Encoder {
             .name("instscreen-encoder".into())
             .spawn(move || {
                 let device = device;
-                crate::prio::below_normal("Capture");
+                crate::prio::streaming("Capture");
                 let _com = ComGuard::init();
                 let _mf = match MfGuard::init() {
                     Ok(g) => g,
@@ -115,7 +115,7 @@ impl Encoder {
                 let _pump = std::thread::Builder::new()
                     .name("instscreen-mf-ev".into())
                     .spawn(move || {
-                        crate::prio::below_normal("Capture");
+                        crate::prio::streaming("Capture");
                         let _com = ComGuard::init();
                         let ev_gen = ev_gen;
                         loop {
@@ -373,16 +373,17 @@ impl Mft {
                     var_u32(eAVEncCommonRateControlMode_CBR.0 as u32),
                 );
                 set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(cfg.bitrate));
-                // Cap burst size and VBV buffer (~250 ms) so IDR keyframes don't bloat WebRTC pacing.
+                // Cap burst size and VBV buffer (~125 ms) so IDR keyframes don't bloat into
+                // 150 KB+ bursts that overwhelm routers/SFU over the internet.
                 set_codec(
                     c,
                     &CODECAPI_AVEncCommonMaxBitRate,
-                    var_u32(cfg.bitrate.saturating_mul(5) / 4),
+                    var_u32(cfg.bitrate.saturating_mul(11) / 10),
                 );
                 set_codec(
                     c,
                     &CODECAPI_AVEncCommonBufferSize,
-                    var_u32((cfg.bitrate / 32).max(65_536)),
+                    var_u32((cfg.bitrate / 64).max(49_152)),
                 );
                 set_codec(c, &CODECAPI_AVEncMPVGOPSize, var_u32(fps * 2));
                 set_codec(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0u32));
@@ -506,7 +507,12 @@ impl Mft {
                                 set_codec(
                                     c,
                                     &CODECAPI_AVEncCommonMaxBitRate,
-                                    var_u32(b.saturating_mul(5) / 4),
+                                    var_u32(b.saturating_mul(11) / 10),
+                                );
+                                set_codec(
+                                    c,
+                                    &CODECAPI_AVEncCommonBufferSize,
+                                    var_u32((b / 64).max(49_152)),
                                 );
                             }
                             if p.keyframe {
@@ -525,7 +531,9 @@ impl Mft {
                     }
                     *submitted_any = true;
                     in_flight.push_back((ts, Instant::now(), tex));
-                    if in_flight.len() > 16 {
+                    // Keep below Converter's RING (12) so quantized/missed MFT timestamps never
+                    // pin every NV12 ring texture and stall capture.
+                    if in_flight.len() > 8 {
                         in_flight.pop_front();
                     }
                 }
