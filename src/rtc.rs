@@ -1394,6 +1394,27 @@ pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
     best.map(|(_, pt)| pt)
 }
 
+/// Ends the connection. The relay is told (DTLS goodbye), so it lets everyone on this session go at
+/// once instead of waiting for silence. Someone connected directly is not: apps up to v0.12.12
+/// ignore the goodbye and would keep a frozen picture forever, while silence ends them in seconds.
+pub fn hang_up(rtc: &mut Rtc, relay: bool, sock_map: &[(SocketAddr, Arc<UdpSocket>)]) {
+    if !relay || rtc.close().is_err() {
+        return rtc.disconnect();
+    }
+    // The goodbye is only queued: it leaves here, before the socket goes away.
+    while let Ok(out) = rtc.poll_output() {
+        match out {
+            Output::Transmit(t) => {
+                if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
+                    let _ = s.send_to(&t.contents, t.destination);
+                }
+            }
+            Output::Timeout(_) => break,
+            Output::Event(_) => {}
+        }
+    }
+}
+
 /// What `run_peer` needs to know when we made the offer (SFU) instead of answering one.
 struct Publisher {
     video: Mid,
@@ -1422,6 +1443,7 @@ fn run_peer(
     let mut video: Option<(Mid, Pt)> = None;
     let mut audio: Option<(Mid, Pt)> = None;
     let mut on_up = None;
+    let relay = publisher.is_some();
     if let Some(p) = publisher {
         // str0m only announces media (`MediaAdded`) to the side that receives the offer. Here we
         // made it, so without this nothing would ever be sent.
@@ -1434,6 +1456,7 @@ fn run_peer(
     }
     let mut connected = false;
     let mut awaiting_kf = false;
+    let mut goodbye = false;
     let mut disconnected_at: Option<Instant> = None;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut sent_bytes = 0u64;
@@ -1496,10 +1519,19 @@ fn run_peer(
                     ) => {
                         disconnected_at = None;
                     }
+                    // str0m does nothing more after this, not even notice the silence.
+                    Event::Closed => goodbye = true,
                     _ => {}
                 },
             }
         };
+        if goodbye {
+            if relay {
+                // An error, so publishing again waits a little if the relay keeps doing this.
+                bail!("o relé encerrou a conexão");
+            }
+            return Ok(());
+        }
         if !connected && started.elapsed() > Duration::from_secs(30) {
             bail!("não conectou em 30 s");
         }
@@ -1601,20 +1633,7 @@ fn run_peer(
                         }
                     }
                     Msg::Close => {
-                        rtc.disconnect();
-                        while let Ok(out) = rtc.poll_output() {
-                            match out {
-                                Output::Transmit(t) => {
-                                    if let Some((_, s)) =
-                                        sock_map.iter().find(|(a, _)| *a == t.source)
-                                    {
-                                        let _ = s.send_to(&t.contents, t.destination);
-                                    }
-                                }
-                                Output::Timeout(_) => break,
-                                Output::Event(_) => {}
-                            }
-                        }
+                        hang_up(&mut rtc, relay, &sock_map);
                         return Ok(());
                     }
                 }
@@ -1841,6 +1860,90 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
     r
 }
 
+/// The other end of a `test_connection`, on its own thread.
+#[cfg(test)]
+pub(crate) struct TestEnd {
+    pub events: Receiver<&'static str>,
+    /// Set it to say goodbye.
+    pub leave: Arc<AtomicBool>,
+}
+
+/// Two real peers over loopback: ours (nobody runs it yet) with its socket, and the other end.
+#[cfg(test)]
+pub(crate) fn test_connection() -> (Rtc, Arc<UdpSocket>, Mid, Mid, TestEnd) {
+    let peer = || {
+        let mut rtc = RtcConfig::new()
+            .clear_codecs()
+            .enable_h264(true)
+            .enable_opus(true, false)
+            .build(Instant::now());
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rtc.add_local_candidate(Candidate::host(s.local_addr().unwrap(), "udp").unwrap());
+        (rtc, s)
+    };
+    let ((mut rtc, socket), (mut far, far_socket)) = (peer(), peer());
+    let mut api = rtc.sdp_api();
+    let video = api.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
+    let audio = api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+    let (offer, pending) = api.apply().unwrap();
+    let answer = far.sdp_api().accept_offer(offer).unwrap();
+    rtc.sdp_api().accept_answer(pending, answer).unwrap();
+
+    let (tx, events) = channel();
+    let leave = Arc::new(AtomicBool::new(false));
+    let leaving = leave.clone();
+    std::thread::spawn(move || {
+        let local = far_socket.local_addr().unwrap();
+        far_socket
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let mut buf = [0u8; 2048];
+        let started = Instant::now();
+        far.handle_input(Input::Timeout(started)).unwrap();
+        while started.elapsed() < Duration::from_secs(30) {
+            if leaving.swap(false, Relaxed) {
+                far.close().unwrap();
+            }
+            loop {
+                match far.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Transmit(t) => {
+                        let _ = far_socket.send_to(&t.contents, t.destination);
+                    }
+                    Output::Event(Event::Connected) => drop(tx.send("connected")),
+                    Output::Event(Event::Closed) => drop(tx.send("closed")),
+                    Output::Event(_) => {}
+                }
+            }
+            let got = far_socket.recv_from(&mut buf);
+            let now = Instant::now();
+            if let Ok((n, source)) = got
+                && let Ok(contents) = buf[..n].try_into()
+            {
+                let proto = Protocol::Udp;
+                let input = Input::Receive(
+                    now,
+                    Receive {
+                        proto,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                let _ = far.handle_input(input);
+            }
+            let _ = far.handle_input(Input::Timeout(now));
+        }
+    });
+    (
+        rtc,
+        Arc::new(socket),
+        video,
+        audio,
+        TestEnd { events, leave },
+    )
+}
+
 #[cfg(test)]
 impl Hub {
     pub fn test_force_relay(&self, on: bool) {
@@ -1890,6 +1993,74 @@ mod tests {
         let (offer, _pending) = api.apply().expect("a data-channel offer");
         let json = serde_json::to_string(&offer).unwrap();
         assert!(json.contains("fingerprint"), "{json}");
+    }
+
+    /// `run_peer` on a real connection. Returns how it ended (when it does), our end and the other.
+    fn running_peer(relay: bool) -> (Receiver<Result<()>>, Sender<Msg>, TestEnd) {
+        let (rtc, socket, video, audio, far) = test_connection();
+        let (tx, rx) = channel::<Msg>();
+        let to_peer = tx.clone();
+        spawn_udp_readers(std::slice::from_ref(&socket), move |data, source, dest| {
+            to_peer.send(Msg::Packet { data, source, dest }).is_ok()
+        })
+        .unwrap();
+        let (ended, end) = channel();
+        let (up, connected) = channel();
+        std::thread::spawn(move || {
+            let count = || Arc::new(AtomicUsize::new(0));
+            let publisher = relay.then(|| Publisher {
+                video,
+                audio,
+                on_up: Box::new(|| {}),
+            });
+            let _ = ended.send(run_peer(
+                rtc,
+                vec![socket],
+                rx,
+                Arc::default(),
+                // Asked for a keyframe: our side is connected.
+                Arc::new(move || up.send(()).unwrap_or(())),
+                QpcClock::new(),
+                count(),
+                count(),
+                Arc::default(),
+                publisher,
+            ));
+        });
+        assert_eq!(far.events.recv_timeout(SOON), Ok("connected"));
+        connected.recv_timeout(SOON).unwrap();
+        (end, tx, far)
+    }
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn dropping_the_publisher_tells_the_relay_at_once() {
+        let (end, tx, far) = running_peer(true);
+        let t = Instant::now();
+        tx.send(Msg::Close).unwrap();
+        assert!(end.recv_timeout(SOON).unwrap().is_ok());
+        assert_eq!(far.events.recv_timeout(SOON), Ok("closed"));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    }
+
+    /// Apps up to v0.12.12 do not survive a goodbye on a direct connection: silence only.
+    #[test]
+    fn a_direct_viewer_gets_silence_not_a_goodbye() {
+        let (end, tx, far) = running_peer(false);
+        tx.send(Msg::Close).unwrap();
+        assert!(end.recv_timeout(SOON).unwrap().is_ok());
+        assert!(far.events.recv_timeout(Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_goodbye_ends_our_side_too() {
+        for relay in [true, false] {
+            let (end, _tx, far) = running_peer(relay);
+            far.leave.store(true, Relaxed);
+            let r = end.recv_timeout(Duration::from_secs(2)).expect("ended");
+            assert_eq!(r.is_err(), relay, "only a relay that hangs up is an error");
+        }
     }
 
     #[test]

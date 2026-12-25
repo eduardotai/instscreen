@@ -744,7 +744,7 @@ const TOKEN = P.get("k") || P.get("t"), ROOM = P.get("s"), CUSTOM_BROKER = P.get
 const ICE = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
-let sfuWorker = null, relayWatch = null, waitMsg = "";
+let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, restartTries = 0;
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
 
 // Same id across reconnects and reloads of this tab, so coming back is not a second viewer.
@@ -940,6 +940,9 @@ async function connect(name, opts) {
 }
 
 function relayFail(err) {
+  // The stream restarted again while we were coming back. The relay is still the way: everyone going
+  // direct would be one upload each for the host.
+  if (restarting()) return comeBack(2000 * ++restartTries);
   const msg = (err && err.message) ? String(err.message) : String(err || "relay refused the session");
   diag.error = msg;
   viaRelay = false;
@@ -993,6 +996,12 @@ async function connectSfu(name, mintedFromHost) {
     await pc.setRemoteDescription(minted.sessionDescription);
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
+    // The relay says goodbye when the stream restarts (someone was removed). Chrome only shows it here.
+    const dtls = pc.getReceivers()[0]?.transport;
+    dtls?.addEventListener("statechange", () => {
+      if (dtls.state !== "closed" || pc !== cur) return; // an old connection must not end the new one
+      goodbye();
+    });
     await waitGathering(pc, 2500);
     const answerBody = {
       t: TOKEN,
@@ -1029,7 +1038,8 @@ async function connectSfu(name, mintedFromHost) {
   $("connMsg").textContent = "Quase lá…";
   $("route").textContent = "Via servidor · protegido";
   const noRoute = () => diag.triedRelay ? iceFailed() : relayFail(new Error("sem conexão com o relé"));
-  giveUpTimer = setTimeout(() => { if (pc && pc.connectionState !== "connected") noRoute(); }, 20000);
+  // While the stream restarts, a session can end before we connect to it, and then nobody can tell us.
+  giveUpTimer = setTimeout(() => { if (pc && pc.connectionState !== "connected") noRoute(); }, restarting() ? 5000 : 15000);
   pc.onconnectionstatechange = () => {
     const s = pc.connectionState;
     if (s === "connected") {
@@ -1040,7 +1050,7 @@ async function connectSfu(name, mintedFromHost) {
       if (!statTimer) startStats();
     } else if (s === "failed" || s === "closed") {
       clearTimeout(giveUpTimer);
-      everConnected ? ended() : noRoute();
+      s === "closed" ? goodbye() : everConnected ? ended() : noRoute();
     } else if (s === "disconnected") {
       clearTimeout(discTimer);
       discTimer = setTimeout(() => {
@@ -1106,6 +1116,25 @@ function iceFailed() {
     ];
   }
   fail("Não deu para conectar", msg, steps);
+}
+
+// The stream restarts when someone is removed, and is back in a moment. These tries come on top of the
+// usual ones in ended(). After silence we know nothing, so none of this applies.
+const RESTART_WINDOW = 10000;
+const restarting = () => everConnected && performance.now() - goodbyeAt < RESTART_WINDOW;
+function comeBack(ms) {
+  cleanup(); show("connecting");
+  $("connMsg").textContent = "Conexão caiu. Reconectando…";
+  retryTimer = setTimeout(() => connect(myName), ms);
+}
+// The relay said goodbye.
+function goodbye() {
+  if (!everConnected || !relayWatch.live) return relayFail(new Error("o relé encerrou a conexão"));
+  const again = restarting();
+  goodbyeAt = performance.now(); restartTries = 0;
+  // Everyone gets the goodbye at once: not all back in the same instant. Several people removed in a
+  // row: give it time, each return is a new relay session.
+  comeBack(again ? 2000 : 100 + Math.random() * 300);
 }
 
 function ended() {
