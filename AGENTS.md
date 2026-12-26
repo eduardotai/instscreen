@@ -28,7 +28,7 @@
 - Leave `.github/workflows/` alone unless asked: pushes that touch it are rejected.
 
 ## Relay server
-- This PC can reach the relay VPS over SSH. Use the `relay-server` skill (`.claude/skills/relay-server/SKILL.md`) for anything on the server or any deploy, and before saying you have no access.
+- This PC can reach the relay VPS over SSH. Use the `relay-server` skill (`.agents/skills/relay-server/SKILL.md` / `.claude/skills/relay-server/SKILL.md`) for anything on the server or any deploy, and before saying you have no access.
 
 ## Linux only
 - `wincrypto` never compiles on Linux. tray-icon must not pull in `libappindicator`/GTK (`just gtk-guard` checks it).
