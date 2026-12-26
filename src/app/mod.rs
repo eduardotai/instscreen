@@ -132,7 +132,7 @@ pub struct App {
     /// Always available (unlike `linux`, attached after `new` returns): wakes the UI when a
     /// share start or the portal screen picker answers.
     repaint_ctx: egui::Context,
-    /// A camera share being opened in the background (Windows): not live yet.
+    /// A share being opened in the background (Windows): not live yet.
     starting: Starting<(Arc<Gpu>, Session), Pending>,
     pub(super) gpu: Option<Arc<Gpu>>,
     pub(super) cfg: AppConfig,
@@ -689,15 +689,15 @@ impl App {
         self.start_source_now(source);
     }
 
-    /// A camera can take 5 s to open, so on Windows this returns before it is live and `poll_start`
-    /// finishes it. Any other start in the meantime is ignored (button mashing).
+    /// On Windows this returns before the share is live and `poll_start` finishes it. Any other start
+    /// in the meantime is ignored (button mashing).
     pub(super) fn start_source_now(&mut self, source: Source) {
         if let Some(p) = self.starting.pending_mut() {
             p.fresh = false;
             return;
         }
         self.error = None;
-        let background = cfg!(windows) && matches!(source, Source::Webcam { .. });
+        let background = cfg!(windows);
         if !background && self.gpu.is_none() {
             match open_gpu() {
                 Ok(g) => self.gpu = Some(g),

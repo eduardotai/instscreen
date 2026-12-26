@@ -1,5 +1,5 @@
-//! A share being opened on a worker thread, so the window stays alive while a camera takes its time
-//! (up to 5 s).
+//! A share being opened on a worker thread, so the window stays alive while the GPU, the encoder
+//! or the camera take their time (0.2 to 5 s).
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
