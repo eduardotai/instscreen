@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.12.17
+
+Update the app to get the desktop fixes. The browser page and the relay server are updated on our side.
+
+- Watching in the app on a shaky connection no longer shows a smeared or blocky picture: the viewer keeps
+  every frame of a burst instead of dropping most of it (#96). On a PC too slow for the stream, the delay
+  grows by about 0.08 s.
+- A minimized watch window stops decoding video, so it uses about 24 times less CPU (#95).
+- The window no longer freezes while a camera opens on Windows, for about 5 s when it was missing (#90), or
+  for about 0.3 s when a window or monitor share starts (#97).
+- Browsers join through the relay in about 1.5 s instead of 5.5 s: the relay answers at once (#98) and the page
+  prepares the first connection while the name is typed (#99).
+- Browser viewers far from the relay on a lossy line freeze less, for about 0.08 s more delay (#101).
+- The live dot on the page uses less CPU (#100).
+
 ## v0.12.16
 
 - Eliminates video freezes from stale queue shedding, RTX pacing, and slow SFU NACK recovery.
