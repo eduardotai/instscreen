@@ -10,6 +10,7 @@ mod linux_ipc;
 mod omarchy;
 mod settings;
 mod share;
+mod starting;
 mod theme;
 mod watch;
 pub(crate) mod widgets;
@@ -38,6 +39,7 @@ use crate::session::{Session, SessionConfig};
 use crate::video::VideoView;
 use crate::viewer::{Phase, Watch};
 
+use starting::{Pending, PostStart, Starting};
 pub use theme::window_icon;
 use theme::*;
 use watch::WatchLayout;
@@ -127,10 +129,11 @@ pub struct App {
     /// A share waiting for the portal screen picker (Linux).
     #[cfg(target_os = "linux")]
     pending_share: Option<linux_ipc::PendingShare>,
-    /// Always available (unlike `linux`, attached after `new` returns): wakes the UI when the
-    /// portal screen picker answers.
-    #[cfg(target_os = "linux")]
+    /// Always available (unlike `linux`, attached after `new` returns): wakes the UI when a
+    /// share start or the portal screen picker answers.
     repaint_ctx: egui::Context,
+    /// A camera share being opened in the background (Windows): not live yet.
+    starting: Starting<(Arc<Gpu>, Session), Pending>,
     pub(super) gpu: Option<Arc<Gpu>>,
     pub(super) cfg: AppConfig,
     /// Our live shares (several screens at once); `cur` is the one Compartilhar shows.
@@ -257,6 +260,12 @@ pub(crate) fn is_server_link(url: &str) -> bool {
 
 const SERVIDOR_GONE: &str = "O Servidor saiu desta versão. O instScreen agora é só compartilhamento de tela. A v0.10.1 ainda está nas releases.";
 
+fn open_gpu() -> Result<Arc<Gpu>, String> {
+    Gpu::new().map(Arc::new).map_err(|e| {
+        format!("Não deu para usar a placa de vídeo deste PC. Atualize o driver e tente de novo. ({e:#})")
+    })
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, watch_link: Option<String>) -> Self {
         fonts(&cc.egui_ctx);
@@ -382,8 +391,8 @@ impl App {
             linux: None,
             #[cfg(target_os = "linux")]
             pending_share: None,
-            #[cfg(target_os = "linux")]
             repaint_ctx: cc.egui_ctx.clone(),
+            starting: Starting::default(),
             gpu: None,
             cfg,
             sessions: vec![],
@@ -680,19 +689,21 @@ impl App {
         self.start_source_now(source);
     }
 
+    /// A camera can take 5 s to open, so on Windows this returns before it is live and `poll_start`
+    /// finishes it. Any other start in the meantime is ignored (button mashing).
     pub(super) fn start_source_now(&mut self, source: Source) {
+        if let Some(p) = self.starting.pending_mut() {
+            p.fresh = false;
+            return;
+        }
         self.error = None;
-        if self.gpu.is_none() {
-            match Gpu::new() {
-                Ok(g) => self.gpu = Some(Arc::new(g)),
-                Err(e) => {
-                    return self.error = Some(format!(
-                        "Não deu para usar a placa de vídeo deste PC. Atualize o driver e tente de novo. ({e:#})"
-                    ));
-                }
+        let background = cfg!(windows) && matches!(source, Source::Webcam { .. });
+        if !background && self.gpu.is_none() {
+            match open_gpu() {
+                Ok(g) => self.gpu = Some(g),
+                Err(e) => return self.error = Some(e),
             }
         }
-        let gpu = self.gpu.clone().unwrap();
         let audio = match self.resolve_audio() {
             Ok(a) => a,
             Err(e) => return self.error = Some(e),
@@ -712,10 +723,31 @@ impl App {
             stats_csv: std::env::var("INSTSCREEN_STATS_CSV").ok(),
             cursor: self.cfg.cursor,
             replay_secs: self.cfg.replay_secs,
+            cancel: Arc::default(),
         };
         self.cfg.save();
-        match Session::start(gpu, cfg) {
-            Ok(s) => {
+        let gpu = self.gpu.clone();
+        let open = move |cancel| {
+            let gpu = match gpu {
+                Some(g) => g,
+                None => open_gpu()?,
+            };
+            let s = Session::start(gpu.clone(), SessionConfig { cancel, ..cfg });
+            s.map(|s| (gpu, s)).map_err(|e| format!("{e:#}"))
+        };
+        if background {
+            let ctx = self.repaint_ctx.clone();
+            self.starting
+                .begin(Pending::new(source), open, move || ctx.request_repaint());
+        } else {
+            self.finish_start(source, open(Arc::default()));
+        }
+    }
+
+    fn finish_start(&mut self, source: Source, opened: Result<(Arc<Gpu>, Session), String>) {
+        match opened {
+            Ok((gpu, s)) => {
+                self.gpu = Some(gpu);
                 eprintln!(
                     "[live] internet: {:?} lan: {:?}",
                     s.internet_link.as_deref().map(redact),
@@ -731,8 +763,49 @@ impl App {
                 self.overlay = Overlay::None;
                 self.tab = Tab::Share;
             }
-            Err(e) => self.error = Some(format!("{e:#}")),
+            Err(e) => self.error = Some(e),
         }
+    }
+
+    /// Per frame: puts the share that was starting on screen, or its error.
+    fn poll_start(&mut self, ctx: &egui::Context) {
+        let Some((p, opened)) = self.starting.poll() else {
+            return;
+        };
+        let before = self.sessions.len();
+        self.finish_start(p.source, opened);
+        match p.post {
+            Some(PostStart::CopyLink { toast }) if self.sessions.len() > before => {
+                self.copy_live_link(ctx, toast)
+            }
+            Some(PostStart::CopyLink { .. }) => self.set_window_visible(ctx, true),
+            Some(PostStart::Companion { reply }) => self.companion_start_reply(before, reply),
+            None => {}
+        }
+    }
+
+    /// Gives up on a share that is not live yet: it never goes live, even if it is ready by now.
+    pub(super) fn cancel_start(&mut self) {
+        if let Some(PostStart::Companion { reply }) = self.starting.cancel().and_then(|p| p.post) {
+            let _ = reply.send(Err("A transmissão foi cancelada.".into()));
+        }
+    }
+
+    /// Windows half of the Linux `defer_post`: what to do when the share being opened is live.
+    /// `Some(post)`: nothing is being opened (the start failed right away), act now.
+    #[cfg(windows)]
+    fn defer_post(&mut self, post: PostStart) -> Option<PostStart> {
+        let Some(p) = self.starting.pending_mut() else {
+            return Some(post);
+        };
+        if std::mem::take(&mut p.fresh) {
+            p.post = Some(post);
+        } else if let PostStart::Companion { reply } = post {
+            let _ = reply.send(Err(
+                "Já existe um pedido de transmissão em andamento.".into()
+            ));
+        }
+        None
     }
 
     pub(super) fn copy_live_link(&mut self, ctx: &egui::Context, toast: Option<String>) {
@@ -753,6 +826,8 @@ impl App {
         if let Some(src) = self.session_sources.get(self.cur).cloned()
             && self.cur < self.sessions.len()
         {
+            // A start under way would make ours be ignored, and the share would be lost.
+            self.cancel_start();
             self.stop_share(self.cur);
             self.start_with_source(src);
         }
@@ -761,9 +836,8 @@ impl App {
     pub(super) fn start_smart_game(&mut self, ctx: &egui::Context) {
         let Some((src, exe)) = capture::foreground_window() else {
             self.start();
-            #[cfg(target_os = "linux")]
             if self
-                .defer_post(linux_ipc::PostStart::CopyLink {
+                .defer_post(PostStart::CopyLink {
                     toast: Some("Transmissão iniciada e link copiado!".into()),
                 })
                 .is_none()
@@ -780,9 +854,8 @@ impl App {
         }
         self.start_with_source(src);
         self.cfg.audio = prev_audio;
-        #[cfg(target_os = "linux")]
         if self
-            .defer_post(linux_ipc::PostStart::CopyLink {
+            .defer_post(PostStart::CopyLink {
                 toast: Some(format!("Transmitindo \"{label}\" · link copiado!")),
             })
             .is_none()
@@ -848,6 +921,7 @@ impl App {
     }
 
     pub(super) fn stop(&mut self) {
+        self.cancel_start();
         self.qr_open = false;
         if self.cur < self.sessions.len() {
             self.stop_share(self.cur);
@@ -872,6 +946,7 @@ impl App {
     }
 
     pub(super) fn stop_all(&mut self) {
+        self.cancel_start();
         self.sessions.clear();
         self.session_sources.clear();
         self.cur = 0;
@@ -1018,13 +1093,12 @@ impl App {
     fn handle_cmd(&mut self, ctx: &egui::Context, cmd: Cmd) {
         match cmd {
             Cmd::Toggle => {
-                if !self.sessions.is_empty() {
+                if !self.sessions.is_empty() || self.starting.pending() {
                     self.stop_all();
                 } else {
                     self.start();
-                    #[cfg(target_os = "linux")]
                     if self
-                        .defer_post(linux_ipc::PostStart::CopyLink { toast: None })
+                        .defer_post(PostStart::CopyLink { toast: None })
                         .is_none()
                     {
                         return;
@@ -1068,6 +1142,7 @@ impl eframe::App for App {
         }
         #[cfg(target_os = "linux")]
         self.poll_linux(ctx);
+        self.poll_start(ctx);
         if let Some(msg) = self.replay_msg.lock().unwrap().take() {
             self.toasts.push((msg, Instant::now()));
         }
@@ -1136,10 +1211,10 @@ impl eframe::App for App {
         }
         self.sync_tray();
         self.idle_hidden.store(
-            self.hidden && self.sessions.is_empty(),
+            self.hidden && self.sessions.is_empty() && !self.starting.pending(),
             std::sync::atomic::Ordering::Relaxed,
         );
-        if !self.sessions.is_empty() || self.measuring.is_some() {
+        if !self.sessions.is_empty() || self.measuring.is_some() || self.starting.pending() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
     }

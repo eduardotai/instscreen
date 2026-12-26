@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use super::App;
 use super::theme::*;
 use super::widgets::*;
+use super::{App, PostStart};
 use crate::capture::Source;
 use crate::config::{AudioChoice, SourceChoice};
 use crate::pipeline::Preset;
@@ -625,9 +625,8 @@ impl App {
 
     fn begin_share_ui(&mut self, ctx: &egui::Context) {
         self.start();
-        #[cfg(target_os = "linux")]
         if self
-            .defer_post(super::linux_ipc::PostStart::CopyLink {
+            .defer_post(PostStart::CopyLink {
                 toast: Some("Link copiado! Agora é só mandar para os amigos.".into()),
             })
             .is_none()
@@ -816,7 +815,9 @@ impl App {
                                     if ghost(ui, "Cancelar", 40.0).clicked() {
                                         close = true;
                                     }
-                                    let label = if self.share_pending() {
+                                    let label = if self.starting.pending() {
+                                        "Iniciando…".into()
+                                    } else if self.share_pending() {
                                         "Escolha a tela na janela do sistema…".into()
                                     } else {
                                         format!("{I_BROADCAST}  Compartilhar {title}")
@@ -832,6 +833,7 @@ impl App {
         if close {
             self.overlay = super::Overlay::None;
             self.adding_share = false;
+            self.cancel_start();
         } else if start {
             self.begin_share_ui(ctx);
         }
@@ -955,7 +957,8 @@ impl App {
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.add_space((ui.available_height() * 0.12).min(48.0));
-                    let btn = share_button(ui)
+                    let starting = self.starting.pending();
+                    let btn = share_button(ui, starting)
                         .on_hover_text("Ctrl + Shift + L inicia, copia o link e para");
                     if btn.clicked() {
                         self.begin_share_ui(ui.ctx());
@@ -1004,7 +1007,9 @@ impl App {
                     ui.horizontal(|ui| {
                         keys_hint(ui, &["Ctrl", "Shift", "L"]);
                         ui.label(muted(
-                            if pending {
+                            if starting {
+                                "cancela"
+                            } else if pending {
                                 "escolha a tela na janela do sistema…"
                             } else {
                                 "inicia e copia o link"
@@ -1012,6 +1017,12 @@ impl App {
                             10.5,
                         ));
                     });
+                    if starting {
+                        ui.add_space(6.0);
+                        if ghost(ui, "Cancelar", 32.0).clicked() {
+                            self.cancel_start();
+                        }
+                    }
                 });
                 ui.add_space(16.0);
                 let audio = self.audio_summary();
@@ -1108,7 +1119,12 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.spacing_mut().item_spacing.y = 6.0;
-                            if ghost(ui, "Adicionar tela", 32.0).clicked() {
+                            if self.starting.pending() {
+                                ui.label(muted("Iniciando…", 12.5));
+                                if ghost(ui, "Cancelar", 32.0).clicked() {
+                                    self.cancel_start();
+                                }
+                            } else if ghost(ui, "Adicionar tela", 32.0).clicked() {
                                 add_screen = true;
                             }
                             if ghost(ui, "Novo link", 32.0)

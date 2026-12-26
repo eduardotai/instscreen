@@ -26,6 +26,8 @@ pub struct SessionConfig {
     pub cursor: bool,
     /// Instant Replay ring buffer length in seconds (0 = disabled).
     pub replay_secs: u32,
+    /// Set while `Session::start` runs: give up before anyone could reach the share.
+    pub cancel: Arc<AtomicBool>,
 }
 
 pub struct Room {
@@ -134,6 +136,9 @@ impl Session {
             }
         })
         .context("Não deu para começar a transmitir")?;
+        if cfg.cancel.load(Relaxed) {
+            anyhow::bail!("A transmissão foi cancelada.");
+        }
         let _ = keyframe.set(pipeline.encoder.keyframe_handle());
         let encoder_name = pipeline.encoder.name.clone();
         #[cfg(target_os = "linux")]
@@ -407,7 +412,7 @@ impl Session {
 mod tests {
     use super::*;
 
-    fn test_session() -> Session {
+    fn test_config() -> (Arc<Gpu>, SessionConfig) {
         let gpu = Arc::new(Gpu::new().expect("linux gpu"));
         let cfg = SessionConfig {
             source: crate::capture::test_source::source(320, 180),
@@ -424,8 +429,21 @@ mod tests {
             stats_csv: None,
             cursor: false,
             replay_secs: 0,
+            cancel: Arc::default(),
         };
+        (gpu, cfg)
+    }
+
+    fn test_session() -> Session {
+        let (gpu, cfg) = test_config();
         Session::start(gpu, cfg).expect("test session")
+    }
+
+    #[test]
+    fn a_cancelled_start_opens_nothing() {
+        let (gpu, mut cfg) = test_config();
+        cfg.cancel = Arc::new(AtomicBool::new(true));
+        assert!(Session::start(gpu, cfg).is_err());
     }
 
     /// The encoder's thread holds the hub: if the hub held the encoder back, every stop would leave

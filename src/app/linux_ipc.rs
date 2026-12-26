@@ -2,13 +2,13 @@
 //! Everything arrives on channels polled once per frame; the worker threads call `request_repaint`
 //! so a hidden/idle window still wakes up.
 
-use super::{App, Cmd};
+use super::{App, Cmd, PostStart};
 use crate::capture::{self, Source};
 use crate::config::AudioChoice;
 use crate::ctl::{self, CtlCommand, SharedStatus, StatusSnapshot};
 use crate::portal::{self, PortalEvent, PortalStream, ScreencastError};
 use eframe::egui;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -177,16 +177,6 @@ impl App {
         }
         self.set_window_visible(ctx, true);
     }
-}
-
-/// What to do once a deferred share has actually started (or failed).
-pub(super) enum PostStart {
-    /// Copy the new share's link, with an optional toast.
-    CopyLink { toast: Option<String> },
-    /// Answer the browser companion's start request.
-    Companion {
-        reply: SyncSender<Result<crate::companion::SessionInfo, String>>,
-    },
 }
 
 /// A share waiting for the portal picker. The UI never blocks on it: `poll_pending_share` checks

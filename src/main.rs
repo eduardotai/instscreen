@@ -298,6 +298,7 @@ fn serve(a: &Args) -> Result<()> {
         stats_csv: a.get("--stats-csv").map(String::from),
         cursor: app_cfg.cursor,
         replay_secs: app_cfg.replay_secs,
+        cancel: Arc::default(),
     };
     println!("áudio: {}", cfg.audio.label());
     let s = session::Session::start(gpu, cfg)?;

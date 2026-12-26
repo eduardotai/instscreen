@@ -3,9 +3,9 @@
 use eframe::egui::{self, RichText};
 use std::time::Instant;
 
-use super::App;
 use super::theme::*;
 use super::widgets::*;
+use super::{App, PostStart};
 use crate::capture::{self, Source};
 use crate::config::AudioChoice;
 use crate::pipeline::Preset;
@@ -200,10 +200,8 @@ impl App {
                 self.cfg.preset = prev_preset;
                 self.cfg.audio = prev_audio;
                 self.cfg.cursor = prev_cursor;
-                #[cfg(target_os = "linux")]
-                let reply = match self.defer_post(super::linux_ipc::PostStart::Companion { reply })
-                {
-                    Some(super::linux_ipc::PostStart::Companion { reply }) => reply,
+                let reply = match self.defer_post(PostStart::Companion { reply }) {
+                    Some(PostStart::Companion { reply }) => reply,
                     _ => return,
                 };
                 self.companion_start_reply(before, reply);
