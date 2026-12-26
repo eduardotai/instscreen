@@ -13,7 +13,7 @@ use futures_lite::StreamExt;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Shortcut ids; they double as `instscreen ctl` command names (except `ptt`).

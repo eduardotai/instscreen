@@ -935,9 +935,10 @@ mod tests {
             portal_app_id: String::new(),
             pid: None,
         };
-        let sel = Selector::AllExcept {
+        let sel = Selector::Exclude {
             names: vec!["discord".into()],
             pids: vec![],
+            discord: true,
         };
         // Before bound Node::info arrives, pid is None so own-PID exclusion cannot fire.
         assert!(node_matches(&p, &sel, 4242));
