@@ -1469,6 +1469,10 @@ pub(crate) fn pick_pt(rtc: &mut Rtc, mid: Mid, codec: Codec) -> Option<Pt> {
     best.map(|(_, pt)| pt)
 }
 
+/// Pauses before the goodbye is said again, and then once more. Far enough apart to outlive a short
+/// burst of loss, and over before the next session is up.
+const GOODBYE_AGAIN: [Duration; 2] = [Duration::from_millis(30), Duration::from_millis(90)];
+
 /// Ends the connection. The relay is told (DTLS goodbye), so it lets everyone on this session go at
 /// once instead of waiting for silence. Someone connected directly is not: apps up to v0.12.12
 /// ignore the goodbye and would keep a frozen picture forever, while silence ends them in seconds.
@@ -1477,17 +1481,32 @@ pub fn hang_up(rtc: &mut Rtc, relay: bool, sock_map: &[(SocketAddr, Arc<UdpSocke
         return rtc.disconnect();
     }
     // The goodbye is only queued: it leaves here, before the socket goes away.
+    let mut said = Vec::new();
     while let Ok(out) = rtc.poll_output() {
         match out {
             Output::Transmit(t) => {
                 if let Some((_, s)) = sock_map.iter().find(|(a, _)| *a == t.source) {
                     let _ = s.send_to(&t.contents, t.destination);
+                    said.push((s.clone(), t));
                 }
             }
             Output::Timeout(_) => break,
             Output::Event(_) => {}
         }
     }
+    // It is one packet that DTLS never repeats, and without it everyone waits for silence. So the
+    // same bytes go out again: whoever has them ignores the copies. On a thread, because nobody
+    // should wait for this, and holding the socket, so no new session can get its address meanwhile.
+    let _ = std::thread::Builder::new()
+        .name("instscreen-goodbye".into())
+        .spawn(move || {
+            for pause in GOODBYE_AGAIN {
+                std::thread::sleep(pause);
+                for (s, t) in &said {
+                    let _ = s.send_to(&t.contents, t.destination);
+                }
+            }
+        });
 }
 
 /// Spreads large video UDP bursts (e.g. 60–120 packet IDR keyframes) across a few milliseconds
@@ -2072,6 +2091,8 @@ pub(crate) struct TestEnd {
     pub events: Receiver<&'static str>,
     /// Set it to say goodbye.
     pub leave: Arc<AtomicBool>,
+    /// While set, every packet to it gets lost the first time: only an exact copy arrives.
+    pub lossy: Arc<AtomicBool>,
 }
 
 /// Two real peers over loopback: ours (nobody runs it yet) with its socket, and the other end.
@@ -2098,12 +2119,15 @@ pub(crate) fn test_connection() -> (Rtc, Arc<UdpSocket>, Mid, Mid, TestEnd) {
     let (tx, events) = channel();
     let leave = Arc::new(AtomicBool::new(false));
     let leaving = leave.clone();
+    let lossy = Arc::new(AtomicBool::new(false));
+    let losing = lossy.clone();
     std::thread::spawn(move || {
         let local = far_socket.local_addr().unwrap();
         far_socket
             .set_read_timeout(Some(Duration::from_millis(10)))
             .unwrap();
         let mut buf = [0u8; 2048];
+        let mut lost: Vec<Vec<u8>> = Vec::new();
         let started = Instant::now();
         far.handle_input(Input::Timeout(started)).unwrap();
         while started.elapsed() < Duration::from_secs(30) {
@@ -2122,6 +2146,13 @@ pub(crate) fn test_connection() -> (Rtc, Arc<UdpSocket>, Mid, Mid, TestEnd) {
                 }
             }
             let got = far_socket.recv_from(&mut buf);
+            if let Ok((n, _)) = got
+                && losing.load(Relaxed)
+                && !lost.iter().any(|p| **p == buf[..n])
+            {
+                lost.push(buf[..n].to_vec());
+                continue;
+            }
             let now = Instant::now();
             if let Ok((n, source)) = got
                 && let Ok(contents) = buf[..n].try_into()
@@ -2146,7 +2177,11 @@ pub(crate) fn test_connection() -> (Rtc, Arc<UdpSocket>, Mid, Mid, TestEnd) {
         Arc::new(socket),
         video,
         audio,
-        TestEnd { events, leave },
+        TestEnd {
+            events,
+            leave,
+            lossy,
+        },
     )
 }
 
@@ -2248,6 +2283,17 @@ mod tests {
         assert!(end.recv_timeout(SOON).unwrap().is_ok());
         assert_eq!(far.events.recv_timeout(SOON), Ok("closed"));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_lost_goodbye_is_said_again() {
+        let (end, tx, far) = running_peer(true);
+        far.lossy.store(true, Relaxed);
+        let t = Instant::now();
+        tx.send(Msg::Close).unwrap();
+        assert!(end.recv_timeout(SOON).unwrap().is_ok());
+        let heard = far.events.recv_timeout(Duration::from_secs(2));
+        assert_eq!(heard, Ok("closed"), "after {:?}", t.elapsed());
     }
 
     /// Apps up to v0.12.12 do not survive a goodbye on a direct connection: silence only.
