@@ -1483,6 +1483,25 @@ test("viewer page skips STUN only when opened at a local network address", () =>
   assert.match(extractFunction(INDEX_HTML, "connect"), /iceServers: ON_LAN \? \[\] : ICE/);
 });
 
+test("viewer page makes its slow first connection while the name is typed", () => {
+  const from = INDEX_HTML.indexOf("if (!TOKEN) {"), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("joinForm").onsubmit', from));
+  const open = (hash, RTCPeerConnection) => {
+    const P = new URLSearchParams(hash), timers = [], out = { joined: 0 }, el = {};
+    vm.runInNewContext(code, { P, TOKEN: P.get("k"), $: () => el, localStorage: { getItem: () => "" }, RTCPeerConnection,
+      setTimeout: f => timers.push(f), connect: () => out.joined++, fail: () => {} });
+    timers.forEach(f => f());
+    return out;
+  };
+  let made = 0, closed = 0;
+  class Pc { constructor() { made++; } close() { closed++; } }
+  assert.equal(open("s=a&k=b", Pc).joined, 0);
+  assert.deepEqual([made, closed], [1, 1]);
+  assert.equal(open("s=a&k=b&n=Ana", Pc).joined, 1, "a link with a name joins at once");
+  open("s=a", Pc);
+  assert.deepEqual([made, closed], [1, 1], "nothing to prepare: it joins at once, or the link is broken");
+  assert.doesNotThrow(() => open("s=a&k=b", undefined), "browser without WebRTC");
+});
+
 test("every page's scripts load together, as in a real browser", async () => {
   for (const [name, html] of [["index.html", INDEX_HTML], ["transmitir.html", TRANSMITIR_HTML]]) {
     const ctx = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, URL, WebSocket: class {}, location: { href: "https://x/" } });
