@@ -327,65 +327,12 @@ pub fn foreground_window() -> Option<(Source, Option<String>)> {
     }
 }
 
-/// Windows only reports `Closed` (window closed, monitor gone) to a thread that pumps messages, so
-/// the item gets one of its own: a share may be started from any thread.
-struct ItemThread {
-    id: u32,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl ItemThread {
-    fn open(
-        src: &Source,
-        closed: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<(Self, GraphicsCaptureItem)> {
-        let src = src.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .name("instscreen-item".into())
-            .spawn(move || {
-                let mut m = MSG::default();
-                // Creates the message queue, so the quit message below always arrives.
-                let _ = unsafe { PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE) };
-                let item = item_for(&src).and_then(|item| {
-                    item.Closed(&TypedEventHandler::new(move |_, _| {
-                        closed.store(true, Ordering::SeqCst);
-                        Ok(())
-                    }))?;
-                    Ok(item)
-                });
-                let failed = item.is_err();
-                let id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-                if tx.send((id, item)).is_err() || failed {
-                    return;
-                }
-                while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
-                    unsafe { DispatchMessageW(&m) };
-                }
-            })?;
-        let (id, item) = rx.recv().map_err(|_| anyhow!("captura: thread morreu"))?;
-        let item = item?;
-        let thread = Some(thread);
-        Ok((Self { id, thread }, item))
-    }
-}
-
-impl Drop for ItemThread {
-    fn drop(&mut self) {
-        let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, Default::default(), LPARAM(0)) };
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 pub struct Capture {
     // Keep `GraphicsCaptureItem` alive so its `Closed` event handler stays registered.
     wgc: Option<(
         GraphicsCaptureSession,
         Direct3D11CaptureFramePool,
         GraphicsCaptureItem,
-        ItemThread,
     )>,
     _cam: Option<crate::webcam::Cam>,
     interval: Arc<AtomicI64>,
@@ -412,9 +359,7 @@ impl Capture {
                 closed,
             });
         }
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (item_thread, item) = ItemThread::open(src, closed.clone())
-            .context("não foi possível capturar essa fonte")?;
+        let item = item_for(src).context("não foi possível capturar essa fonte")?;
         let size = item.Size()?;
         if size.Width <= 0 || size.Height <= 0 {
             anyhow::bail!("A janela está minimizada ou sem tamanho válido.");
@@ -472,6 +417,13 @@ impl Capture {
             },
         ))?;
 
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed2 = closed.clone();
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            closed2.store(true, Ordering::SeqCst);
+            Ok(())
+        }))?;
+
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsBorderRequired(false);
         // Below the target on purpose: a game presenting on a 5 ms grid with a 16.7 ms minimum
@@ -482,7 +434,7 @@ impl Capture {
         let _ = session.SetIsCursorCaptureEnabled(cursor);
         session.StartCapture()?;
         Ok(Self {
-            wgc: Some((session, pool, item, item_thread)),
+            wgc: Some((session, pool, item)),
             _cam: None,
             interval,
             closed,
@@ -493,7 +445,7 @@ impl Capture {
     pub fn set_fps(&self, fps: u32) {
         let iv = 10_000_000 / fps.max(1) as i64;
         self.interval.store(iv, Ordering::Relaxed);
-        if let Some((session, ..)) = &self.wgc {
+        if let Some((session, _, _)) = &self.wgc {
             let _ = session.SetMinUpdateInterval(TimeSpan {
                 Duration: iv * 3 / 4,
             });
@@ -502,7 +454,7 @@ impl Capture {
 
     /// Toggles mouse cursor capture live without restarting the stream.
     pub fn set_cursor(&self, on: bool) {
-        if let Some((session, ..)) = &self.wgc {
+        if let Some((session, _, _)) = &self.wgc {
             let _ = session.SetIsCursorCaptureEnabled(on);
         }
     }
@@ -510,68 +462,9 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if let Some((session, pool, ..)) = &self.wgc {
+        if let Some((session, pool, _item)) = &self.wgc {
             let _ = session.Close();
             let _ = pool.Close();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    /// Shares start on a worker thread that ends right away: closing the window must still end
-    /// them. Needs a desktop: `cargo test closing_the_window -- --ignored`.
-    #[test]
-    #[ignore]
-    fn closing_the_window_is_noticed_from_any_thread() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (close, closing) = std::sync::mpsc::channel::<()>();
-        let window = std::thread::spawn(move || unsafe {
-            let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE,
-                windows::core::w!("STATIC"),
-                windows::core::w!("instScreen test"),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                20,
-                20,
-                300,
-                200,
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-            tx.send(hwnd.0 as isize).unwrap();
-            let mut m = MSG::default();
-            while closing.try_recv().is_err() {
-                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                    DispatchMessageW(&m);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            DestroyWindow(hwnd).unwrap();
-        });
-        let src = Source::Window {
-            id: WindowId(rx.recv().unwrap()),
-            title: String::new(),
-        };
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let c2 = closed.clone();
-        let _open = std::thread::spawn(move || ItemThread::open(&src, c2).unwrap())
-            .join()
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!closed.load(Ordering::SeqCst));
-        close.send(()).unwrap();
-        window.join().unwrap();
-        let t = Instant::now();
-        while !closed.load(Ordering::SeqCst) {
-            assert!(t.elapsed() < Duration::from_secs(5), "never told");
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }

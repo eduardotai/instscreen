@@ -132,7 +132,7 @@ pub struct App {
     /// Always available (unlike `linux`, attached after `new` returns): wakes the UI when a
     /// share start or the portal screen picker answers.
     repaint_ctx: egui::Context,
-    /// A share being opened in the background (Windows): not live yet.
+    /// A camera share being opened in the background (Windows): not live yet.
     starting: Starting<(Arc<Gpu>, Session), Pending>,
     pub(super) gpu: Option<Arc<Gpu>>,
     pub(super) cfg: AppConfig,
@@ -259,6 +259,12 @@ pub(crate) fn is_server_link(url: &str) -> bool {
 }
 
 const SERVIDOR_GONE: &str = "O Servidor saiu desta versão. O instScreen agora é só compartilhamento de tela. A v0.10.1 ainda está nas releases.";
+
+fn open_gpu() -> Result<Arc<Gpu>, String> {
+    Gpu::new().map(Arc::new).map_err(|e| {
+        format!("Não deu para usar a placa de vídeo deste PC. Atualize o driver e tente de novo. ({e:#})")
+    })
+}
 
 impl App {
     pub fn new(cc: &eframe::CreationContext, watch_link: Option<String>) -> Self {
@@ -683,14 +689,21 @@ impl App {
         self.start_source_now(source);
     }
 
-    /// On Windows this returns before the share is live: `poll_start` finishes it. A second
-    /// request in the meantime is ignored (button mashing).
+    /// A camera can take 5 s to open, so on Windows this returns before it is live and `poll_start`
+    /// finishes it. Any other start in the meantime is ignored (button mashing).
     pub(super) fn start_source_now(&mut self, source: Source) {
         if let Some(p) = self.starting.pending_mut() {
             p.fresh = false;
             return;
         }
         self.error = None;
+        let background = cfg!(windows) && matches!(source, Source::Webcam { .. });
+        if !background && self.gpu.is_none() {
+            match open_gpu() {
+                Ok(g) => self.gpu = Some(g),
+                Err(e) => return self.error = Some(e),
+            }
+        }
         let audio = match self.resolve_audio() {
             Ok(a) => a,
             Err(e) => return self.error = Some(e),
@@ -717,14 +730,12 @@ impl App {
         let open = move |cancel| {
             let gpu = match gpu {
                 Some(g) => g,
-                None => Arc::new(Gpu::new().map_err(|e| {
-                    format!("Não deu para usar a placa de vídeo deste PC. Atualize o driver e tente de novo. ({e:#})")
-                })?),
+                None => open_gpu()?,
             };
             let s = Session::start(gpu.clone(), SessionConfig { cancel, ..cfg });
             s.map(|s| (gpu, s)).map_err(|e| format!("{e:#}"))
         };
-        if cfg!(windows) {
+        if background {
             let ctx = self.repaint_ctx.clone();
             self.starting
                 .begin(Pending::new(source), open, move || ctx.request_repaint());
