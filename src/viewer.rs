@@ -5,8 +5,8 @@
 use anyhow::{Context, Result, anyhow};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{RecvTimeoutError, TrySendError, channel, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -672,10 +672,10 @@ fn run(
     crate::rtc::spawn_udp_readers(&sockets, move |d, s, t| tx.send((d, s, t)).is_ok())
         .map_err(|e| (End::Signal(format!("{e:#}")), false))?;
 
-    // Decode off the network thread; a full queue (2 frames ≈ 33 ms) drops the frame and asks for a keyframe.
+    // Decode off the network thread.
     // Set until a keyframe arrives: we join mid-stream, and nothing can be drawn before one.
     let need_kf = Arc::new(AtomicBool::new(true));
-    let (vtx, vrx) = sync_channel::<Arc<[u8]>>(2);
+    let (mut vtx, vrx) = DecodeQueue::new();
     let resumed = Arc::new(AtomicBool::new(false));
     let decoder = {
         let (frame, stats, repaint, need_kf, resumed) = (
@@ -802,7 +802,7 @@ fn run(
                             if skipped {
                                 resumed.store(true, Relaxed);
                             }
-                            match vtx.try_send(payload) {
+                            match vtx.send(payload, key, last_video) {
                                 Ok(()) => skipped = false,
                                 Err(TrySendError::Full(_)) => need_kf.store(true, Relaxed),
                                 Err(TrySendError::Disconnected(_)) => {
@@ -1007,8 +1007,88 @@ fn run(
     result
 }
 
+/// Frames on their way to the decoder. Each one builds on the one before, so a burst passes whole
+/// and once a frame is dropped the rest is too, until the next keyframe.
+struct DecodeQueue {
+    tx: SyncSender<(usize, Arc<[u8]>)>,
+    waiting: Arc<AtomicUsize>,
+    /// Since when more than `NORMAL` frames wait.
+    behind: Option<Instant>,
+    skipping: bool,
+    /// Goes up with the keyframe after a gap. The decoder passes over frames from before.
+    run: Arc<AtomicUsize>,
+}
+
+impl DecodeQueue {
+    /// About half a second at 60 fps. Frames arrive together after a Wi-Fi hiccup, or once a lost
+    /// packet that held them back was sent again.
+    const MAX: usize = 32;
+    const NORMAL: usize = 2;
+    /// A decoder still behind after this long is not catching up from a burst: it is too slow.
+    /// It shows the queued frames until the next keyframe, one per 500 ms at most: with a shorter
+    /// limit they run out and the picture stands still.
+    const MAX_BEHIND: Duration = Duration::from_millis(300);
+
+    fn new() -> (Self, impl Iterator<Item = Arc<[u8]>> + Send + 'static) {
+        let (tx, rx) = sync_channel(Self::MAX);
+        let (waiting, run) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+        let queue = Self {
+            tx,
+            waiting: waiting.clone(),
+            behind: None,
+            skipping: false,
+            run: run.clone(),
+        };
+        let frames = rx.into_iter().filter_map(move |(of, au)| {
+            waiting.fetch_sub(1, Relaxed);
+            (of >= run.load(Relaxed)).then_some(au)
+        });
+        (queue, frames)
+    }
+
+    /// `Full`: dropped, and nothing gets through before the next keyframe.
+    fn send(
+        &mut self,
+        au: Arc<[u8]>,
+        key: bool,
+        now: Instant,
+    ) -> std::result::Result<(), TrySendError<()>> {
+        if self.waiting.load(Relaxed) <= Self::NORMAL {
+            self.behind = None;
+        } else if now.duration_since(*self.behind.get_or_insert(now)) > Self::MAX_BEHIND {
+            self.skipping = true;
+        }
+        if self.skipping && !key {
+            return Err(TrySendError::Full(()));
+        }
+        let run = self.run.load(Relaxed) + usize::from(self.skipping);
+        // Counted first: the decoder may take it before we are back.
+        self.waiting.fetch_add(1, Relaxed);
+        if let Err(e) = self.tx.try_send((run, au)) {
+            self.waiting.fetch_sub(1, Relaxed);
+            self.skipping = true;
+            return Err(match e {
+                TrySendError::Full(_) => TrySendError::Full(()),
+                TrySendError::Disconnected(_) => TrySendError::Disconnected(()),
+            });
+        }
+        if self.skipping {
+            self.run.store(run, Relaxed);
+            (self.skipping, self.behind) = (false, None);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DecodeQueue {
+    /// Whoever waits for the decoder to end does not wait for the frames still queued.
+    fn drop(&mut self) {
+        self.run.store(usize::MAX, Relaxed);
+    }
+}
+
 pub fn decode_loop(
-    rx: std::sync::mpsc::Receiver<Arc<[u8]>>,
+    rx: impl IntoIterator<Item = Arc<[u8]>>,
     frame: Arc<Mutex<Option<Nv12>>>,
     stats: Arc<Mutex<WatchStats>>,
     repaint: Repaint,
@@ -1175,6 +1255,105 @@ mod tests {
         assert_eq!(step(refused(), false, 12), None);
         assert_eq!(step(End::Goodbye, true, 30), Some(0), "settled long ago");
         assert_eq!(retries, 0, "watching again starts the count over");
+    }
+
+    /// 64x64 H.264 keyframe of raw grey blocks (I_PCM), so the tests need no encoder.
+    fn grey_keyframe() -> Arc<[u8]> {
+        // SPS, PPS, slice header and the start of the first block.
+        let mut au = vec![
+            0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0xda, 0x10, 0x99, 0, 0, 0, 1, 0x68, 0xce, 0x3c,
+            0x80, 0, 0, 0, 1, 0x65, 0x88, 0x84, 0xa0, 0xd0,
+        ];
+        for block in 0..16 {
+            if block > 0 {
+                au.extend([0x0d, 0]);
+            }
+            au.extend([128; 384]);
+        }
+        au.push(0x80);
+        au.into()
+    }
+
+    #[test]
+    fn a_burst_is_decoded_whole() {
+        let (mut queue, frames) = DecodeQueue::new();
+        // All here before the decoder takes the first one.
+        for i in 0..8 {
+            assert!(queue.send(grey_keyframe(), i == 0, Instant::now()).is_ok());
+        }
+        let shown = Arc::new(AtomicU32::new(0));
+        let need_kf = Arc::new(AtomicBool::new(false));
+        let decoder = std::thread::spawn({
+            let (shown, need_kf) = (shown.clone(), need_kf.clone());
+            let repaint: Repaint = Arc::new(move || {
+                shown.fetch_add(1, Relaxed);
+            });
+            move || {
+                decode_loop(
+                    frames,
+                    Arc::default(),
+                    Arc::default(),
+                    repaint,
+                    need_kf,
+                    Arc::default(),
+                )
+            }
+        });
+        let t = Instant::now();
+        while shown.load(Relaxed) < 8 {
+            assert!(t.elapsed() < Duration::from_secs(10), "{shown:?} of 8");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!need_kf.load(Relaxed));
+        drop(queue);
+        decoder.join().unwrap();
+    }
+
+    #[test]
+    fn a_decoder_that_stays_behind_skips_to_the_next_keyframe() {
+        let (mut queue, mut frames) = DecodeQueue::new();
+        let au = |i: usize| -> Arc<[u8]> { vec![i as u8].into() };
+        let start = Instant::now();
+        // 60 fps in, 30 fps out, for two seconds.
+        let (mut sent, mut most, mut gaps) = (vec![], 0, 0);
+        for i in 0..120 {
+            let ok = queue
+                .send(au(i), i == 0, start + Duration::from_millis(i as u64 * 16))
+                .is_ok();
+            gaps += u32::from(!ok && sent.last() == Some(&true));
+            sent.push(ok);
+            let waiting = queue.waiting.load(Relaxed);
+            most = most.max(waiting);
+            if i % 2 == 1 && waiting > 0 {
+                frames.next();
+            }
+        }
+        assert!(most < 16, "{most} waiting");
+        assert_eq!(gaps, 1, "one keyframe to ask for, not one per frame");
+        let now = start + Duration::from_secs(2);
+        assert!(queue.send(au(1), false, now).is_err(), "builds on a gap");
+        assert!(queue.send(au(2), true, now).is_ok());
+        assert!(queue.send(au(3), false, now).is_ok());
+        assert_eq!((frames.next(), frames.next()), (Some(au(2)), Some(au(3))));
+
+        // Never more than the queue holds, not even at once. The keyframe after that goes first.
+        let burst = (0..100).filter(|&i| queue.send(au(i), false, now).is_ok());
+        assert_eq!(burst.count(), DecodeQueue::MAX);
+        assert_eq!(frames.next(), Some(au(0)));
+        assert!(queue.send(au(200), true, now).is_ok());
+        assert_eq!(frames.next(), Some(au(200)));
+
+        // Stopping does not wait for what is queued.
+        assert!(queue.send(au(4), false, now).is_ok());
+        drop(queue);
+        assert_eq!(frames.count(), 0);
+        // A decoder that died is told apart.
+        let (mut queue, frames) = DecodeQueue::new();
+        drop(frames);
+        assert!(matches!(
+            queue.send(au(0), true, now),
+            Err(TrySendError::Disconnected(_))
+        ));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// The idle-screen circular "Compartilhar" button: scale, glow ring and press shrink.
-pub(super) fn share_button(ui: &mut egui::Ui) -> egui::Response {
+pub(super) fn share_button(ui: &mut egui::Ui, starting: bool) -> egui::Response {
     let size = 200.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let (hover, press) = interact_anim(ui, &resp);
@@ -97,7 +97,11 @@ pub(super) fn share_button(ui: &mut egui::Ui) -> egui::Response {
     p.text(
         c + vec2(0.0, 18.0 * scale),
         Align2::CENTER_CENTER,
-        "Compartilhar",
+        if starting {
+            "Iniciando…"
+        } else {
+            "Compartilhar"
+        },
         FontId::new(15.0 + 0.8 * hover, display()),
         ink(),
     );

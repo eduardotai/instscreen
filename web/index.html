@@ -110,9 +110,11 @@ header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .brand{display:flex;align-items:center;gap:12px;font-weight:600;font-size:18px;letter-spacing:-.01em}
 .mark{width:32px;height:32px;border-radius:8px;background:var(--acc);display:grid;place-items:center;flex:none}
 .pill{padding:4px 11px 4px 9px;border-radius:999px;background:rgba(255,75,62,.14);border:1px solid rgba(255,75,62,.4);color:#FF8F86;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:7px;letter-spacing:.02em}
-.pill i{width:7px;height:7px;border-radius:50%;background:var(--live);box-shadow:0 0 0 0 rgba(255,75,62,.6);animation:pulse 1.8s ease-out infinite}
-@keyframes pulse{to{box-shadow:0 0 0 7px rgba(255,75,62,0)}}
-@media (prefers-reduced-motion:reduce){.pill i,.spinner{animation:none}}
+.pill i{position:relative;width:7px;height:7px;border-radius:50%;background:var(--live)}
+/* It pulses over a video for hours: only transform and opacity, which need no repaint, at 30 steps a second. */
+.pill i::after{content:"";position:absolute;inset:0;border-radius:50%;background:inherit;opacity:.6;animation:pulse 1.8s steps(18) infinite}
+@keyframes pulse{34%{transform:scale(2);opacity:.3}67%{transform:scale(2.69);opacity:.09}to{transform:scale(3);opacity:0}}
+@media (prefers-reduced-motion:reduce){.pill i::after,.spinner{animation:none}}
 .muted{color:var(--mut)}
 .route{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--mut)}
 .route:not(:empty)::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok)}
@@ -747,6 +749,7 @@ const ON_LAN = !ROOM && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d+)+$/.test(l
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
 let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, restartTries = 0;
+let resends = 0, resendWait = 0, calmTicks = 0;
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
 
 // Same id across reconnects and reloads of this tab, so coming back is not a second viewer.
@@ -801,6 +804,9 @@ if (!TOKEN) {
     $("video").muted = true;
     $("unmuteBtn").hidden = false;
     connect($("name").value);
+  } else {
+    // The first connection a browser makes can block the page for over a second: spend that while the name is typed.
+    setTimeout(() => { try { new RTCPeerConnection().close(); } catch {} }, 300);
   }
 }
 
@@ -860,7 +866,7 @@ function tuneReceiverLatency(receiver) {
   if (!receiver) return;
   const isAudio = receiver.track && receiver.track.kind === "audio";
   const relay = typeof viaRelay !== "undefined" && viaRelay;
-  const targetMs = relay ? 50 : (isAudio ? 40 : 30);
+  const targetMs = relay ? Math.max(50, resendWait) : (isAudio ? 40 : 30);
   const hintSec = targetMs / 1000;
   try {
     if ("jitterBufferTarget" in receiver) {
@@ -869,6 +875,18 @@ function tuneReceiverLatency(receiver) {
       receiver.playoutDelayHint = hintSec;
     }
   } catch {}
+}
+
+// A lost packet that the relay sends again arrives a round trip later. When that is longer than the
+// buffer waits, every loss freezes the picture: then wait long enough, until 20 s pass without a resend.
+// Single readings of the round trip can be far too high, so the lowest of the last seconds counts.
+function waitForResends(v, rtt) {
+  const n = (v && v.nackCount) || 0, far = Math.min(rtt, ...hist.slice(-6).map(x => x.rtt_ms));
+  if (n > resends && far > 100 && hist.length >= 6) {
+    resendWait = Math.max(resendWait, Math.min(400, Math.round(far) + 60));
+    calmTicks = 0;
+  } else if (++calmTicks > 20) resendWait = 0;
+  resends = n;
 }
 
 function attachRemoteTrack(ms, e, worker) {
@@ -1179,6 +1197,7 @@ function startStats() {
     const now = performance.now();
     const kbps = prev && v ? (v.bytesReceived - prev.bytes) * 8 / (now - prev.t) : 0;
     const rtt = pair && pair.currentRoundTripTime != null ? pair.currentRoundTripTime * 1000 : null;
+    waitForResends(v, rtt);
     const jb = v && v.jitterBufferEmittedCount ? v.jitterBufferDelay / v.jitterBufferEmittedCount * 1000 : 0;
     const dec = v && v.framesDecoded ? v.totalDecodeTime / v.framesDecoded * 1000 : 0;
     const lost = v ? v.packetsLost / Math.max(1, v.packetsLost + v.packetsReceived) * 100 : 0;

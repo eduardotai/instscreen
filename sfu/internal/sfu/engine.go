@@ -19,6 +19,7 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/stun/v3"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -26,8 +27,9 @@ import (
 type Engine struct {
 	cfg config.Config
 	log *slog.Logger
-	api *webrtc.API
 	mux ice.UDPMux
+	// One API per session: the ICE settings hold state of that session.
+	newAPI func() *webrtc.API
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -103,12 +105,33 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 		log.Info("ice udp port range", "min", cfg.UDPPortMin, "max", cfg.UDPPortMax)
 	}
 
-	e.api = webrtc.NewAPI(
-		webrtc.WithMediaEngine(media),
-		webrtc.WithInterceptorRegistry(ir),
-		webrtc.WithSettingEngine(se),
-	)
+	e.newAPI = func() *webrtc.API {
+		se := se
+		if cfg.ICELite {
+			se.SetICEBindingRequestHandler(firstPath())
+		}
+		return webrtc.NewAPI(
+			webrtc.WithMediaEngine(media),
+			webrtc.WithInterceptorRegistry(ir),
+			webrtc.WithSettingEngine(se),
+		)
+	}
 	return e, nil
+}
+
+// firstPath lets one session start on the path of the client's first check. An ICE-lite peer otherwise
+// waits for the client to nominate a path, and Chrome only does that with its second check, 2.5 s
+// later: until then its DTLS hello goes unanswered.
+//
+// pion calls this for authenticated checks only, one at a time per session. The client keeps the last
+// word: pion moves to every path it nominates, also when the first one turns out not to work.
+func firstPath() func(*stun.Message, ice.Candidate, ice.Candidate, *ice.CandidatePair) bool {
+	taken := false
+	return func(*stun.Message, ice.Candidate, ice.Candidate, *ice.CandidatePair) bool {
+		first := !taken
+		taken = true
+		return first
+	}
 }
 
 // NewSession creates a PeerConnection and returns its Cloudflare-style sessionId.
@@ -116,7 +139,7 @@ func (e *Engine) NewSession() (*Session, error) {
 	if e.closed.Load() {
 		return nil, fmt.Errorf("sfu shutting down")
 	}
-	pc, err := e.api.NewPeerConnection(webrtc.Configuration{
+	pc, err := e.newAPI().NewPeerConnection(webrtc.Configuration{
 		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
 		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
 	})
