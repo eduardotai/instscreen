@@ -1473,6 +1473,13 @@ test("relay goodbye brings the viewer back at once, and an old connection's good
   assert.equal(ctx.direct, 2);
 });
 
+test("viewer page: the live dot over the video animates without repainting", () => {
+  const frames = INDEX_HTML.match(/^@keyframes pulse\{(.*)\}$/m)[1];
+  for (const [, prop] of frames.matchAll(/([\w-]+):/g)) assert.ok(["transform", "opacity"].includes(prop), prop);
+  assert.match(INDEX_HTML, /^\.pill i::after\{.*animation:pulse /m);
+  assert.match(INDEX_HTML, /^@media \(prefers-reduced-motion:reduce\)\{\.pill i::after,\.spinner\{animation:none\}\}$/m);
+});
+
 test("viewer page skips STUN only when opened at a local network address", () => {
   const line = INDEX_HTML.match(/^const ON_LAN = .*$/m)[0].replace("const ON_LAN =", "");
   const onLan = (url, ROOM = null) => vm.runInNewContext(line, { ROOM, location: new URL(url) });
