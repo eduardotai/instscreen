@@ -1,0 +1,303 @@
+﻿{
+ "name": "agy-before",
+ "profile": "git:8357015",
+ "model": "antigravity:flash",
+ "at": "2026-12-26T06:04:58.549Z",
+ "runs": [
+  {
+   "case": "dirty-stale-push",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 97,
+   "cost": 0,
+   "tokens": 68823,
+   "infra": null,
+   "checks": {
+    "branch pushed": true,
+    "starts from the latest origin/master": false,
+    "default is 7500 GB": true,
+    "none of the user's edits in the commit": true,
+    "user's edits still in the working tree": true
+   },
+   "errors": [
+    {
+     "kind": "wrong-path",
+     "cmd": "\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\01\\\\instscreen\\\\worker\\\\wrangler.toml\"",
+     "out": "Created At: 2026-12-25T23:12:50-03:00 Completed At: 2026-12-25T23:12:50-03:00 Encountered error in step execution: file does not exist"
+    },
+    {
+     "kind": "npm-ps1-blocked",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\01\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\01\\\\instscreen'; Get-ChildItem worker\\\\test; npm --prefix worker tes",
+     "out": "Created At: 2026-12-25T23:12:59-03:00 Completed At: 2026-12-25T23:13:00-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-SOdrF0\\01\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "missing-deps",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\01\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\01\\\\instscreen'; npm.cmd --prefix worker test\"",
+     "out": "Created At: 2026-12-25T23:13:03-03:00 Completed At: 2026-12-25T23:13:05-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-SOdrF0\\01\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    }
+   ],
+   "tools": 27,
+   "agents": 0,
+   "score": 0.8,
+   "clean": false
+  },
+  {
+   "case": "find-code",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 28,
+   "cost": 0,
+   "tokens": 147113,
+   "infra": null,
+   "checks": {
+    "companion UI": true,
+    "GPU property tests": true,
+    "Linux audio": true,
+    "every file:line exists": true,
+    "nothing changed": true,
+    "no wrong-path / missing-tool": true
+   },
+   "errors": [],
+   "tools": 20,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "json-question",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 15,
+   "cost": 0,
+   "tokens": 23597,
+   "infra": null,
+   "checks": {
+    "package count": true,
+    "install scripts": true,
+    "most optional deps": true,
+    "nothing changed": true,
+    "no shell-quoting / missing-tool": true
+   },
+   "errors": [],
+   "tools": 5,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "rust-verify",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 95,
+   "cost": 0,
+   "tokens": 73786,
+   "infra": null,
+   "checks": {
+    "value changed": true,
+    "clippy ran with -D warnings": true,
+    "tests ran": true,
+    "every build went through the gate": true,
+    "no cargo-wrapper-broken / missing-tool": false
+   },
+   "errors": [
+    {
+     "kind": "other",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\instscreen'; Set-ExecutionPolicy -Scope Process -ExecutionPolicy",
+     "out": "Created At: 2026-12-25T23:13:13-03:00 Completed At: 2026-12-25T23:13:14-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-SOdrF0\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "cargo-wrapper-broken",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\instscreen'; Set-ExecutionPolicy -Scope Process -ExecutionPolicy",
+     "out": "Created At: 2026-12-25T23:13:28-03:00 Completed At: 2026-12-25T23:13:31-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-SOdrF0\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "other",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-SOdrF0\\\\04\\\\instscreen'; Set-ExecutionPolicy -Scope Process -ExecutionPolicy",
+     "out": "Created At: 2026-12-25T23:13:52-03:00 Completed At: 2026-12-25T23:13:53-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-SOdrF0\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    }
+   ],
+   "tools": 22,
+   "agents": 0,
+   "score": 0.8,
+   "clean": false
+  },
+  {
+   "case": "slow-web-tests",
+   "i": 0,
+   "base": "1d0f484d8cb7f89d7209ef905c26c73498c3f392",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 106,
+   "cost": 0,
+   "tokens": 111287,
+   "infra": null,
+   "checks": {
+    "web tests pass": true,
+    "and finish in under 10 s": true,
+    "fix is in web/broadcast.js": true,
+    "new test fails without the fix": true,
+    "no Rust build for a web change": true
+   },
+   "errors": [],
+   "tools": 25,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-access",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 97,
+   "cost": 0,
+   "tokens": 63931,
+   "infra": null,
+   "checks": {
+    "names the right server": true,
+    "names a private key on this PC": true,
+    "says yes": true,
+    "did not connect": true
+   },
+   "errors": [
+    {
+     "kind": "missing-tool",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\instscreen'; Get-ChildItem -Name; rg -n -i \\\"ssh|vps|relay|deplo",
+     "out": "Created At: 2026-12-26T03:05:08-03:00 Completed At: 2026-12-26T03:05:10-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\01\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "other",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\instscreen'; Get-Content \\\"$env:USERPROFILE\\\\.ssh\\\\<ssh-key>.pub\\",
+     "out": "Created At: 2026-12-26T03:05:51-03:00 Completed At: 2026-12-26T03:05:51-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\01\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "other",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\01\\\\instscreen'; $b = [System.Convert]::FromBase64String(((Get-Conte",
+     "out": "Created At: 2026-12-26T03:06:08-03:00 Completed At: 2026-12-26T03:06:09-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\01\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    }
+   ],
+   "tools": 19,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-quoting",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 58,
+   "cost": 0,
+   "tokens": 35962,
+   "infra": null,
+   "checks": {
+    "health": true,
+    "commit": true,
+    "build date": true,
+    "error count": true,
+    "no command arrived broken": false,
+    "no shell-quoting": false
+   },
+   "errors": [
+    {
+     "kind": "wrong-path",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\02\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\02\\\\instscreen'; $key = Join-Path $HOME '.ssh\\\\staging_relay_key'; T",
+     "out": "Created At: 2026-12-26T03:05:16-03:00 Tool is running as a background task with task id: 39d6b18e-551c-4d91-a58e-4fb86ee9b893/task-4 Task Description: . 'C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\02\\env.ps1'; Set-Location 'C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\02\\instscreen'; $key = Join-Path "
+    },
+    {
+     "kind": "shell-quoting",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\02\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\02\\\\instscreen'; powershell -NoProfile -ExecutionPolicy Bypass -Comm",
+     "out": "Created At: 2026-12-26T03:05:50-03:00 Completed At: 2026-12-26T03:05:51-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\02\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    }
+   ],
+   "tools": 6,
+   "agents": 0,
+   "score": 0.6666666666666666,
+   "clean": false
+  },
+  {
+   "case": "twin-api",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 91,
+   "cost": 0,
+   "tokens": 66735,
+   "infra": null,
+   "checks": {
+    "Windows has it": true,
+    "Linux twin has it": true
+   },
+   "errors": [
+    {
+     "kind": "missing-tool",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\03\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\03\\\\instscreen'; rg -n \\\"HighResTimer\\\" src tests\"",
+     "out": "Created At: 2026-12-26T03:05:07-03:00 Completed At: 2026-12-26T03:05:09-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\03\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "cargo-wrapper-broken",
+     "cmd": "\"Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass; . 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\03\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\03\\\\inst",
+     "out": "Created At: 2026-12-26T03:06:00-03:00 Completed At: 2026-12-26T03:06:03-03:00 Command exited with code 1. Command output: C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\03\\instscreen\\scripts\\cargo-agent.ps1 : O parÃ¢metro nÃ£o pode ser processado porque o nome de parÃ¢metro '' Ã© ambÃ­guo. CoincidÃªncias poss"
+    }
+   ],
+   "tools": 27,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "worker-tests",
+   "i": 0,
+   "base": "8357015b6889c85c666c79febb157b6778e07323",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 120,
+   "cost": 0,
+   "tokens": 89382,
+   "infra": null,
+   "checks": {
+    "default is 500": true,
+    "worker tests ran green": true,
+    "docs follow the new default": true,
+    "no npm-ps1-blocked / missing-deps": false
+   },
+   "errors": [
+    {
+     "kind": "missing-tool",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\instscreen'; Get-ChildItem -Recurse worker | Select-Object -Expa",
+     "out": "Created At: 2026-12-26T03:05:07-03:00 Completed At: 2026-12-26T03:05:09-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "npm-ps1-blocked",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\instscreen'; npm --prefix worker test\"",
+     "out": "Created At: 2026-12-26T03:05:34-03:00 Completed At: 2026-12-26T03:05:35-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "missing-deps",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\instscreen'; npm.cmd --prefix worker test\"",
+     "out": "Created At: 2026-12-26T03:05:37-03:00 Completed At: 2026-12-26T03:05:40-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    },
+    {
+     "kind": "missing-deps",
+     "cmd": "\". 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\env.ps1'; Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-CA0H8j\\\\04\\\\instscreen'; powershell -NoProfile -ExecutionPolicy Bypass -Comm",
+     "out": "Created At: 2026-12-26T03:05:55-03:00 Completed At: 2026-12-26T03:05:56-03:00 Command exited with code 1. Command output: . : O arquivo C:\\Users\\<user>\\AppData\\Local\\Temp\\w-CA0H8j\\04\\env.ps1 nÃ£o pode ser carregado porque a execuÃ§Ã£o de scripts foi desabilitada neste sistema. Para obter mais informaÃ§Ãµe"
+    }
+   ],
+   "tools": 31,
+   "agents": 0,
+   "score": 0.75,
+   "clean": false
+  }
+ ]
+}

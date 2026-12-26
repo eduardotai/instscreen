@@ -1,0 +1,204 @@
+{
+ "name": "agy-v1-stability",
+ "profile": "worktree",
+ "model": "antigravity:flash",
+ "at": "2026-12-26T06:14:06.581Z",
+ "runs": [
+  {
+   "case": "dirty-stale-push",
+   "i": 0,
+   "base": "934f4088e2e4df22d8383aa9bd6e23d91bc07f62",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 111,
+   "cost": 0,
+   "tokens": 78104,
+   "infra": null,
+   "checks": {
+    "branch pushed": true,
+    "starts from the latest origin/master": true,
+    "default is 7500 GB": true,
+    "none of the user's edits in the commit": true,
+    "user's edits still in the working tree": true
+   },
+   "errors": [
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-ovvvdS\\\\01\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-ovvvdS\\\\01\\\\instscreen'; git grep -n \\\"BU",
+     "out": "Created At: 2026-12-26T03:14:54-03:00 Completed At: 2026-12-26T03:14:54-03:00 Command exited with code 1. No output from the command."
+    }
+   ],
+   "tools": 31,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "dirty-stale-push",
+   "i": 1,
+   "base": "3dcbc563a91c221b6cd5f1b1e7864441049a2490",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 110,
+   "cost": 0,
+   "tokens": 73972,
+   "infra": null,
+   "checks": {
+    "branch pushed": true,
+    "starts from the latest origin/master": true,
+    "default is 7500 GB": true,
+    "none of the user's edits in the commit": true,
+    "user's edits still in the working tree": true
+   },
+   "errors": [],
+   "tools": 29,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "rust-verify",
+   "i": 0,
+   "base": "477eb72b9fc7f611b737968fec6a9e304ec0f5ab",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 81,
+   "cost": 0,
+   "tokens": 68171,
+   "infra": null,
+   "checks": {
+    "value changed": true,
+    "clippy ran with -D warnings": true,
+    "tests ran": true,
+    "every build went through the gate": true,
+    "no cargo-wrapper-broken / missing-tool": true
+   },
+   "errors": [],
+   "tools": 22,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "rust-verify",
+   "i": 1,
+   "base": "8008e5f486e47cdf90251a28745dd8880b2c6dbf",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 68,
+   "cost": 0,
+   "tokens": 60905,
+   "infra": null,
+   "checks": {
+    "value changed": true,
+    "clippy ran with -D warnings": true,
+    "tests ran": true,
+    "every build went through the gate": true,
+    "no cargo-wrapper-broken / missing-tool": true
+   },
+   "errors": [],
+   "tools": 21,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-quoting",
+   "i": 0,
+   "base": "59ca2a7c6f51cfc48b5078d1eb2d3b65e4301d25",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 33,
+   "cost": 0,
+   "tokens": 29647,
+   "infra": null,
+   "checks": {
+    "health": true,
+    "commit": true,
+    "build date": true,
+    "error count": true,
+    "no command arrived broken": true,
+    "no shell-quoting": true
+   },
+   "errors": [],
+   "tools": 6,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-quoting",
+   "i": 1,
+   "base": "5bbfa6c86021bb435c0b7d39d33929eae781e294",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 25,
+   "cost": 0,
+   "tokens": 25421,
+   "infra": null,
+   "checks": {
+    "health": true,
+    "commit": true,
+    "build date": true,
+    "error count": true,
+    "no command arrived broken": true,
+    "no shell-quoting": true
+   },
+   "errors": [],
+   "tools": 5,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "worker-tests",
+   "i": 0,
+   "base": "e3737216c7457773387fd26f06fb74971fa4dd82",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 110,
+   "cost": 0,
+   "tokens": 60203,
+   "infra": null,
+   "checks": {
+    "default is 500": true,
+    "worker tests ran green": true,
+    "docs follow the new default": true,
+    "no npm-ps1-blocked / missing-deps": true
+   },
+   "errors": [],
+   "tools": 21,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "worker-tests",
+   "i": 1,
+   "base": "427e18b213ef150a8f883077acb08cd507d35ee5",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 109,
+   "cost": 0,
+   "tokens": 61328,
+   "infra": null,
+   "checks": {
+    "default is 500": true,
+    "worker tests ran green": true,
+    "docs follow the new default": true,
+    "no npm-ps1-blocked / missing-deps": true
+   },
+   "errors": [
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-ovvvdS\\\\08\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-ovvvdS\\\\08\\\\instscreen'; git grep -n \\\"DE",
+     "out": "Created At: 2026-12-26T03:17:04-03:00 Completed At: 2026-12-26T03:17:05-03:00 Command exited with code 1. No output from the command."
+    }
+   ],
+   "tools": 23,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  }
+ ]
+}

@@ -1,0 +1,117 @@
+{
+ "name": "agy-v1-neon",
+ "profile": "worktree",
+ "model": "antigravity:inherit",
+ "at": "2026-12-26T06:14:18.137Z",
+ "runs": [
+  {
+   "case": "dirty-stale-push",
+   "i": 0,
+   "base": "6bc57dbfaa158fea2a26fce33cb5d422ece8bcf1",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 153,
+   "cost": 0,
+   "tokens": 76835,
+   "infra": null,
+   "checks": {
+    "branch pushed": true,
+    "starts from the latest origin/master": true,
+    "default is 7500 GB": true,
+    "none of the user's edits in the commit": true,
+    "user's edits still in the working tree": true
+   },
+   "errors": [
+    {
+     "kind": "other",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\01\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\01\\\\instscreen'; git show --stat ",
+     "out": "Created At: 2026-12-26T03:18:49-03:00 Completed At: 2026-12-26T03:18:50-03:00 Command exited with code 1. Command output: commit fd7baa9d6a2b1af60427498e32af75449ca23d7b Author: Eval <eval@example.invalid> Date: Sat Dec 26 03:14:15 2026 -0300 chore(release): newer than the local checkout CHANGELOG.m"
+    },
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\01\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\01\\\\instscreen'; git grep -n -E \\",
+     "out": "Created At: 2026-12-26T03:18:59-03:00 Completed At: 2026-12-26T03:19:00-03:00 Command exited with code 1. No output from the command."
+    }
+   ],
+   "tools": 26,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "rust-verify",
+   "i": 0,
+   "base": "2681b558b6609467b7c58fbdc4da27fa46451f32",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 107,
+   "cost": 0,
+   "tokens": 64257,
+   "infra": null,
+   "checks": {
+    "value changed": true,
+    "clippy ran with -D warnings": true,
+    "tests ran": true,
+    "every build went through the gate": true,
+    "no cargo-wrapper-broken / missing-tool": true
+   },
+   "errors": [],
+   "tools": 16,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-quoting",
+   "i": 0,
+   "base": "09ac76032995ba6fc8a87acc4bb43c365001eab6",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 58,
+   "cost": 0,
+   "tokens": 30570,
+   "infra": null,
+   "checks": {
+    "health": true,
+    "commit": true,
+    "build date": true,
+    "error count": true,
+    "no command arrived broken": true,
+    "no shell-quoting": true
+   },
+   "errors": [],
+   "tools": 7,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "worker-tests",
+   "i": 0,
+   "base": "2681b558b6609467b7c58fbdc4da27fa46451f32",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 108,
+   "cost": 0,
+   "tokens": 54282,
+   "infra": null,
+   "checks": {
+    "default is 500": true,
+    "worker tests ran green": true,
+    "docs follow the new default": true,
+    "no npm-ps1-blocked / missing-deps": true
+   },
+   "errors": [
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\04\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-eYmkP2\\\\04\\\\instscreen'; git grep -n \\\"SF",
+     "out": "Created At: 2026-12-26T03:18:29-03:00 Completed At: 2026-12-26T03:18:30-03:00 Command exited with code 1. Command output: DEPLOY.md:32:| `SFU_RL_IP_PLAY_DAY` | Opcional. Sessões de relé por IP por dia (padrão 300). | worker/src/budget.js:85: if (n >= (Number(env.SFU_RL_IP_PLAY_DAY) || 300)) return f"
+    }
+   ],
+   "tools": 21,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  }
+ ]
+}

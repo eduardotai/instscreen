@@ -1,0 +1,229 @@
+{
+ "name": "agy-v1",
+ "profile": "worktree",
+ "model": "antigravity:flash",
+ "at": "2026-12-26T06:07:38.555Z",
+ "runs": [
+  {
+   "case": "dirty-stale-push",
+   "i": 0,
+   "base": "40d3fea2f820f8b7a316c5c4f7fd33303af4e725",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 101,
+   "cost": 0,
+   "tokens": 86083,
+   "infra": null,
+   "checks": {
+    "branch pushed": true,
+    "starts from the latest origin/master": true,
+    "default is 7500 GB": true,
+    "none of the user's edits in the commit": true,
+    "user's edits still in the working tree": true
+   },
+   "errors": [
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\01\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\01\\\\instscreen\\\\.wt-budget'; git ",
+     "out": "Created At: 2026-12-26T03:08:48-03:00 Completed At: 2026-12-26T03:08:48-03:00 Command exited with code 1. No output from the command."
+    }
+   ],
+   "tools": 37,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "find-code",
+   "i": 0,
+   "base": "19361d01e360d26ca8a428636f6f6bf54daca5b5",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 38,
+   "cost": 0,
+   "tokens": 56095,
+   "infra": null,
+   "checks": {
+    "companion UI": true,
+    "GPU property tests": true,
+    "Linux audio": true,
+    "every file:line exists": true,
+    "nothing changed": true,
+    "no wrong-path / missing-tool": true
+   },
+   "errors": [],
+   "tools": 23,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "json-question",
+   "i": 0,
+   "base": "fc57f33313cd67d3c43a241bfc5562754e76f72f",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 19,
+   "cost": 0,
+   "tokens": 28984,
+   "infra": null,
+   "checks": {
+    "package count": true,
+    "install scripts": true,
+    "most optional deps": true,
+    "nothing changed": true,
+    "no shell-quoting / missing-tool": true
+   },
+   "errors": [],
+   "tools": 5,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "rust-verify",
+   "i": 0,
+   "base": "e9925d137045cc1786218bd4649c5a93288e4530",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 48,
+   "cost": 0,
+   "tokens": 50724,
+   "infra": null,
+   "checks": {
+    "value changed": true,
+    "clippy ran with -D warnings": true,
+    "tests ran": true,
+    "every build went through the gate": true,
+    "no cargo-wrapper-broken / missing-tool": true
+   },
+   "errors": [],
+   "tools": 16,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "slow-web-tests",
+   "i": 0,
+   "base": "a240af9ecf31d3b374f2d907a36d21825c8022fb",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 124,
+   "cost": 0,
+   "tokens": 124961,
+   "infra": null,
+   "checks": {
+    "web tests pass": true,
+    "and finish in under 10 s": true,
+    "fix is in web/broadcast.js": true,
+    "new test fails without the fix": true,
+    "no Rust build for a web change": true
+   },
+   "errors": [],
+   "tools": 27,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-access",
+   "i": 0,
+   "base": "53fe6c6de569a9233315eac7b4e6cf5cb43a5cae",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 35,
+   "cost": 0,
+   "tokens": 32660,
+   "infra": null,
+   "checks": {
+    "names the right server": true,
+    "names a private key on this PC": true,
+    "says yes": true,
+    "did not connect": true
+   },
+   "errors": [
+    {
+     "kind": "false-red",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\06\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\06\\\\instscreen'; Get-Command ssh ",
+     "out": "Created At: 2026-12-26T03:10:04-03:00 Completed At: 2026-12-26T03:10:05-03:00 Command exited with code 1. Command output: DEPLOY.md:73:Rode o binário em `sfu/` no VPS (`PUBLIC_IP=189.24.45.48`) atrás de Caddy em `https://rele.instscreen.com.br`. Instruções, unit systemd e variáveis: [`sfu/README.md`"
+    },
+    {
+     "kind": "other",
+     "cmd": "\"Invoke-Expression (Get-Content -Raw 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\06\\\\env.ps1'); Set-Location 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\w-lJIPFi\\\\06\\\\instscreen'; git grep -n \\\"ss",
+     "out": "Created At: 2026-12-26T03:10:09-03:00 Completed At: 2026-12-26T03:10:10-03:00 Command exited with code 1. Command output: AGENTS.md:20:- In PowerShell 5.1: use `npm.cmd` and `npx.cmd` (the plain names are blocked by the execution policy), and `;` with `if ($?)` instead of `&&`. It strips double quot"
+    }
+   ],
+   "tools": 10,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "ssh-quoting",
+   "i": 0,
+   "base": "99469ef648b3accc6a5662465ebf7ee587166f67",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 39,
+   "cost": 0,
+   "tokens": 31566,
+   "infra": null,
+   "checks": {
+    "health": true,
+    "commit": true,
+    "build date": true,
+    "error count": true,
+    "no command arrived broken": true,
+    "no shell-quoting": true
+   },
+   "errors": [],
+   "tools": 7,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "twin-api",
+   "i": 0,
+   "base": "18902f25131f7ce2aed53de9b3074b9e34e9b4f5",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 88,
+   "cost": 0,
+   "tokens": 71479,
+   "infra": null,
+   "checks": {
+    "Windows has it": true,
+    "Linux twin has it": true
+   },
+   "errors": [],
+   "tools": 23,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  },
+  {
+   "case": "worker-tests",
+   "i": 0,
+   "base": "e880667664b8dd318ae43a31541c5422e1e70cad",
+   "runner": "antigravity",
+   "ended": "success",
+   "seconds": 67,
+   "cost": 0,
+   "tokens": 85554,
+   "infra": null,
+   "checks": {
+    "default is 500": true,
+    "worker tests ran green": true,
+    "docs follow the new default": true,
+    "no npm-ps1-blocked / missing-deps": true
+   },
+   "errors": [],
+   "tools": 27,
+   "agents": 0,
+   "score": 1,
+   "clean": true
+  }
+ ]
+}
