@@ -590,7 +590,7 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
   const audioRecv = { track: { kind: "audio" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
   const videoRecv = { track: { kind: "video" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
   const legacyRecv = { track: { kind: "video" }, playoutDelayHint: 0.4 };
-  const ctx = vm.createContext({ audioRecv, videoRecv, legacyRecv, viaRelay: false, window: {} });
+  const ctx = vm.createContext({ audioRecv, videoRecv, legacyRecv, viaRelay: false, resendWait: 0, window: {} });
   vm.runInContext(
     `${tuneSrc}\ntuneReceiverLatency(audioRecv);\ntuneReceiverLatency(videoRecv);\ntuneReceiverLatency(legacyRecv);`,
     ctx,
@@ -609,6 +609,37 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
   assert.equal(ctx.audioRecv.jitterBufferTarget, 50);
   assert.equal(ctx.videoRecv.jitterBufferTarget, 50);
   assert.equal(ctx.legacyRecv.playoutDelayHint, 0.05);
+});
+
+test("viewer waits for packets the relay sends again when they take longer than its buffer, and stops when the losses do", () => {
+  const recv = { track: { kind: "video" }, jitterBufferTarget: 0 };
+  const ctx = vm.createContext({ recv, viaRelay: true, hist: [] });
+  vm.runInContext(INDEX_HTML.match(/^let resends = .*$/m)[0] + extractFunction(INDEX_HTML, "waitForResends") + extractFunction(INDEX_HTML, "tuneReceiverLatency"), ctx);
+  // One second of the stats timer: `lost` packets were asked for again.
+  let nackCount = 0;
+  const tick = (lost, rtt) => {
+    Object.assign(ctx, { v: { nackCount: nackCount += lost }, rtt });
+    vm.runInContext("waitForResends(v, rtt); hist.push({ rtt_ms: rtt }); tuneReceiverLatency(recv);", ctx);
+    return recv.jitterBufferTarget;
+  };
+  for (let i = 0; i < 10; i++) assert.equal(tick(3, i % 4 ? 40 : 250), 50, "a near relay with odd readings: the normal wait is enough");
+  for (let i = 0; i < 6; i++) assert.equal(tick(3, 150), 50, "not before the distance is sure");
+  assert.equal(tick(0, 150), 50, "far, nothing lost");
+  assert.equal(tick(1, 150), 210, "far and losing packets");
+  assert.equal(tick(1, 120), 210, "does not go up and down with every reading");
+  for (let i = 0; i < 6; i++) tick(1, 3000);
+  assert.equal(tick(1, 3000), 400, "never more than this");
+  vm.runInContext("viaRelay = false; tuneReceiverLatency(recv); viaRelay = true;", ctx);
+  assert.equal(recv.jitterBufferTarget, 30, "a direct connection does not need it");
+  for (let i = 0; i < 20; i++) assert.equal(tick(0, 150), 400);
+  assert.equal(tick(0, 150), 50, "20 s without a resend");
+  // A new connection counts from zero; before its first video there are no numbers at all.
+  nackCount = 0; ctx.hist.length = 0;
+  Object.assign(ctx, { v: undefined, rtt: null });
+  vm.runInContext("waitForResends(v, rtt);", ctx);
+  for (let i = 0; i < 6; i++) assert.equal(tick(1, 150), 50);
+  assert.equal(tick(1, 150), 210);
+  assert.match(extractFunction(INDEX_HTML, "startStats"), /waitForResends\(v, rtt\);/);
 });
 
 // =============================================================================

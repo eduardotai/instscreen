@@ -749,6 +749,7 @@ const ON_LAN = !ROOM && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d+)+$/.test(l
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
 let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, restartTries = 0;
+let resends = 0, resendWait = 0, calmTicks = 0;
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
 
 // Same id across reconnects and reloads of this tab, so coming back is not a second viewer.
@@ -865,7 +866,7 @@ function tuneReceiverLatency(receiver) {
   if (!receiver) return;
   const isAudio = receiver.track && receiver.track.kind === "audio";
   const relay = typeof viaRelay !== "undefined" && viaRelay;
-  const targetMs = relay ? 50 : (isAudio ? 40 : 30);
+  const targetMs = relay ? Math.max(50, resendWait) : (isAudio ? 40 : 30);
   const hintSec = targetMs / 1000;
   try {
     if ("jitterBufferTarget" in receiver) {
@@ -874,6 +875,18 @@ function tuneReceiverLatency(receiver) {
       receiver.playoutDelayHint = hintSec;
     }
   } catch {}
+}
+
+// A lost packet that the relay sends again arrives a round trip later. When that is longer than the
+// buffer waits, every loss freezes the picture: then wait long enough, until 20 s pass without a resend.
+// Single readings of the round trip can be far too high, so the lowest of the last seconds counts.
+function waitForResends(v, rtt) {
+  const n = (v && v.nackCount) || 0, far = Math.min(rtt, ...hist.slice(-6).map(x => x.rtt_ms));
+  if (n > resends && far > 100 && hist.length >= 6) {
+    resendWait = Math.max(resendWait, Math.min(400, Math.round(far) + 60));
+    calmTicks = 0;
+  } else if (++calmTicks > 20) resendWait = 0;
+  resends = n;
 }
 
 function attachRemoteTrack(ms, e, worker) {
@@ -1184,6 +1197,7 @@ function startStats() {
     const now = performance.now();
     const kbps = prev && v ? (v.bytesReceived - prev.bytes) * 8 / (now - prev.t) : 0;
     const rtt = pair && pair.currentRoundTripTime != null ? pair.currentRoundTripTime * 1000 : null;
+    waitForResends(v, rtt);
     const jb = v && v.jitterBufferEmittedCount ? v.jitterBufferDelay / v.jitterBufferEmittedCount * 1000 : 0;
     const dec = v && v.framesDecoded ? v.totalDecodeTime / v.framesDecoded * 1000 : 0;
     const lost = v ? v.packetsLost / Math.max(1, v.packetsLost + v.packetsReceived) * 100 : 0;
