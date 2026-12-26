@@ -1261,7 +1261,7 @@ fn _assert_send(_: Sender<Cmd>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::widgets::{redact, signal_level};
+    use super::widgets::redact;
 
     #[test]
     fn logs_never_carry_the_token() {
@@ -1275,15 +1275,6 @@ mod tests {
             redact("http://192.168.0.2:8787/"),
             "http://192.168.0.2:8787/"
         );
-    }
-
-    #[test]
-    fn signal_levels() {
-        assert_eq!(signal_level(false, Some(10), None), 0);
-        assert_eq!(signal_level(true, Some(300), None), 1);
-        assert_eq!(signal_level(true, Some(10), Some(8.0)), 1);
-        assert_eq!(signal_level(true, Some(150), Some(0.0)), 2);
-        assert_eq!(signal_level(true, Some(20), Some(0.2)), 3);
     }
 
     #[test]

@@ -609,20 +609,6 @@ pub(crate) unsafe fn open_device(
 }
 
 #[cfg(test)]
-mod device_tests {
-    #[test]
-    fn endpoints_have_ids_and_names() {
-        for render in [false, true] {
-            let list = super::endpoints(render);
-            assert!(
-                list.iter()
-                    .all(|(id, name)| !id.is_empty() && !name.is_empty())
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 mod isolation_tests {
     use super::*;
 

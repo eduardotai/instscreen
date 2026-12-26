@@ -33,16 +33,6 @@ mod capture;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/capture.rs"]
 mod capture;
-#[cfg(windows)]
-mod clip;
-#[cfg(target_os = "linux")]
-#[path = "platform/linux/clip.rs"]
-mod clip;
-#[cfg(windows)]
-mod clipboard_img;
-#[cfg(target_os = "linux")]
-#[path = "platform/linux/clipboard_img.rs"]
-mod clipboard_img;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/ctl.rs"]
 mod ctl;
@@ -56,9 +46,6 @@ mod encoder;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/encoder.rs"]
 mod encoder;
-#[cfg(target_os = "linux")]
-#[path = "platform/linux/fileuri.rs"]
-mod fileuri;
 #[cfg(windows)]
 mod gpu;
 #[cfg(target_os = "linux")]
@@ -88,11 +75,6 @@ mod prio;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux/pw.rs"]
 mod pw;
-#[cfg(windows)]
-mod thumb;
-#[cfg(target_os = "linux")]
-#[path = "platform/linux/thumb.rs"]
-mod thumb;
 #[cfg(windows)]
 mod webcam;
 #[cfg(target_os = "linux")]
@@ -499,15 +481,6 @@ fn main() -> Result<()> {
         }
     }
     let args = Args(raw_args);
-    if args.0.first().map(|s| s.as_str()) == Some("thumb") {
-        let Some(p) = args.0.get(1) else {
-            std::process::exit(2);
-        };
-        if thumb::run_helper(std::path::Path::new(p)).is_err() {
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if args.0.first().map(|s| s.as_str()) == Some("loadgen") {
         #[cfg(windows)]
         unsafe {

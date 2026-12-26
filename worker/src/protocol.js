@@ -94,11 +94,6 @@ export function json(data, status = 200, origin) {
   });
 }
 
-export function parseRoomId(pathname) {
-  const m = pathname.match(/^\/r\/([^/]+)$/);
-  return m ? m[1] : null;
-}
-
 /** `/r/:id` or `/r/:id/sfu` — the Worker never sees the fragment key. */
 export function parseRoomPath(pathname) {
   const m = pathname.match(/^\/r\/([^/]+)(?:\/(sfu))?$/);
@@ -155,14 +150,6 @@ export function parseEnvelope(raw) {
 
 export function encodeEnvelope(v, p) {
   return JSON.stringify({ v, p });
-}
-
-export function aadHost(room) {
-  return `instscreen/v3/${room}/h`;
-}
-
-export function aadViewer(room, vid) {
-  return `instscreen/v3/${room}/v/${vid}`;
 }
 
 export function monthKey(d = new Date()) {

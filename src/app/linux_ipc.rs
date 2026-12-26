@@ -1,12 +1,12 @@
-//! Linux integration glue: control socket (`instscreen ctl`), XDG portal shortcuts and the
-//! non-blocking portal file chooser. Everything arrives on channels polled once per frame; the
-//! worker threads call `request_repaint` so a hidden/idle window still wakes up.
+//! Linux integration glue: control socket (`instscreen ctl`) and XDG portal shortcuts.
+//! Everything arrives on channels polled once per frame; the worker threads call `request_repaint`
+//! so a hidden/idle window still wakes up.
 
 use super::{App, Cmd};
 use crate::capture::{self, Source};
 use crate::config::AudioChoice;
 use crate::ctl::{self, CtlCommand, SharedStatus, StatusSnapshot};
-use crate::portal::{Portal, PortalEvent, PortalStream, ScreencastError};
+use crate::portal::{self, PortalEvent, PortalStream, ScreencastError};
 use eframe::egui;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -53,7 +53,6 @@ pub(super) struct LinuxIpc {
     _ctl: Option<ctl::Server>,
     status: SharedStatus,
     status_at: Instant,
-    _portal: Portal,
     portal_rx: Receiver<PortalEvent>,
     /// Triggers the compositor assigned to our portal shortcuts, `(id, description)`.
     pub(super) triggers: Vec<(String, String)>,
@@ -68,13 +67,12 @@ impl LinuxIpc {
         }
         let (tx, portal_rx) = channel();
         let c = ctx.clone();
-        let portal = Portal::start(tx, move || c.request_repaint());
+        portal::start_shortcuts(tx, move || c.request_repaint());
         Self {
             ctl_rx: early.rx,
             _ctl: early.server,
             status: early.status,
             status_at: Instant::now() - Duration::from_secs(1),
-            _portal: portal,
             portal_rx,
             triggers: vec![],
             unavailable: None,
