@@ -279,17 +279,21 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// registerInterceptors is webrtc.RegisterDefaultInterceptors with a faster NACK than pion's
-// 100 ms default while keeping a 600 ms recovery window (15 × 40 ms) for 100–200 ms RTT links.
+// registerInterceptors is webrtc.RegisterDefaultInterceptors with a fast 10 ms NACK tick (vs
+// pion's 100 ms default) and 2048-packet history buffers so single-packet losses on the host->SFU
+// leg recover inside the viewer's jitter buffer instead of stalling into a PLI freeze.
 func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry) error {
 	generator, err := nack.NewGeneratorInterceptor(
-		nack.GeneratorInterval(40*time.Millisecond),
-		nack.GeneratorMaxNacksPerPacket(15),
+		nack.GeneratorInterval(10*time.Millisecond),
+		nack.GeneratorMaxNacksPerPacket(30),
+		nack.GeneratorSize(2048),
 	)
 	if err != nil {
 		return err
 	}
-	responder, err := nack.NewResponderInterceptor()
+	responder, err := nack.NewResponderInterceptor(
+		nack.ResponderSize(2048),
+	)
 	if err != nil {
 		return err
 	}

@@ -71,8 +71,9 @@ pub struct Converter {
 }
 
 /// Pool of NV12 textures; slots are only reused once `Arc::strong_count == 1` (neither the
-/// encoder queue, the in-flight MFT, nor the heartbeat still references it).
-const RING: usize = 12;
+/// encoder queue, the in-flight MFT, nor the heartbeat still references it). Sized above
+/// `last (1) + tx (2) + ready_frames (2) + in_flight (8) = 13` so capture never starves.
+const RING: usize = 16;
 
 impl Converter {
     pub fn new(gpu: &Gpu, in_w: u32, in_h: u32, out_w: u32, out_h: u32, fps: u32) -> Result<Self> {

@@ -853,18 +853,19 @@ function mintedFromRelay(res) {
 }
 
 // Tight, non-zero jitter buffer target. Setting 0 starves Chromium's audio NetEQ (stuttering)
-// and forces video render_immediately (freezes on minor jitter or NACK/RTX). 40 ms audio / 30 ms
-// video matches the native app's cushion while preventing Chromium's default 100–400 ms bloat.
+// and forces video render_immediately (freezes on minor jitter or NACK/RTX). Direct P2P uses
+// 40 ms audio / 30 ms video; the 2-hop SFU relay uses 50 ms so single-packet NACK/RTX recovers
+// cleanly inside the buffer without adding latency past A/V sync.
 function tuneReceiverLatency(receiver) {
   if (!receiver) return;
   const isAudio = receiver.track && receiver.track.kind === "audio";
-  const targetMs = isAudio ? 40 : 30;
+  const relay = typeof viaRelay !== "undefined" && viaRelay;
+  const targetMs = relay ? 50 : (isAudio ? 40 : 30);
   const hintSec = targetMs / 1000;
   try {
-    if ("jitterBufferTarget" in receiver && receiver.jitterBufferTarget !== targetMs) {
-      receiver.jitterBufferTarget = targetMs;
-    }
-    if ("playoutDelayHint" in receiver && receiver.playoutDelayHint !== hintSec) {
+    if ("jitterBufferTarget" in receiver) {
+      if (receiver.jitterBufferTarget !== targetMs) receiver.jitterBufferTarget = targetMs;
+    } else if ("playoutDelayHint" in receiver && receiver.playoutDelayHint !== hintSec) {
       receiver.playoutDelayHint = hintSec;
     }
   } catch {}

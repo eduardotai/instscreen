@@ -373,19 +373,22 @@ impl Mft {
                     var_u32(eAVEncCommonRateControlMode_CBR.0 as u32),
                 );
                 set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(cfg.bitrate));
-                // Cap burst size and VBV buffer (~125 ms) so IDR keyframes don't bloat into
-                // 150 KB+ bursts that overwhelm routers/SFU over the internet.
+                // Cap burst size and VBV buffer (~250 ms) so IDR keyframes don't starve CBR rate
+                // control into skipping frames while BurstPacer smooths the wire bursts.
                 set_codec(
                     c,
                     &CODECAPI_AVEncCommonMaxBitRate,
-                    var_u32(cfg.bitrate.saturating_mul(11) / 10),
+                    var_u32(cfg.bitrate.saturating_mul(6) / 5),
                 );
                 set_codec(
                     c,
                     &CODECAPI_AVEncCommonBufferSize,
-                    var_u32((cfg.bitrate / 64).max(49_152)),
+                    var_u32((cfg.bitrate / 32).max(98_304)),
                 );
-                set_codec(c, &CODECAPI_AVEncMPVGOPSize, var_u32(fps * 2));
+                // 5 s GOP: cuts unrequested periodic IDR bursts 2.5× (720/hr vs 1,800/hr) while
+                // keeping keyframes inside the 5–30 s Instant Replay buffer; new viewers and
+                // packet losses still get immediate IDRs via PLI/FIR.
+                set_codec(c, &CODECAPI_AVEncMPVGOPSize, var_u32(fps * 5));
                 set_codec(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0u32));
                 set_codec(
                     c,
@@ -507,12 +510,12 @@ impl Mft {
                                 set_codec(
                                     c,
                                     &CODECAPI_AVEncCommonMaxBitRate,
-                                    var_u32(b.saturating_mul(11) / 10),
+                                    var_u32(b.saturating_mul(6) / 5),
                                 );
                                 set_codec(
                                     c,
                                     &CODECAPI_AVEncCommonBufferSize,
-                                    var_u32((b / 64).max(49_152)),
+                                    var_u32((b / 32).max(98_304)),
                                 );
                             }
                             if p.keyframe {

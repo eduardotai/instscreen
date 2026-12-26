@@ -590,14 +590,26 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
 
   const audioRecv = { track: { kind: "audio" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
   const videoRecv = { track: { kind: "video" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
-  const ctx = vm.createContext({ audioRecv, videoRecv, window: {} });
-  vm.runInContext(`${tuneSrc}\ntuneReceiverLatency(audioRecv);\ntuneReceiverLatency(videoRecv);`, ctx);
-  // Small, non-zero cushion: avoids NetEQ 0 ms audio stutter and video NACK/RTX freezes while
-  // capping Chromium's default 100-400 ms buffering.
+  const legacyRecv = { track: { kind: "video" }, playoutDelayHint: 0.4 };
+  const ctx = vm.createContext({ audioRecv, videoRecv, legacyRecv, viaRelay: false, window: {} });
+  vm.runInContext(
+    `${tuneSrc}\ntuneReceiverLatency(audioRecv);\ntuneReceiverLatency(videoRecv);\ntuneReceiverLatency(legacyRecv);`,
+    ctx,
+  );
+  // Direct P2P: 40 ms audio / 30 ms video, setting jitterBufferTarget without fighting playoutDelayHint.
   assert.equal(ctx.audioRecv.jitterBufferTarget, 40);
-  assert.equal(ctx.audioRecv.playoutDelayHint, 0.04);
+  assert.equal(ctx.audioRecv.playoutDelayHint, 0.4);
   assert.equal(ctx.videoRecv.jitterBufferTarget, 30);
-  assert.equal(ctx.videoRecv.playoutDelayHint, 0.03);
+  assert.equal(ctx.videoRecv.playoutDelayHint, 0.4);
+  // Legacy receivers without jitterBufferTarget still fall back to playoutDelayHint.
+  assert.equal(ctx.legacyRecv.playoutDelayHint, 0.03);
+
+  // SFU relay (2-hop): 50 ms cushion so single-packet NACK/RTX recovers without incrementing freezeCount.
+  ctx.viaRelay = true;
+  vm.runInContext("tuneReceiverLatency(audioRecv); tuneReceiverLatency(videoRecv); tuneReceiverLatency(legacyRecv);", ctx);
+  assert.equal(ctx.audioRecv.jitterBufferTarget, 50);
+  assert.equal(ctx.videoRecv.jitterBufferTarget, 50);
+  assert.equal(ctx.legacyRecv.playoutDelayHint, 0.05);
 });
 
 // =============================================================================

@@ -20,12 +20,14 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 
 /// Minimum per-viewer bitrate; below this a new viewer is refused (CP4, M4.7).
 pub const MIN_KBPS: u32 = 1500;
-/// Cap queued video frames per peer (4 frames ≈ 66 ms at 60 fps) so brief encoder bursts don't
-/// cause spurious delta-frame drops while keeping latency bounded.
-const MAX_QUEUED_VIDEO: usize = 4;
-/// Max unsent bytes / age in str0m's SendQueue before dropping inter-frames to stay low-latency.
-const MAX_SEND_QUEUE_BYTES: usize = 180_000;
+/// Cap queued video frames per peer (8 frames ≈ 133 ms at 60 fps) so brief OS scheduling hiccups
+/// don't drop delta frames and force IDR bursts while staying below Chrome's ~167 ms freeze bar.
+const MAX_QUEUED_VIDEO: usize = 8;
+/// Max unsent packets / age in `BurstPacer` before shedding inter-frames to stay low-latency.
+const MAX_PACER_CONGESTED_PKTS: usize = 192;
 const MAX_SEND_QUEUE_AGE: Duration = Duration::from_millis(100);
+/// Minimum spacing between keyframe requests to the encoder (matches SFU `pliMinInterval`).
+const KEYFRAME_COOLDOWN: Duration = Duration::from_millis(250);
 /// How often the host asks the relay which of its viewers are still there.
 const RELAY_POLL: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
 /// A relay viewer that has not connected this long after getting its session gave up.
@@ -1458,21 +1460,20 @@ pub fn hang_up(rtc: &mut Rtc, relay: bool, sock_map: &[(SocketAddr, Arc<UdpSocke
 
 /// Spreads large video UDP bursts (e.g. 60–120 packet IDR keyframes) across a few milliseconds
 /// so home routers, Wi-Fi, and VPS NICs don't drop packets from instantaneous 4 Gbps bursts.
-/// Small packets (STUN, DTLS, RTCP, NACK, Opus audio <= 500 B) bypass pacing immediately, but the
-/// short tail of a video frame never does: overtaking its own frame looks like packet loss and
-/// makes the receiver NACK packets that are still queued here.
+/// Non-primary-video packets (STUN, DTLS, RTCP, NACK, Opus audio, and video RTX retransmissions)
+/// bypass pacing immediately so loss recovery never waits behind new frames; primary video packets
+/// (including small tail fragments) stay strictly in order.
 struct BurstPacer {
-    queue: VecDeque<(SocketAddr, SocketAddr, Vec<u8>)>,
+    queue: VecDeque<(SocketAddr, SocketAddr, Vec<u8>, Instant)>,
     burst_sent: usize,
     next_slot: Instant,
 }
 
 impl BurstPacer {
-    /// Non-video packets at or below this size (Opus audio, RTCP, NACK, STUN) send immediately.
-    const SMALL_BYTES: usize = 500;
-    /// Large video packets allowed per pacing slot (~115 Mbps peak, ~7 ms for a 90-packet IDR).
-    const BURST_PKTS: usize = 6;
-    const STEP: Duration = Duration::from_micros(500);
+    /// Video packets allowed per 1 ms pacing slot (~38 Mbps steady, ~14 ms for a 60-packet IDR).
+    /// Aligned to Windows' 1 ms timer quantum so wakeups don't double-burst 12 packets at once.
+    const BURST_PKTS: usize = 4;
+    const STEP: Duration = Duration::from_millis(1);
     const MAX_QUEUED: usize = 256;
 
     fn new(now: Instant) -> Self {
@@ -1483,10 +1484,20 @@ impl BurstPacer {
         }
     }
 
-    /// SRTP leaves the RTP header readable: version 2 and the negotiated video payload type.
-    /// RTCP types (200–206) land on 72–78 here, which dynamic payload types never use.
+    /// SRTP leaves the RTP header readable: version 2 and the negotiated primary video PT.
+    /// RTCP types (200–206) land on 72–78 here, and video RTX uses a separate PT, so both bypass.
     fn is_video(data: &[u8], video_pt: Option<u8>) -> bool {
         data.len() > 1 && data[0] >> 6 == 2 && Some(data[1] & 0x7f) == video_pt
+    }
+
+    /// True only when real unsent video packets are actively backed up in the pacer queue.
+    /// Unlike str0m's `NullPacer` `queue_info()` (which is never cleared after `poll_output()`
+    /// drains `SendQueue`), this immediately returns `false` once the queue is empty.
+    fn is_congested(&self, now: Instant) -> bool {
+        self.queue.len() >= MAX_PACER_CONGESTED_PKTS
+            || self.queue.front().is_some_and(|(_, _, _, enqueued)| {
+                now.saturating_duration_since(*enqueued) > MAX_SEND_QUEUE_AGE
+            })
     }
 
     fn send_or_queue(
@@ -1498,7 +1509,7 @@ impl BurstPacer {
         data: Vec<u8>,
         send: &mut impl FnMut(SocketAddr, SocketAddr, &[u8]),
     ) {
-        if data.len() <= Self::SMALL_BYTES && !Self::is_video(&data, video_pt) {
+        if !Self::is_video(&data, video_pt) {
             send(source, dest, &data);
             return;
         }
@@ -1515,11 +1526,11 @@ impl BurstPacer {
         }
         if self.queue.len() >= Self::MAX_QUEUED {
             // Never let pacing accumulate unbounded latency: drain the front immediately.
-            if let Some((s, d, p)) = self.queue.pop_front() {
+            if let Some((s, d, p, _)) = self.queue.pop_front() {
                 send(s, d, &p);
             }
         }
-        self.queue.push_back((source, dest, data));
+        self.queue.push_back((source, dest, data, now));
     }
 
     fn flush_due(&mut self, now: Instant, send: &mut impl FnMut(SocketAddr, SocketAddr, &[u8])) {
@@ -1534,7 +1545,7 @@ impl BurstPacer {
         let budget = slots * Self::BURST_PKTS;
         let mut sent = 0;
         while sent < budget
-            && let Some((s, d, p)) = self.queue.pop_front()
+            && let Some((s, d, p, _)) = self.queue.pop_front()
         {
             send(s, d, &p);
             sent += 1;
@@ -1698,10 +1709,7 @@ fn run_peer(
         if disconnected_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(4)) {
             bail!("conexão perdida");
         }
-        if connected
-            && last_kf.elapsed() > Duration::from_millis(500)
-            && needs_kf.swap(false, Relaxed)
-        {
+        if connected && last_kf.elapsed() >= KEYFRAME_COOLDOWN && needs_kf.swap(false, Relaxed) {
             last_kf = Instant::now();
             on_keyframe();
         }
@@ -1753,19 +1761,11 @@ fn run_peer(
                     Msg::Video(data, t, keyframe) => {
                         queued_video.fetch_sub(1, Relaxed);
                         if let (true, Some((mid, pt))) = (connected, video) {
-                            // Guard against SendQueue bufferbloat: str0m's SendQueue is unbounded,
-                            // so if unsent packets exceed 100 ms or 180 KB, shed inter-frames and
-                            // wait for a fresh keyframe once the queue drains.
-                            let congested = rtc
-                                .direct_api()
-                                .stream_tx_by_mid(mid, None)
-                                .and_then(|s| s.queue_info())
-                                .is_some_and(|q| {
-                                    q.byte_size() > MAX_SEND_QUEUE_BYTES
-                                        || q.first_unsent().is_some_and(|t0| {
-                                            now.saturating_duration_since(t0) > MAX_SEND_QUEUE_AGE
-                                        })
-                                });
+                            // Guard against real wire backlog: check live `BurstPacer` state, NOT
+                            // str0m's `NullPacer` `queue_info()` (which stays stale after draining
+                            // `SendQueue` and would falsely shed P-frames after any >100 ms gap or
+                            // >180 KB IDR).
+                            let congested = pacer.is_congested(now);
                             let (send_now, req_kf) =
                                 shed_video_frame(congested, keyframe, &mut awaiting_kf);
                             if req_kf {
@@ -2646,8 +2646,9 @@ mod tests {
     }
 
     #[test]
-    fn burst_pacer_sends_small_immediately_and_paces_idr_bursts() {
+    fn burst_pacer_bypasses_audio_and_rtx_and_paces_idr_bursts() {
         const PT: u8 = 108;
+        const RTX_PT: u8 = 109;
         let t0 = Instant::now();
         let mut p = BurstPacer::new(t0);
         let sa: SocketAddr = "127.0.0.1:1".parse().unwrap();
@@ -2671,13 +2672,15 @@ mod tests {
         assert_eq!(sent.borrow().len(), BurstPacer::BURST_PKTS);
         assert!(p.next_due().is_some());
 
-        // Audio arriving while video is queued bypasses pacing immediately.
+        // Audio AND full-size video RTX retransmissions bypass pacing immediately.
         p.send_or_queue(t0, Some(PT), sa, sa, pkt(111, 0, 120), &mut emit);
         assert_eq!(sent.borrow().last().copied(), Some((111, 0)));
+        p.send_or_queue(t0, Some(PT), sa, sa, pkt(RTX_PT, 7, 1200), &mut emit);
+        assert_eq!(sent.borrow().last().copied(), Some((RTX_PT, 7)));
 
         // Advance time until all queued video packets drain, still in order.
         while let Some(due) = p.next_due() {
-            assert!(due <= t0 + Duration::from_millis(5));
+            assert!(due <= t0 + Duration::from_millis(10));
             p.flush_due(due, &mut emit);
         }
         let video: Vec<u8> = sent
@@ -2687,6 +2690,44 @@ mod tests {
             .map(|(_, seq)| *seq)
             .collect();
         assert_eq!(video, (0..18).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn burst_pacer_congestion_clears_after_drain_and_ignores_idle_gaps() {
+        const PT: u8 = 108;
+        let t0 = Instant::now();
+        let mut p = BurstPacer::new(t0);
+        let sa: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let pkt = |seq: u8| {
+            let mut v = vec![0u8; 1200];
+            v[..3].copy_from_slice(&[0x80, PT, seq]);
+            v
+        };
+        let mut emit = |_: SocketAddr, _: SocketAddr, _: &[u8]| {};
+
+        // Enqueue a large >230 KB burst (200 packets): actively congested while unsent.
+        for i in 0..200u16 {
+            p.send_or_queue(t0, Some(PT), sa, sa, pkt(i as u8), &mut emit);
+        }
+        assert!(p.is_congested(t0));
+
+        // Drain the burst completely.
+        let mut now = t0;
+        while let Some(due) = p.next_due() {
+            now = due;
+            p.flush_due(now, &mut emit);
+        }
+        // Once drained, neither the previous burst size nor a >100 ms idle gap may falsely trip
+        // congestion (regression for str0m NullPacer's stale `queue_info()`).
+        assert!(!p.is_congested(now));
+        assert!(!p.is_congested(now + Duration::from_millis(150)));
+
+        // A genuinely stuck queued packet older than MAX_SEND_QUEUE_AGE DOES trip congestion.
+        for i in 0..(BurstPacer::BURST_PKTS + 1) {
+            p.send_or_queue(now, Some(PT), sa, sa, pkt(i as u8), &mut emit);
+        }
+        assert!(!p.is_congested(now + Duration::from_millis(50)));
+        assert!(p.is_congested(now + MAX_SEND_QUEUE_AGE + Duration::from_millis(1)));
     }
 
     #[test]
