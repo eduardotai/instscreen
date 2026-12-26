@@ -590,7 +590,7 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
   const audioRecv = { track: { kind: "audio" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
   const videoRecv = { track: { kind: "video" }, jitterBufferTarget: 200, playoutDelayHint: 0.4 };
   const legacyRecv = { track: { kind: "video" }, playoutDelayHint: 0.4 };
-  const ctx = vm.createContext({ audioRecv, videoRecv, legacyRecv, viaRelay: false, window: {} });
+  const ctx = vm.createContext({ audioRecv, videoRecv, legacyRecv, viaRelay: false, resendWait: 0, window: {} });
   vm.runInContext(
     `${tuneSrc}\ntuneReceiverLatency(audioRecv);\ntuneReceiverLatency(videoRecv);\ntuneReceiverLatency(legacyRecv);`,
     ctx,
@@ -609,6 +609,37 @@ test("viewer tunes jitter buffer on P2P and SFU tracks so audio does not lag vid
   assert.equal(ctx.audioRecv.jitterBufferTarget, 50);
   assert.equal(ctx.videoRecv.jitterBufferTarget, 50);
   assert.equal(ctx.legacyRecv.playoutDelayHint, 0.05);
+});
+
+test("viewer waits for packets the relay sends again when they take longer than its buffer, and stops when the losses do", () => {
+  const recv = { track: { kind: "video" }, jitterBufferTarget: 0 };
+  const ctx = vm.createContext({ recv, viaRelay: true, hist: [] });
+  vm.runInContext(INDEX_HTML.match(/^let resends = .*$/m)[0] + extractFunction(INDEX_HTML, "waitForResends") + extractFunction(INDEX_HTML, "tuneReceiverLatency"), ctx);
+  // One second of the stats timer: `lost` packets were asked for again.
+  let nackCount = 0;
+  const tick = (lost, rtt) => {
+    Object.assign(ctx, { v: { nackCount: nackCount += lost }, rtt });
+    vm.runInContext("waitForResends(v, rtt); hist.push({ rtt_ms: rtt }); tuneReceiverLatency(recv);", ctx);
+    return recv.jitterBufferTarget;
+  };
+  for (let i = 0; i < 10; i++) assert.equal(tick(3, i % 4 ? 40 : 250), 50, "a near relay with odd readings: the normal wait is enough");
+  for (let i = 0; i < 6; i++) assert.equal(tick(3, 150), 50, "not before the distance is sure");
+  assert.equal(tick(0, 150), 50, "far, nothing lost");
+  assert.equal(tick(1, 150), 210, "far and losing packets");
+  assert.equal(tick(1, 120), 210, "does not go up and down with every reading");
+  for (let i = 0; i < 6; i++) tick(1, 3000);
+  assert.equal(tick(1, 3000), 400, "never more than this");
+  vm.runInContext("viaRelay = false; tuneReceiverLatency(recv); viaRelay = true;", ctx);
+  assert.equal(recv.jitterBufferTarget, 30, "a direct connection does not need it");
+  for (let i = 0; i < 20; i++) assert.equal(tick(0, 150), 400);
+  assert.equal(tick(0, 150), 50, "20 s without a resend");
+  // A new connection counts from zero; before its first video there are no numbers at all.
+  nackCount = 0; ctx.hist.length = 0;
+  Object.assign(ctx, { v: undefined, rtt: null });
+  vm.runInContext("waitForResends(v, rtt);", ctx);
+  for (let i = 0; i < 6; i++) assert.equal(tick(1, 150), 50);
+  assert.equal(tick(1, 150), 210);
+  assert.match(extractFunction(INDEX_HTML, "startStats"), /waitForResends\(v, rtt\);/);
 });
 
 // =============================================================================
@@ -1473,6 +1504,13 @@ test("relay goodbye brings the viewer back at once, and an old connection's good
   assert.equal(ctx.direct, 2);
 });
 
+test("viewer page: the live dot over the video animates without repainting", () => {
+  const frames = INDEX_HTML.match(/^@keyframes pulse\{(.*)\}$/m)[1];
+  for (const [, prop] of frames.matchAll(/([\w-]+):/g)) assert.ok(["transform", "opacity"].includes(prop), prop);
+  assert.match(INDEX_HTML, /^\.pill i::after\{.*animation:pulse /m);
+  assert.match(INDEX_HTML, /^@media \(prefers-reduced-motion:reduce\)\{\.pill i::after,\.spinner\{animation:none\}\}$/m);
+});
+
 test("viewer page skips STUN only when opened at a local network address", () => {
   const line = INDEX_HTML.match(/^const ON_LAN = .*$/m)[0].replace("const ON_LAN =", "");
   const onLan = (url, ROOM = null) => vm.runInNewContext(line, { ROOM, location: new URL(url) });
@@ -1481,6 +1519,25 @@ test("viewer page skips STUN only when opened at a local network address", () =>
     "[fe80::1]", "[fd00::1]", "10.example.org", "192.168.0.9.example.org", "instscreen.com.br"]) assert.equal(onLan(`http://${h}:8787/`), false, h);
   assert.equal(onLan("http://192.168.0.9:8787/", "sala"), false, "internet link");
   assert.match(extractFunction(INDEX_HTML, "connect"), /iceServers: ON_LAN \? \[\] : ICE/);
+});
+
+test("viewer page makes its slow first connection while the name is typed", () => {
+  const from = INDEX_HTML.indexOf("if (!TOKEN) {"), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("joinForm").onsubmit', from));
+  const open = (hash, RTCPeerConnection) => {
+    const P = new URLSearchParams(hash), timers = [], out = { joined: 0 }, el = {};
+    vm.runInNewContext(code, { P, TOKEN: P.get("k"), $: () => el, localStorage: { getItem: () => "" }, RTCPeerConnection,
+      setTimeout: f => timers.push(f), connect: () => out.joined++, fail: () => {} });
+    timers.forEach(f => f());
+    return out;
+  };
+  let made = 0, closed = 0;
+  class Pc { constructor() { made++; } close() { closed++; } }
+  assert.equal(open("s=a&k=b", Pc).joined, 0);
+  assert.deepEqual([made, closed], [1, 1]);
+  assert.equal(open("s=a&k=b&n=Ana", Pc).joined, 1, "a link with a name joins at once");
+  open("s=a", Pc);
+  assert.deepEqual([made, closed], [1, 1], "nothing to prepare: it joins at once, or the link is broken");
+  assert.doesNotThrow(() => open("s=a&k=b", undefined), "browser without WebRTC");
 });
 
 test("every page's scripts load together, as in a real browser", async () => {
