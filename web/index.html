@@ -801,6 +801,9 @@ if (!TOKEN) {
     $("video").muted = true;
     $("unmuteBtn").hidden = false;
     connect($("name").value);
+  } else {
+    // The first connection a browser makes can block the page for over a second: spend that while the name is typed.
+    setTimeout(() => { try { new RTCPeerConnection().close(); } catch {} }, 300);
   }
 }
 
