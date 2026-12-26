@@ -63,9 +63,11 @@ func newLateClient(t *testing.T) *lateClient {
 		t.Fatalf("publish: %d %+v", st, res)
 	}
 	answer := asSDP(t, res["sessionDescription"]).SDP
-	port, _ := strconv.Atoi(field(t, answer, `a=candidate:\S+ 1 udp \d+ 127\.0\.0\.1 (\d+) typ host`))
+	const host = `a=candidate:\S+ 1 udp \d+ `
+	ip := net.ParseIP(field(t, answer, host+`([\d.]+) \d+ typ host`))
+	port, _ := strconv.Atoi(field(t, answer, host+`[\d.]+ (\d+) typ host`))
 	return &lateClient{
-		t: t, sfu: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port},
+		t: t, sfu: &net.UDPAddr{IP: ip, Port: port},
 		ufrag: field(t, offer.SDP, `a=ice-ufrag:(\S+)`), pwd: field(t, offer.SDP, `a=ice-pwd:(\S+)`),
 		theirUfrag: field(t, answer, `a=ice-ufrag:(\S+)`), theirs: field(t, answer, `a=ice-pwd:(\S+)`),
 	}
@@ -73,7 +75,7 @@ func newLateClient(t *testing.T) *lateClient {
 
 func (c *lateClient) path(answers bool) *path {
 	c.t.Helper()
-	conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, c.sfu)
+	conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: c.sfu.IP}, c.sfu)
 	if err != nil {
 		c.t.Fatal(err)
 	}
