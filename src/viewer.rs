@@ -87,6 +87,7 @@ pub struct Watch {
     pub stats: Arc<Mutex<WatchStats>>,
     /// 0..1 as f32 bits.
     pub volume: Arc<AtomicU32>,
+    paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -108,6 +109,7 @@ impl Watch {
             frame: Arc::default(),
             stats: Arc::default(),
             volume: Arc::new(AtomicU32::new(volume.to_bits())),
+            paused: Arc::default(),
             stop: Arc::default(),
             thread: None,
         };
@@ -116,6 +118,7 @@ impl Watch {
             frame: w.frame.clone(),
             stats: w.stats.clone(),
             volume: w.volume.clone(),
+            paused: w.paused.clone(),
             stop: w.stop.clone(),
             repaint,
         };
@@ -134,6 +137,11 @@ impl Watch {
     pub fn set_volume(&self, v: f32) {
         self.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
+
+    /// Nobody can see the picture: stop decoding it. Sound, stats and the connection go on.
+    pub fn set_paused(&self, on: bool) {
+        self.paused.store(on, Relaxed);
+    }
 }
 
 impl Drop for Watch {
@@ -150,6 +158,7 @@ struct Ctx {
     frame: Arc<Mutex<Option<Nv12>>>,
     stats: Arc<Mutex<WatchStats>>,
     volume: Arc<AtomicU32>,
+    paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     repaint: Repaint,
 }
@@ -667,16 +676,18 @@ fn run(
     // Set until a keyframe arrives: we join mid-stream, and nothing can be drawn before one.
     let need_kf = Arc::new(AtomicBool::new(true));
     let (mut vtx, vrx) = DecodeQueue::new();
+    let resumed = Arc::new(AtomicBool::new(false));
     let decoder = {
-        let (frame, stats, repaint, need_kf) = (
+        let (frame, stats, repaint, need_kf, resumed) = (
             ctx.frame.clone(),
             ctx.stats.clone(),
             ctx.repaint.clone(),
             need_kf.clone(),
+            resumed.clone(),
         );
         std::thread::Builder::new()
             .name("instscreen-decode".into())
-            .spawn(move || decode_loop(vrx, frame, stats, repaint, need_kf))
+            .spawn(move || decode_loop(vrx, frame, stats, repaint, need_kf, resumed))
             .map_err(|e| (End::Signal(e.to_string()), false))?
     };
     let audio = Playback::start(ctx.volume.clone(), crate::playback::STREAM)
@@ -708,6 +719,8 @@ fn run(
     let mut decoder_dead = false;
     let mut goodbye = false;
     let mut have_picture = false;
+    // The decoder missed frames while paused: it can only go on from a keyframe.
+    let mut skipped = false;
     let mut last_kf = Instant::now() - Duration::from_secs(10);
     let mut bytes = 0u64;
     let mut mark = Instant::now();
@@ -715,6 +728,10 @@ fn run(
         if ctx.stop.load(Relaxed) {
             crate::rtc::hang_up(&mut rtc, sframe, &sock_map);
             break Err((End::Stopped, live));
+        }
+        let paused = ctx.paused.load(Relaxed);
+        if skipped && !paused {
+            need_kf.store(true, Relaxed);
         }
         let timeout = loop {
             let out = match rtc.poll_output() {
@@ -777,9 +794,16 @@ fn run(
                             continue;
                         }
                         last_video = Instant::now();
+                        if paused || (skipped && !key) {
+                            skipped = true;
+                            continue;
+                        }
                         if !decoder_dead {
+                            if skipped {
+                                resumed.store(true, Relaxed);
+                            }
                             match vtx.send(payload, key, last_video) {
-                                Ok(()) => {}
+                                Ok(()) => skipped = false,
                                 Err(TrySendError::Full(_)) => need_kf.store(true, Relaxed),
                                 Err(TrySendError::Disconnected(_)) => {
                                     decoder_dead = true;
@@ -887,6 +911,8 @@ fn run(
         if connected
             && !decoder_dead
             && need_kf.load(Relaxed)
+            // Paused: one picture tells that the stream works, more would be for nothing.
+            && !(paused && have_picture)
             && last_kf.elapsed() > Duration::from_millis(500)
             && let Some(mid) = vmid
             && let Some(mut w) = rtc.writer(mid)
@@ -919,7 +945,8 @@ fn run(
         }
         let wait = timeout
             .saturating_duration_since(now)
-            .min(Duration::from_millis(100));
+            // Paused: notice soon that the picture is wanted again.
+            .min(Duration::from_millis(if paused { 20 } else { 100 }));
         let ok = match rx.recv_timeout(wait) {
             Ok(first) => {
                 let batch_now = Instant::now();
@@ -1066,6 +1093,8 @@ pub fn decode_loop(
     stats: Arc<Mutex<WatchStats>>,
     repaint: Repaint,
     need_kf: Arc<AtomicBool>,
+    // Set with the first frame after a pause: that gap is not a freeze.
+    resumed: Arc<AtomicBool>,
 ) {
     #[cfg(windows)]
     let _com = crate::audio::ComGuard::init();
@@ -1077,6 +1106,10 @@ pub fn decode_loop(
     let mut seen_any = false;
     let mut last_size = (0u32, 0u32);
     for au in rx {
+        if resumed.swap(false, Relaxed) {
+            seen_any = false;
+            (n, mark) = (0, Instant::now());
+        }
         let r = dec.decode(&au, |f| {
             let now = Instant::now();
             let freeze =
@@ -1255,7 +1288,16 @@ mod tests {
             let repaint: Repaint = Arc::new(move || {
                 shown.fetch_add(1, Relaxed);
             });
-            move || decode_loop(frames, Arc::default(), Arc::default(), repaint, need_kf)
+            move || {
+                decode_loop(
+                    frames,
+                    Arc::default(),
+                    Arc::default(),
+                    repaint,
+                    need_kf,
+                    Arc::default(),
+                )
+            }
         });
         let t = Instant::now();
         while shown.load(Relaxed) < 8 {
@@ -1323,6 +1365,7 @@ mod tests {
                 frame: Arc::default(),
                 stats: Arc::default(),
                 volume: Arc::default(),
+                paused: Arc::default(),
                 stop: Arc::default(),
                 repaint: Arc::new(|| {}),
             };
@@ -1345,6 +1388,156 @@ mod tests {
             let want = if relay { End::Goodbye } else { End::Dropped };
             assert_eq!(end, Err((want, !relay)));
         }
+    }
+
+    /// 64x64 H.264 without an encoder: a keyframe of raw blocks (I_PCM), or a frame that repeats
+    /// the previous one.
+    fn tiny_h264(key: bool, frame_num: u32) -> Arc<[u8]> {
+        #[derive(Default)]
+        struct Bits(Vec<bool>);
+        impl Bits {
+            fn u(&mut self, n: u32, v: u32) {
+                self.0.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+            }
+            fn ue(&mut self, v: u32) {
+                let len = (v + 1).ilog2();
+                self.u(len, 0);
+                self.u(len + 1, v + 1);
+            }
+            /// Ends the NAL. Our samples are never 0, so only small headers need no escaping.
+            fn nal(mut self, header: u8) -> Vec<u8> {
+                self.u(1, 1);
+                let bytes = self.0.chunks(8).map(|c| {
+                    let v = c.iter().fold(0, |v, b| v << 1 | u8::from(*b));
+                    v << (8 - c.len())
+                });
+                [0, 0, 0, 1, header].into_iter().chain(bytes).collect()
+            }
+        }
+        let mut slice = Bits::default();
+        slice.ue(0); // first macroblock
+        slice.ue(if key { 7 } else { 5 });
+        slice.ue(0); // PPS
+        slice.u(4, frame_num % 16);
+        if !key {
+            slice.u(3, 0); // default references, sliding window
+            slice.ue(0); // QP delta
+            slice.ue(1); // no deblocking
+            slice.ue(16); // all 16 macroblocks skipped
+            return slice.nal(0x41).into();
+        }
+        slice.ue(0); // idr_pic_id
+        slice.u(2, 0);
+        slice.ue(0);
+        slice.ue(1);
+        for _ in 0..16 {
+            slice.ue(25); // I_PCM
+            while slice.0.len() % 8 != 0 {
+                slice.u(1, 0);
+            }
+            (0..384).for_each(|_| slice.u(8, 128));
+        }
+        let mut sps = Bits::default();
+        sps.u(24, 0x42_C0_1E); // constrained baseline, level 3.0
+        [0, 0, 2, 1].into_iter().for_each(|v| sps.ue(v)); // 4-bit frame_num, no reordering, 1 reference
+        sps.u(1, 0);
+        [3, 3].into_iter().for_each(|v| sps.ue(v)); // 4x4 macroblocks
+        sps.u(4, 0b1100); // progressive, no crop, no VUI
+        let mut pps = Bits::default();
+        [0, 0].into_iter().for_each(|v| pps.ue(v));
+        pps.u(2, 0);
+        [0, 0, 0].into_iter().for_each(|v| pps.ue(v));
+        pps.u(3, 0);
+        [0, 0, 0].into_iter().for_each(|v| pps.ue(v)); // QPs (signed 0)
+        pps.u(3, 0b100); // deblocking set per slice
+        [sps.nal(0x67), pps.nal(0x68), slice.nal(0x65)]
+            .concat()
+            .into()
+    }
+
+    /// A real host and watcher on this machine: a paused watch decodes nothing, stays live, and is
+    /// back with one keyframe.
+    #[test]
+    fn a_paused_watch_does_not_decode_and_comes_back() {
+        let asked = Arc::new(AtomicU32::new(0));
+        let hub = crate::rtc::Hub::new(4000, 0, 5, {
+            let asked = asked.clone();
+            Arc::new(move || {
+                asked.fetch_add(1, Relaxed);
+            })
+        });
+        let http = crate::signal::HttpServer::start(18890, hub.clone(), "tok".into()).unwrap();
+        let feeding = Arc::new(AtomicBool::new(true));
+        let feeder = std::thread::spawn({
+            let (hub, asked, feeding) = (hub.clone(), asked.clone(), feeding.clone());
+            move || {
+                let (mut served, mut n) = (0, 0);
+                while feeding.load(Relaxed) {
+                    let want = asked.load(Relaxed);
+                    let key = want != served;
+                    (served, n) = (want, if key { 0 } else { n + 1 });
+                    hub.send_video(tiny_h264(key, n), crate::rtc::qpc_now_100ns(), key);
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
+        });
+        let link = format!("http://127.0.0.1:{}/#t=tok", http.port);
+        let watch =
+            || Watch::start(&link, "Ana", vec![], String::new(), 0.0, Arc::new(|| {})).unwrap();
+        let until = |what: &str, ok: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !ok() {
+                assert!(t.elapsed() < Duration::from_secs(15), "timeout: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let sleep = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let picture = |w: &Watch| w.frame.lock().unwrap().take().is_some();
+
+        let w = watch();
+        until("first picture", &|| picture(&w));
+        sleep(700); // no request left over from joining
+        w.set_paused(true);
+        sleep(200);
+        picture(&w);
+        let before = asked.load(Relaxed);
+        sleep(700);
+        assert!(!picture(&w), "decoded while paused");
+        assert_eq!(asked.load(Relaxed), before, "asked for a keyframe");
+        assert_eq!(w.phase(), Phase::Live);
+        w.set_paused(false);
+        until("picture after the pause", &|| picture(&w));
+        sleep(700);
+        assert_eq!(asked.load(Relaxed), before + 1, "one keyframe per return");
+        assert!(picture(&w), "goes on");
+        let st = w.stats.lock().unwrap().clone();
+        assert_eq!((st.w, st.h, st.freezes), (64, 64, 0));
+
+        // Minimized and restored in a hurry: every viewer pays for each keyframe.
+        let (before, t) = (asked.load(Relaxed), Instant::now());
+        for i in 0..40 {
+            w.set_paused(i % 2 == 0);
+            sleep(40);
+        }
+        until("picture after the hurry", &|| picture(&w));
+        sleep(600);
+        let most = t.elapsed().as_millis() as u32 / 500 + 1;
+        assert!(asked.load(Relaxed) - before <= most);
+        drop(w);
+
+        // Joined with the window already minimized.
+        let w = watch();
+        w.set_paused(true);
+        until("live", &|| w.phase() == Phase::Live);
+        sleep(700);
+        assert!(!picture(&w));
+        w.set_paused(false);
+        until("first picture after a paused join", &|| picture(&w));
+
+        drop(w);
+        feeding.store(false, Relaxed);
+        feeder.join().unwrap();
+        hub.close_all();
     }
 
     #[test]
