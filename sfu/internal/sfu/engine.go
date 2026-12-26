@@ -20,6 +20,7 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/stun/v3"
+	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -107,6 +108,9 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 
 	e.newAPI = func() *webrtc.API {
 		se := se
+		if n, err := stdnet.NewNet(); err == nil {
+			se.SetNet(goodbyeNet{n})
+		}
 		if cfg.ICELite {
 			se.SetICEBindingRequestHandler(firstPath())
 		}
