@@ -15,7 +15,6 @@ use crate::encoder::MfGuard;
 pub struct Decoder {
     // Field order = drop order: MFT and buffers release BEFORE `_mf` calls MFShutdown().
     mft: IMFTransform,
-    in_sample: Option<(IMFSample, IMFMediaBuffer, u32)>,
     out_sample: Option<(IMFSample, IMFMediaBuffer, u32)>,
     out_size: u32,
     w: u32,
@@ -54,7 +53,6 @@ impl Decoder {
             mft.SetInputType(0, &t, 0)?;
             let mut d = Self {
                 mft,
-                in_sample: None,
                 out_sample: None,
                 out_size: 0,
                 w: 0,
@@ -122,18 +120,13 @@ impl Decoder {
     /// Feeds one access unit; calls `on_frame` for every picture that comes out.
     pub fn decode(&mut self, au: &[u8], mut on_frame: impl FnMut(Nv12)) -> Result<()> {
         unsafe {
+            // Fresh IMFSample/IMFMediaBuffer per AU: CLSID_MSH264DecoderMFT may retain a COM ref
+            // across `ProcessInput` when buffering SPS/PPS or multi-slice AUs, so mutating a
+            // cached input buffer in-place violates Media Foundation's ownership contract.
             let need = (au.len() as u32).max(1);
-            let (sample, buf) = match &self.in_sample {
-                Some((s, b, cap)) if *cap >= need => (s.clone(), b.clone()),
-                _ => {
-                    let cap = need.next_power_of_two().max(64 * 1024);
-                    let b = MFCreateMemoryBuffer(cap)?;
-                    let s = MFCreateSample()?;
-                    s.AddBuffer(&b)?;
-                    self.in_sample = Some((s.clone(), b.clone(), cap));
-                    (s, b)
-                }
-            };
+            let buf = MFCreateMemoryBuffer(need)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buf)?;
             let mut ptr = std::ptr::null_mut();
             buf.Lock(&mut ptr, None, None)?;
             if !ptr.is_null() && !au.is_empty() {

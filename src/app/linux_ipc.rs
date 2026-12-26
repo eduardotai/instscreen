@@ -185,7 +185,6 @@ pub(super) enum PostStart {
     CopyLink { toast: Option<String> },
     /// Answer the browser companion's start request.
     Companion {
-        before: usize,
         reply: SyncSender<Result<crate::companion::SessionInfo, String>>,
     },
 }
@@ -318,7 +317,7 @@ impl App {
                     }
                 }
                 PostStart::CopyLink { .. } => {}
-                PostStart::Companion { before, reply } => {
+                PostStart::Companion { reply } => {
                     self.companion_start_reply(before, reply);
                 }
             }

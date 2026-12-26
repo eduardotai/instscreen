@@ -8,7 +8,10 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::ops::Deref;
 #[cfg(windows)]
 use std::os::windows::io::AsRawSocket;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -348,18 +351,33 @@ impl Hub {
     }
 
     /// Records (or refreshes, when the same viewer reconnects) someone watching through the relay.
+    #[cfg(test)]
     pub fn note_relay_viewer(&self, name: &str, cid: &str, session: &str) {
         let name = clean_name(name);
         let cid = clean_cid(cid);
-        let now = Instant::now();
+        self.close_pending_direct(&name, cid);
+        let mut list = self.relay_viewers.lock().unwrap();
+        self.upsert_relay_viewer(&mut list, name, cid, session);
+    }
+
+    fn close_pending_direct(&self, name: &str, cid: &str) {
         // Their earlier direct attempt is over: free it now instead of in 30 s.
         for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
             let i = p.info.lock().unwrap();
-            if !i.connected && same_viewer(cid, &name, &p.cid, &i.name) {
+            if !i.connected && same_viewer(cid, name, &p.cid, &i.name) {
                 let _ = p.tx.send(Msg::Close);
             }
         }
-        let mut list = self.relay_viewers.lock().unwrap();
+    }
+
+    fn upsert_relay_viewer(
+        &self,
+        list: &mut Vec<RelayViewer>,
+        name: String,
+        cid: &str,
+        session: &str,
+    ) {
+        let now = Instant::now();
         if let Some(v) = list
             .iter_mut()
             .find(|v| same_viewer(cid, &name, &v.cid, &v.info.name))
@@ -389,12 +407,13 @@ impl Hub {
     }
 
     fn is_viewer_banned(&self, name: &str, cid: &str) -> bool {
-        has_name(&self.banned.lock().unwrap(), name)
-            || (!cid.is_empty() && self.banned_ids.lock().unwrap().iter().any(|b| b == cid))
+        (!cid.is_empty() && self.banned_ids.lock().unwrap().iter().any(|b| b == cid))
+            || has_name(&self.banned.lock().unwrap(), name)
     }
 
     /// Checks that the stream is still open and the viewer was not banned while their relay setup
-    /// was in flight, then records their relay session and returns any rotated media key.
+    /// was in flight, then records their relay session and returns any rotated media key — all
+    /// atomically under `relay_viewers` so `kick` and `close_all` cannot interleave.
     pub fn try_note_relay_viewer(
         &self,
         name: &str,
@@ -403,7 +422,9 @@ impl Hub {
     ) -> Result<Option<String>, String> {
         let clean = clean_name(name);
         let clean_id = clean_cid(cid);
-        if self.closed.load(Relaxed) {
+        self.close_pending_direct(&clean, clean_id);
+        let mut list = self.relay_viewers.lock().unwrap();
+        if self.closed.load(Acquire) {
             return Err("A transmissão terminou.".into());
         }
         if self.is_viewer_banned(&clean, clean_id) {
@@ -411,8 +432,8 @@ impl Hub {
                 "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
             );
         }
-        self.note_relay_viewer(name, cid, session);
-        Ok(self.rotated_media_key())
+        self.upsert_relay_viewer(&mut list, clean, clean_id, session);
+        Ok(self.rotated_key.lock().unwrap().clone())
     }
 
     /// Is this play session one of our current relay viewers?
@@ -469,6 +490,9 @@ impl Hub {
                 own_relay = 1;
             }
         }
+        // Read `sfu.publisher_up` BEFORE locking `joining` so lock order stays strictly
+        // `sfu -> joining` (matching `supervise_sfu` and preventing an AB-BA deadlock).
+        let fanout = relay || self.sfu.lock().unwrap().publisher_up;
         // After a relay drop everybody comes back at once: whoever is on their way back still has
         // their old seat on the list, so they must not count twice. The same viewer asking again
         // does count, so one id cannot bring in a crowd.
@@ -483,7 +507,6 @@ impl Hub {
             })
             .count();
         let active = direct + relayed - own - own_relay + arriving;
-        let fanout = relay || self.sfu.lock().unwrap().publisher_up;
         let upload =
             crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
         if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
@@ -720,47 +743,54 @@ impl Hub {
             self.peer_count.store(peers.len(), Relaxed);
         }
         let mut was_relay = false;
-        self.relay_viewers.lock().unwrap().retain(|v| {
-            if v.info.id == id {
-                kicked.push((v.info.name.clone(), v.cid.clone()));
-                was_relay = true;
-                false
-            } else {
-                true
-            }
-        });
-        if !kicked.is_empty() {
-            let mut banned_ids = self.banned_ids.lock().unwrap();
-            let mut allowed = self.allowed.lock().unwrap();
-            let mut banned = self.banned.lock().unwrap();
-            for (name, cid) in kicked {
-                if !cid.is_empty() && !banned_ids.contains(&cid) {
-                    banned_ids.push(cid.clone());
+        {
+            // Hold `relay_viewers` while recording the ban and rotating the E2EE key so a
+            // concurrent `try_note_relay_viewer` cannot slip in between removal, ban, and rotation.
+            let mut relay_viewers = self.relay_viewers.lock().unwrap();
+            relay_viewers.retain(|v| {
+                if v.info.id == id {
+                    kicked.push((v.info.name.clone(), v.cid.clone()));
+                    was_relay = true;
+                    false
+                } else {
+                    true
                 }
-                // Do not ban the default unnamed label "Amigo" when we have a viewer id to ban,
-                // otherwise kicking one unnamed viewer locks out every other unnamed viewer.
-                if cid.is_empty() || !name.eq_ignore_ascii_case("Amigo") {
-                    allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
-                    if !has_name(&banned, &name) {
-                        banned.push(name);
+            });
+            if !kicked.is_empty() {
+                let mut banned_ids = self.banned_ids.lock().unwrap();
+                let mut allowed = self.allowed.lock().unwrap();
+                let mut banned = self.banned.lock().unwrap();
+                for (name, cid) in kicked {
+                    if !cid.is_empty() && !banned_ids.contains(&cid) {
+                        banned_ids.push(cid.clone());
+                    }
+                    // Do not ban the default unnamed label "Amigo" when we have a viewer id to ban,
+                    // otherwise kicking one unnamed viewer locks out every other unnamed viewer.
+                    if cid.is_empty() || !name.eq_ignore_ascii_case("Amigo") {
+                        allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
+                        if !has_name(&banned, &name) {
+                            banned.push(name);
+                        }
                     }
                 }
             }
+            if was_relay {
+                self.rotate_media_key_locked();
+            }
         }
         if was_relay {
-            self.rotate_media_key();
+            self.drop_publisher();
         }
     }
 
-    /// Someone left the relay against their will, and they know the current key: use a new one and
-    /// publish again. The SFU drops everybody and the others come back by themselves in seconds.
-    fn rotate_media_key(&self) {
+    /// Someone left the relay against their will, and they know the current key: install a new
+    /// key before `drop_publisher()` tears down the old SFU session.
+    fn rotate_media_key_locked(&self) {
         let key = crate::session::random_id(32);
         // Key first: nothing is ever encrypted with the old one for the new publisher.
         *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&key));
         *self.rotated_key.lock().unwrap() = Some(key);
         self.key_gen.fetch_add(1, Relaxed);
-        self.drop_publisher();
     }
 
     /// Private stream and `name` not accepted yet: keeps them in the waiting list and returns
@@ -840,13 +870,15 @@ impl Hub {
     }
 
     pub fn close_all(&self) {
-        self.closed.store(true, Relaxed);
+        self.closed.store(true, Release);
         let mut peers = self.peers.lock().unwrap();
         for p in peers.drain(..) {
             let _ = p.tx.send(Msg::Close);
         }
         self.peer_count.store(0, Relaxed);
-        self.relay_viewers.lock().unwrap().clear();
+        let mut relay_viewers = self.relay_viewers.lock().unwrap();
+        self.closed.store(true, Release);
+        relay_viewers.clear();
     }
 
     /// Same encoded access unit to every peer: one encode, zero extra copies (D6).
@@ -2765,5 +2797,94 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Msg::Video(_, 300, true))));
         hub.send_video(vec![0, 0, 0, 1, 0x41, 4].into(), 400, false);
         assert!(matches!(rx.try_recv(), Ok(Msg::Video(_, 400, false))));
+    }
+
+    #[test]
+    fn admit_and_sfu_supervise_lock_order_never_deadlocks() {
+        let hub = Arc::new(Hub::new(6000, 0, 10, Arc::new(|| {})));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let h1 = hub.clone();
+        let h2 = hub.clone();
+        std::thread::spawn(move || {
+            let t1 = std::thread::spawn(move || {
+                for i in 0..5_000u32 {
+                    let _g = h1.admit(&format!("v{i}"), &format!("cid-{i}"), false);
+                }
+            });
+            let t2 = std::thread::spawn(move || {
+                for _ in 0..5_000u32 {
+                    // Exact lock sequence from `supervise_sfu`: `sfu -> relay_viewers -> joining`.
+                    // When `relay_viewers` is empty, `!is_empty()` is false so `joining` IS locked
+                    // while `sfu` is held.
+                    let g = h2.sfu.lock().unwrap();
+                    std::thread::yield_now();
+                    let _ = !h2.relay_viewers.lock().unwrap().is_empty()
+                        || !h2.joining.lock().unwrap().is_empty();
+                    drop(g);
+                }
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "AB-BA deadlock between Hub::admit and supervise_sfu lock order"
+        );
+    }
+
+    #[test]
+    fn kick_and_close_never_race_try_note_relay_viewer() {
+        // After a relay viewer is kicked, a racing reconnect must never be re-admitted or learn
+        // the newly rotated E2EE media key.
+        for round in 0..200u32 {
+            let hub = Arc::new(Hub::new(6000, 0, 10, Arc::new(|| {})));
+            hub.note_relay_viewer("Carol", "cid-carol", "sess-1");
+            let id = hub.peers()[0].id;
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (h1, b1) = (hub.clone(), barrier.clone());
+            let kicker = std::thread::spawn(move || {
+                b1.wait();
+                h1.kick(id);
+            });
+            barrier.wait();
+            let res = hub.try_note_relay_viewer("Carol", "cid-carol", &format!("sess-{round}"));
+            kicker.join().unwrap();
+            let rotated = hub.rotated_media_key();
+            assert!(
+                rotated.is_some(),
+                "kick of relay viewer must rotate media key"
+            );
+            assert!(
+                !hub.has_relay_session(&format!("sess-{round}")),
+                "kicked viewer remained in relay_viewers after kick"
+            );
+            if let Ok(key_given) = res {
+                // If `try_note_relay_viewer` ran BEFORE `kick`, it must NOT have received the
+                // post-kick rotated key (pre-kick `rotated_key` was None).
+                assert_ne!(
+                    key_given, rotated,
+                    "kicked viewer received the post-kick rotated E2EE key"
+                );
+            }
+        }
+
+        // Concurrent `close_all` and `try_note_relay_viewer` must never leave a zombie viewer.
+        for round in 0..200u32 {
+            let hub = Arc::new(Hub::new(6000, 0, 10, Arc::new(|| {})));
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (h1, b1) = (hub.clone(), barrier.clone());
+            let closer = std::thread::spawn(move || {
+                b1.wait();
+                h1.close_all();
+            });
+            barrier.wait();
+            let _ = hub.try_note_relay_viewer("Dave", "cid-dave", &format!("s-{round}"));
+            closer.join().unwrap();
+            assert!(
+                hub.relay_viewers.lock().unwrap().is_empty(),
+                "zombie RelayViewer left behind after close_all"
+            );
+        }
     }
 }

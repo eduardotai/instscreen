@@ -508,6 +508,13 @@ pub fn audio_apps() -> Vec<String> {
     .collect()
 }
 
+/// Decodes a Win32 NUL-terminated UTF-16 buffer, stopping at the first NUL so stale bytes left
+/// after reusing a `PROCESSENTRY32W` across `Process32NextW` calls are ignored.
+pub(crate) fn utf16z_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
 /// All processes: (pid, parent pid, exe name).
 pub fn processes() -> Vec<(u32, u32, String)> {
     let mut out = Vec::new();
@@ -521,9 +528,7 @@ pub fn processes() -> Vec<(u32, u32, String)> {
         };
         if Process32FirstW(snap, &mut e).is_ok() {
             loop {
-                let name = String::from_utf16_lossy(&e.szExeFile)
-                    .trim_end_matches('\0')
-                    .to_string();
+                let name = utf16z_to_string(&e.szExeFile);
                 out.push((e.th32ProcessID, e.th32ParentProcessID, name));
                 if Process32NextW(snap, &mut e).is_err() {
                     break;
@@ -611,6 +616,21 @@ pub(crate) unsafe fn open_device(
 #[cfg(test)]
 mod isolation_tests {
     use super::*;
+
+    #[test]
+    fn utf16z_stops_at_first_nul_ignoring_stale_tail() {
+        // Reused PROCESSENTRY32W.szExeFile buffer: longer name followed by shorter name leaves
+        // stale bytes after the NUL terminator.
+        let mut buf = [0u16; 260];
+        let first: Vec<u16> = "discord_canary.exe\0".encode_utf16().collect();
+        buf[..first.len()].copy_from_slice(&first);
+        let second: Vec<u16> = "obs.exe\0".encode_utf16().collect();
+        buf[..second.len()].copy_from_slice(&second);
+        assert_eq!(utf16z_to_string(&buf), "obs.exe");
+        assert_eq!(utf16z_to_string(&[0u16; 4]), "");
+        let full: Vec<u16> = "no_nul".encode_utf16().collect();
+        assert_eq!(utf16z_to_string(&full), "no_nul");
+    }
 
     /// Peak sample captured in ~2 s with `mode`.
     fn peak(mode: AudioMode) -> f32 {

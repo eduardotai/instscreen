@@ -172,13 +172,19 @@ pub fn va_launch_string(element: &str, kbps: u32) -> String {
         ""
     };
     format!(
-        "appsrc name=src is-live=true format=time block=false ! \
+        "appsrc name=src is-live=true format=time block=false max-buffers=2 leaky-type=downstream ! \
          {element} name=enc rate-control=cbr bitrate={kbps}{bframes} ref-frames=1 cabac=false \
          aud=false key-int-max={VA_KEY_INT_MAX} ! \
          video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au ! \
          h264parse config-interval=-1 ! \
          appsink name=out sync=false max-buffers=4 drop=false"
     )
+}
+
+/// Drops a VA frame before pushing to `appsrc` once 2 buffers are already queued inside GStreamer,
+/// bounding latency and VRAM when the GPU encoder falls behind the capture rate.
+pub fn va_should_drop(queued_buffers: u64) -> bool {
+    queued_buffers >= 2
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -446,8 +452,14 @@ mod tests {
         assert!(s.contains("vah264enc name=enc rate-control=cbr bitrate=4000 b-frames=0"));
         assert!(s.contains("cabac=false aud=false key-int-max=1024"));
         assert!(s.contains("profile=constrained-baseline,stream-format=byte-stream,alignment=au"));
-        assert!(s.contains("is-live=true format=time block=false"));
+        assert!(
+            s.contains("is-live=true format=time block=false max-buffers=2 leaky-type=downstream")
+        );
         assert!(s.contains("appsink name=out sync=false max-buffers=4 drop=false"));
+        assert!(!va_should_drop(0));
+        assert!(!va_should_drop(1));
+        assert!(va_should_drop(2));
+        assert!(va_should_drop(5));
     }
 
     #[test]

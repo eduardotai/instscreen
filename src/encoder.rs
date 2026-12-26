@@ -99,24 +99,25 @@ impl Encoder {
                     }
                 };
                 let mft = match Mft::new(&device.0, cfg) {
-                    Ok(m) => {
-                        let _ = ready_tx.send(Ok(m.name.clone()));
-                        m
-                    }
+                    Ok(m) => m,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
                         return;
                     }
                 };
                 // Dedicated blocking event pump: wakes the encoder immediately via GetEvent(0)
-                // instead of 1 ms (really 15.6 ms on Windows) polling sleeps.
+                // instead of 1 ms (really 15.6 ms on Windows) polling sleeps. Spawn BEFORE signaling
+                // ready so a thread-spawn failure fails `Encoder::start`, and join AFTER `drop(mft)`
+                // (which calls `IMFShutdown::Shutdown` and unblocks `GetEvent(0)`) so the pump
+                // never races with `MFShutdown()`.
                 let ev_gen = SendCom(mft.events.clone());
                 let ev_stop = stop2.clone();
-                let _pump = std::thread::Builder::new()
+                let pump = match std::thread::Builder::new()
                     .name("instscreen-mf-ev".into())
                     .spawn(move || {
                         crate::prio::streaming("Capture");
                         let _com = ComGuard::init();
+                        let _mf = MfGuard::init();
                         let ev_gen = ev_gen;
                         loop {
                             match unsafe {
@@ -146,13 +147,25 @@ impl Encoder {
                                 }
                             }
                         }
-                    });
+                    }) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        drop(mft);
+                        let _ = ready_tx
+                            .send(Err(anyhow!("falha ao iniciar bomba de eventos MF: {e}")));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(mft.name.clone()));
                 if let Err(e) = mft.run(cfg, rx, &q2, p2, &hp2, &stop2, &mut on_output) {
                     eprintln!("[encoder] parou: {e:#}");
                 }
                 dead2.store(true, Release);
-                // `mft` drops BEFORE `_mf` (IMFTransform::Shutdown unblocks any pending GetEvent(0)).
+                // `mft` drops BEFORE joining `pump` and dropping `_mf`: IMFTransform::Shutdown
+                // unblocks any pending GetEvent(0), and joining guarantees `ev_gen` releases before
+                // our `_mf` calls MFShutdown().
                 drop(mft);
+                let _ = pump.join();
             })?;
         let name = ready_rx
             .recv()

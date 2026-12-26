@@ -1129,19 +1129,10 @@ impl eframe::App for App {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        if let Some(rx) = &self.updating {
-            match rx.try_recv() {
-                Ok(Ok(())) => {
-                    self.stop_all();
-                    self.stop_all_watches(ctx);
-                    std::process::exit(0);
-                }
-                Ok(Err(e)) => {
-                    self.update_err = Some(e);
-                    self.updating = None;
-                }
-                Err(_) => {}
-            }
+        if poll_update_channel(&mut self.updating, &mut self.update_err) {
+            self.stop_all();
+            self.stop_all_watches(ctx);
+            std::process::exit(0);
         }
         self.sync_tray();
         self.idle_hidden.store(
@@ -1256,6 +1247,34 @@ pub fn run(watch_link: Option<String>) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Single consumer for the background updater channel. Returns `true` when the update succeeded
+/// and the app should stop streams and exit; records errors (including unexpected thread exit).
+fn poll_update_channel(
+    updating: &mut Option<Receiver<Result<(), String>>>,
+    update_err: &mut Option<String>,
+) -> bool {
+    let Some(rx) = updating.as_ref() else {
+        return false;
+    };
+    match rx.try_recv() {
+        Ok(Ok(())) => {
+            *updating = None;
+            true
+        }
+        Ok(Err(e)) => {
+            *update_err = Some(e);
+            *updating = None;
+            false
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            *update_err = Some("A atualização foi interrompida.".into());
+            *updating = None;
+            false
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => false,
+    }
+}
+
 #[allow(dead_code)]
 fn _assert_send(_: Sender<Cmd>) {}
 
@@ -1297,5 +1316,37 @@ mod tests {
         assert!(should_render_player(Tab::Watch, 1, true));
         assert!(should_render_player(Tab::Watch, 2, false));
         assert!(should_render_player(Tab::Watch, 2, true));
+    }
+
+    #[test]
+    fn poll_update_channel_handles_ok_err_and_disconnect() {
+        use super::poll_update_channel;
+        use std::sync::mpsc::channel;
+
+        let (tx, rx) = channel();
+        let mut updating = Some(rx);
+        let mut err = None;
+        assert!(!poll_update_channel(&mut updating, &mut err));
+        assert!(updating.is_some());
+
+        tx.send(Ok(())).unwrap();
+        assert!(poll_update_channel(&mut updating, &mut err));
+        assert!(updating.is_none());
+        assert!(err.is_none());
+
+        let (tx, rx) = channel();
+        let mut updating = Some(rx);
+        tx.send(Err("falha".into())).unwrap();
+        assert!(!poll_update_channel(&mut updating, &mut err));
+        assert!(updating.is_none());
+        assert_eq!(err.as_deref(), Some("falha"));
+
+        let (tx, rx) = channel::<Result<(), String>>();
+        drop(tx);
+        let mut updating = Some(rx);
+        let mut err = None;
+        assert!(!poll_update_channel(&mut updating, &mut err));
+        assert!(updating.is_none());
+        assert!(err.is_some());
     }
 }
