@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.12.16
+
+- Eliminates video freezes from stale queue shedding, RTX pacing, and slow SFU NACK recovery.
+- Fixes 11 high-severity concurrency, media, and Linux bugs (#93):
+  - Fixes AB-BA mutex deadlock between `Hub::admit` and `supervise_sfu`, and a TOCTOU race where a kicked relay viewer could receive a rotated E2EE key.
+  - Fixes Windows process-name decoding (`PROCESSENTRY32W` stale tail bytes), Media Foundation input-sample reuse UB, detached MF event-pump shutdown race, and the auto-updater UI hang race.
+  - Fixes Linux companion session-count shadowing, Hyprland dual same-size monitor restore-token collisions, unbounded VA-API `appsrc` queuing, PipeWire `Node` proxy binding for process identity / own-PID exclusion, and 1080p USB webcam 5 fps YUY2 vs 30 fps MJPEG selection.
+- Removes ~5,500 lines of dead leftover Servidor modules, unused widgets/CSS, and redundant dependencies.
+
 ## v0.12.15
 
 The host must update for the freeze and audio fixes. The relay server and the Worker do not change.
