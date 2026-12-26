@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::app::{
     is_server_link, split_upload_shares, stop_share_transition,
-    widgets::{dialog_bounds, local_time, redact, split_links},
+    widgets::{dialog_bounds, redact},
 };
 use crate::config::AppConfig;
 use crate::http::{is_public_ip, join, split_url};
@@ -352,38 +352,6 @@ proptest! {
 
         let no_tok = format!("https://instscreen.com.br/#s={room}");
         prop_assert_eq!(redact(&no_tok), no_tok);
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit 66995b6: split_links lossless partition & strict http(s) scheme allowlist
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_app_split_links_lossless_and_only_http_schemes(
-        text in "\\PC{0,160}",
-        evil in prop_oneof!["file:///C:/Windows/win.ini", "javascript:alert(1)", "ms-settings:display", "data:text/html,hi"],
-    ) {
-        let combined = format!("{text} {evil} https://example.com/a,");
-        let pieces = split_links(&combined);
-        let rejoined: String = pieces.iter().map(|(_, s)| *s).collect();
-        prop_assert_eq!(&rejoined, &combined);
-
-        for (is_link, piece) in pieces {
-            if is_link {
-                prop_assert!(piece.starts_with("http://") || piece.starts_with("https://"));
-                prop_assert!(!piece.chars().any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"')));
-                prop_assert!(!piece.ends_with(['.', ',', ';', ':', '!', '?', ')', ']', '\'']));
-                let (_, host) = piece.split_once("://").unwrap();
-                prop_assert!(!host.is_empty());
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Commit 73fa3d2: local_time never overflows/panics for any u64 unix timestamp
-    // -------------------------------------------------------------------------
-    #[test]
-    fn prop_app_local_time_never_panics_on_any_u64(unix in any::<u64>()) {
-        let _ = local_time(unix);
     }
 
     // -------------------------------------------------------------------------

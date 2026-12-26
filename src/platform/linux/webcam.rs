@@ -122,15 +122,13 @@ pub(crate) fn choose_mode(modes: &[Mode], target_fps: u32) -> Option<Mode> {
         .filter(|m| m.w == w && m.h == h)
         .max_by_key(|m| {
             (
-                m.fps >= target_fps,
+                // Effective frame rate capped at `target_fps` comes BEFORE codec so a 5 fps raw
+                // USB 2.0 mode never beats a 30 fps MJPEG mode on a 60 fps preset.
+                m.fps.min(target_fps),
                 m.codec == Codec::Raw,
                 std::cmp::Reverse(raw_rank(&m.format).unwrap_or(u8::MAX)),
-                // Reaching the target: closest rate wins; otherwise: fastest wins.
-                if m.fps >= target_fps {
-                    std::cmp::Reverse(m.fps)
-                } else {
-                    std::cmp::Reverse(u32::MAX - m.fps)
-                },
+                // Among modes that reach `target_fps`, pick the lowest rate >= target.
+                std::cmp::Reverse(m.fps),
             )
         })
         .cloned()
@@ -866,6 +864,27 @@ mod tests {
         assert!(frames.len() >= 30, "only {} frames", frames.len());
         assert!(captured >= 30, "captured only {captured}");
         assert!(first_key, "first frame must be a keyframe");
+    }
+
+    #[test]
+    fn choose_mode_prefers_30fps_mjpeg_over_5fps_raw_on_60fps_preset() {
+        let modes = vec![
+            mode(Codec::Raw, "YUY2", 1920, 1080, 5),
+            mode(Codec::Jpeg, "", 1920, 1080, 30),
+        ];
+        // On the default 60 fps preset, 30 fps MJPEG must beat 5 fps raw YUY2.
+        let picked = choose_mode(&modes, 60).expect("mode");
+        assert_eq!(picked.codec, Codec::Jpeg);
+        assert_eq!(picked.fps, 30);
+
+        // When raw also reaches the target fps, raw still beats MJPEG.
+        let modes_fast_raw = vec![
+            mode(Codec::Raw, "YUY2", 1920, 1080, 30),
+            mode(Codec::Jpeg, "", 1920, 1080, 30),
+        ];
+        let picked = choose_mode(&modes_fast_raw, 30).expect("mode");
+        assert_eq!(picked.codec, Codec::Raw);
+        assert_eq!(picked.fps, 30);
     }
 
     proptest! {

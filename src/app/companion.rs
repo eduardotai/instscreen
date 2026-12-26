@@ -201,10 +201,9 @@ impl App {
                 self.cfg.audio = prev_audio;
                 self.cfg.cursor = prev_cursor;
                 #[cfg(target_os = "linux")]
-                let reply = match self
-                    .defer_post(super::linux_ipc::PostStart::Companion { before, reply })
+                let reply = match self.defer_post(super::linux_ipc::PostStart::Companion { reply })
                 {
-                    Some(super::linux_ipc::PostStart::Companion { reply, .. }) => reply,
+                    Some(super::linux_ipc::PostStart::Companion { reply }) => reply,
                     _ => return,
                 };
                 self.companion_start_reply(before, reply);

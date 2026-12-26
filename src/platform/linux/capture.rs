@@ -228,13 +228,19 @@ pub(crate) fn match_monitor(
     };
     let at = |m: &HyprMonitor| position == Some((m.x, m.y));
     if let Some(sz) = size {
-        if let Some(m) = monitors.iter().find(|m| at(m) && size_ok(m, sz)) {
+        let same_size_count = monitors.iter().filter(|m| size_ok(m, sz)).count();
+        // `xdg-desktop-portal-hyprland` reports position `(0, 0)` for every monitor, so `(0, 0)`
+        // cannot disambiguate multiple same-size monitors. Trust position + size only when the
+        // position is non-zero or only one monitor has that size.
+        if (position != Some((0, 0)) || same_size_count == 1)
+            && let Some(m) = monitors.iter().find(|m| at(m) && size_ok(m, sz))
+        {
             return Some(m);
         }
-        let mut by_size = monitors.iter().filter(|m| size_ok(m, sz));
-        if let (Some(m), None) = (by_size.next(), by_size.next()) {
-            return Some(m);
+        if same_size_count == 1 {
+            return monitors.iter().find(|m| size_ok(m, sz));
         }
+        return None;
     }
     let mut by_pos = monitors.iter().filter(|m| at(m));
     match (by_pos.next(), by_pos.next()) {
@@ -495,16 +501,29 @@ pub(crate) fn absorb_stream(cfg: &mut AppConfig, requested: &Source, stream: &Po
         return;
     }
     let mons = cached_monitors();
-    let actual = match_monitor(stream.position, stream.size, &mons)
-        .map(|m| m.name.clone())
-        .unwrap_or_else(|| PORTAL_KEY.to_string());
-    if let Source::Monitor { name, .. } = requested {
-        let asked = monitor_key(name);
-        if asked != actual {
+    let matched = match_monitor(stream.position, stream.size, &mons).map(|m| m.name.clone());
+    match (matched, requested) {
+        (Some(actual), Source::Monitor { name, .. }) => {
+            let asked = monitor_key(name);
+            if asked != actual {
+                update_tokens(cfg, kind, &asked, None);
+            }
+            update_tokens(cfg, kind, &actual, token);
+        }
+        (Some(actual), _) => {
+            update_tokens(cfg, kind, &actual, token);
+        }
+        (None, Source::Monitor { name, .. }) if monitor_key(name) != PORTAL_KEY => {
+            // Ambiguous monitor identity (e.g., two identical-size monitors on Hyprland with
+            // position=(0,0)): clear any spent token on the requested monitor without clobbering
+            // another monitor's token.
+            let asked = monitor_key(name);
             update_tokens(cfg, kind, &asked, None);
         }
+        (None, _) => {
+            update_tokens(cfg, kind, PORTAL_KEY, token);
+        }
     }
-    update_tokens(cfg, kind, &actual, token);
 }
 
 /// One-shot slot: the UI thread parks the stream it got from the portal here, and
@@ -1107,6 +1126,24 @@ mod tests {
         assert_eq!(n(Some((0, 0)), Some((1440, 900))), Some("eDP-1"));
         assert_eq!(n(Some((0, 0)), Some((2880, 1800))), Some("eDP-1"));
         assert_eq!(n(None, Some((1920, 1080))), Some("DP-1")); // rotated output
+    }
+
+    #[test]
+    fn dual_same_size_monitors_on_hyprland_never_misassign_token() {
+        let same_size = parse_hypr_monitors(
+            r#"[{"id":0,"name":"DP-3","width":1920,"height":1080,"x":0,"y":0,"scale":1},
+                {"id":1,"name":"DP-1","width":1920,"height":1080,"x":1920,"y":0,"scale":1}]"#,
+        );
+        // Hyprland reports (0, 0) for both monitors: must return None instead of mis-identifying DP-3.
+        assert_eq!(
+            match_monitor(Some((0, 0)), Some((1920, 1080)), &same_size),
+            None
+        );
+        // A compositor that reports the real non-zero position still uniquely identifies DP-1.
+        assert_eq!(
+            match_monitor(Some((1920, 0)), Some((1920, 1080)), &same_size).map(|m| m.name.as_str()),
+            Some("DP-1")
+        );
     }
 
     #[test]

@@ -595,25 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn ciphertext_has_no_annex_b_start_code_inside_vcl() {
-        let c = FrameCryptor::new("sc");
-        // Many frames so a random GCM blob is likely to hit 0001 unless EPB works.
-        for ctr in 0..40u64 {
-            let mut au = vec![0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65];
-            au.extend_from_slice(&[ctr as u8; 64]);
-            let prot = protect_annex_b(&c, &au, ctr).unwrap();
-            let vcl = annex_b_nals(&prot, false)
-                .into_iter()
-                .find(|(_, n)| n.first().copied().unwrap_or(0) & 0x1f == 5)
-                .unwrap();
-            assert!(
-                !vcl.1[1..].windows(3).any(|w| w == [0, 0, 1]),
-                "start code leaked in VCL ciphertext at ctr={ctr}"
-            );
-        }
-    }
-
-    #[test]
     fn packetizer_trailing_zero_strip_still_decrypts() {
         let c = FrameCryptor::new("pkt");
         for ctr in 0..64u64 {

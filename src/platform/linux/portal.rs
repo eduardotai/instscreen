@@ -1,20 +1,17 @@
-//! XDG desktop portal worker: GlobalShortcuts and FileChooser on one `instscreen-portal` thread.
+//! XDG desktop portal worker: GlobalShortcuts on an `instscreen-portal` thread.
 //!
-//! The thread runs a plain `async_io::block_on` (no tokio). The App talks to it through channels:
-//! requests go in over an `async_channel`, events and file-chooser answers come back over std
-//! channels, each followed by a repaint callback. Nothing here blocks the UI thread.
+//! The thread runs a plain `async_io::block_on` (no tokio). Shortcut events come back over a std
+//! channel, each followed by a repaint callback. Nothing here blocks the UI thread.
 //!
 //! ScreenCast sessions are independent of the worker loop: each `start_screencast` call gets its
 //! own `instscreen-screencast` thread that owns the `Session<Screencast>` for its whole life, so
-//! a picker that stays open for minutes never delays shortcuts, file picks or other sessions, and
-//! CLI paths (`bench`, `serve`) can use it without an App or the shortcuts worker.
+//! a picker that stays open for minutes never delays shortcuts or other sessions, and CLI paths
+//! (`bench`, `serve`) can use it without an App or the shortcuts worker.
 
-use ashpd::desktop::file_chooser::SelectedFiles;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_lite::StreamExt;
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -57,82 +54,17 @@ pub enum PortalEvent {
     ShortcutsUnavailable(String),
 }
 
-#[allow(dead_code)]
-enum Request {
-    PickFile {
-        title: String,
-        reply: Sender<Option<PathBuf>>,
-    },
-}
-
-pub struct Portal {
-    #[allow(dead_code)]
-    requests: async_channel::Sender<Request>,
-}
-
-impl Portal {
-    /// Spawns the worker. `repaint` is called after every event / answer.
-    pub fn start(
-        events: Sender<PortalEvent>,
-        repaint: impl Fn() + Send + Sync + 'static,
-    ) -> Portal {
-        let (requests, rx) = async_channel::unbounded::<Request>();
-        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
-        let spawned = std::thread::Builder::new()
-            .name("instscreen-portal".into())
-            .spawn(move || {
-                async_io::block_on(futures_lite::future::zip(
-                    shortcuts_task(events, repaint.clone()),
-                    request_loop(rx, repaint),
-                ));
-            });
-        if let Err(e) = spawned {
-            eprintln!("[portal] não deu para criar a thread: {e}");
-        }
-        Portal { requests }
-    }
-
-    /// Opens the portal file chooser; the receiver yields once with the chosen path (or `None`).
-    #[allow(dead_code)]
-    pub fn pick_file(&self, title: &str) -> Receiver<Option<PathBuf>> {
-        let (reply, rx) = channel();
-        let sent = self.requests.try_send(Request::PickFile {
-            title: title.to_string(),
-            reply: reply.clone(),
+/// Spawns the global-shortcuts portal worker. `repaint` is called after every event.
+pub fn start_shortcuts(events: Sender<PortalEvent>, repaint: impl Fn() + Send + Sync + 'static) {
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
+    let spawned = std::thread::Builder::new()
+        .name("instscreen-portal".into())
+        .spawn(move || {
+            async_io::block_on(shortcuts_task(events, repaint));
         });
-        if sent.is_err() {
-            let _ = reply.send(None);
-        }
-        rx
+    if let Err(e) = spawned {
+        eprintln!("[portal] não deu para criar a thread: {e}");
     }
-}
-
-async fn request_loop(rx: async_channel::Receiver<Request>, repaint: Arc<dyn Fn() + Send + Sync>) {
-    while let Ok(req) = rx.recv().await {
-        match req {
-            Request::PickFile { title, reply } => {
-                let path = pick_file(&title).await;
-                let _ = reply.send(path);
-                repaint();
-            }
-        }
-    }
-}
-
-async fn pick_file(title: &str) -> Option<PathBuf> {
-    let req = SelectedFiles::open_file()
-        .title(title)
-        .modal(true)
-        .multiple(false)
-        .send()
-        .await
-        .map_err(|e| eprintln!("[portal] FileChooser: {e}"))
-        .ok()?;
-    let files = req.response().ok()?;
-    files
-        .uris()
-        .first()
-        .and_then(|u| super::fileuri::file_uri_to_path(u.as_str()))
 }
 
 enum Edge {

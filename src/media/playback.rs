@@ -2,7 +2,6 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -52,47 +51,6 @@ pub struct Playback {
 }
 
 impl Playback {
-    /// No sound card: every 20 ms the mix goes to `out` (stereo, 1920 samples). Used to send a
-    /// voice room to a browser.
-    #[allow(dead_code)]
-    pub fn start_virtual(
-        tuning: Tuning,
-        mut out: impl FnMut(&[f32]) + Send + 'static,
-    ) -> Result<Self> {
-        let srcs: Mix = Arc::default();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (b, s) = (srcs.clone(), stop.clone());
-        let thread = std::thread::Builder::new()
-            .name("instscreen-mix".into())
-            .spawn(move || {
-                crate::prio::streaming("Audio");
-                let mut next = std::time::Instant::now();
-                let mut buf = vec![0f32; 20 * PER_MS];
-                while !s.load(Relaxed) {
-                    let now = std::time::Instant::now();
-                    // Cap catch-up burst after sleep/stall to at most 3 frames (60 ms).
-                    next = cap_virtual_catchup(now, next);
-                    while now >= next {
-                        mix(
-                            &mut b.lock().unwrap(),
-                            &mut buf,
-                            tuning.target_ms * PER_MS,
-                            1.0,
-                        );
-                        out(&buf);
-                        next += std::time::Duration::from_millis(20);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(3));
-                }
-            })?;
-        Ok(Self {
-            srcs,
-            tuning,
-            stop,
-            thread: Some(thread),
-        })
-    }
-
     pub fn push(&self, pcm: &[f32]) {
         self.push_from(0, pcm);
     }
@@ -112,10 +70,6 @@ impl Playback {
         let q = &mut srcs[i].q;
         q.extend(pcm);
         trim(q, self.tuning);
-    }
-
-    pub fn remove(&self, id: u32) {
-        self.srcs.lock().unwrap().retain(|s| s.id != id);
     }
 }
 

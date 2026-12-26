@@ -405,21 +405,14 @@ impl App {
     }
 
     fn update_button(&mut self, ui: &mut egui::Ui) {
-        if let Some(rx) = &self.updating {
-            match rx.try_recv() {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    self.update_err = Some(e);
-                    self.updating = None;
-                }
-                Err(_) => {
-                    ui.label(muted("Baixando a nova versão…", 12.5));
-                    ui.spinner();
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(200));
-                    return;
-                }
-            }
+        // `App::logic` is the single consumer of `self.updating` so `Ok(Ok(()))` can never be
+        // swallowed between `logic()` and `ui()`.
+        if self.updating.is_some() {
+            ui.label(muted("Baixando a nova versão…", 12.5));
+            ui.spinner();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+            return;
         }
         let Some(r) = self.update.lock().unwrap().clone() else {
             ui.label(muted("Você já está na versão mais nova.", 12.5));

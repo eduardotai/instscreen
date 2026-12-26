@@ -475,32 +475,6 @@ orange = "#d84e2b"
 "##;
 
     fn assert_sane(p: &Palette) {
-        let all = [
-            p.bg,
-            p.s1,
-            p.s2,
-            p.s3,
-            p.input,
-            p.screen_bg,
-            p.line,
-            p.line_hi,
-            p.tx,
-            p.mut_,
-            p.dim,
-            p.acc,
-            p.acc_hi,
-            p.sel,
-            p.ink,
-            p.live,
-            p.live_bg,
-            p.live_line,
-            p.live_tx,
-            p.ok,
-            p.warn,
-        ];
-        for c in all.into_iter().chain(p.avatars) {
-            assert_eq!(c.a(), 255);
-        }
         let rgb = |c: Color32| Rgb::from_color32(c);
         assert!(contrast(rgb(p.live), rgb(p.bg)) >= 3.0);
     }

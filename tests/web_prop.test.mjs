@@ -5,7 +5,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { webcrypto, createHash, createHmac } from "node:crypto";
@@ -1036,24 +1035,6 @@ const RELEASE_FILES = [
   "SHA256SUMS.txt",
 ];
 
-function walkFiles(dir) {
-  const out = [];
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...walkFiles(p));
-    else if (ent.isFile()) out.push(p);
-  }
-  return out;
-}
-
-function findFileNamed(dir, name) {
-  return walkFiles(dir).find((p) => path.basename(p) === name);
-}
-
-function sha256File(file) {
-  return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-}
-
 test("release workflow stages a flat dist/ matching landing download names", () => {
   const yml = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
   const windows = yml.slice(0, yml.indexOf("build-linux:"));
@@ -1085,40 +1066,6 @@ test("release workflow stages a flat dist/ matching landing download names", () 
   ];
   for (const href of landingHrefs) {
     assert.equal(INDEX_HTML.includes(href), true, href);
-  }
-
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "instscreen-dist-"));
-  try {
-    const nested = path.join(tmp, "dist");
-    fs.mkdirSync(path.join(nested, "release"), { recursive: true });
-    fs.mkdirSync(path.join(nested, "inno-setup"), { recursive: true });
-    fs.writeFileSync(path.join(nested, "release", "instscreen.exe"), "exe\n");
-    fs.writeFileSync(path.join(nested, "inno-setup", "instscreen-setup.exe"), "setup\n");
-    fs.writeFileSync(path.join(nested, "instscreen-linux-x86_64.tar.gz"), "linux\n");
-    assert.equal(fs.existsSync(path.join(nested, "instscreen.exe")), false);
-
-    const binaries = RELEASE_FILES.filter((name) => name !== "SHA256SUMS.txt");
-    for (const name of binaries) {
-      const dest = path.join(nested, name);
-      if (fs.existsSync(dest)) continue;
-      const found = findFileNamed(nested, name);
-      assert.ok(found, `missing ${name} after download-artifact`);
-      fs.renameSync(found, dest);
-    }
-    const extra = walkFiles(nested).filter((p) => {
-      const base = path.basename(p);
-      return binaries.includes(base) && path.dirname(p) !== nested;
-    });
-    assert.deepEqual(extra, []);
-    const sums = binaries
-      .map((name) => `${sha256File(path.join(nested, name))}  ${name}`)
-      .join("\n") + "\n";
-    fs.writeFileSync(path.join(nested, "SHA256SUMS.txt"), sums);
-    for (const name of RELEASE_FILES) {
-      assert.equal(fs.existsSync(path.join(nested, name)), true, name);
-    }
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

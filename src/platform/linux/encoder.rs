@@ -19,7 +19,7 @@ use crate::gst::{Frame, gst_init};
 use crate::media::h264::{is_constrained_baseline, parse_sps_profile};
 use crate::media::venc::{
     Availability, BITRATE_GATE_MS, BitrateGate, I420, Override, PtsMap, backend_chain,
-    effective_backend, nv12_to_i420, select_backend, va_launch_string,
+    effective_backend, nv12_to_i420, select_backend, va_launch_string, va_should_drop,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
@@ -139,10 +139,12 @@ impl Encoder {
         let has_pending = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let soft = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicU64::new(0));
         let ctx = Worker {
             cfg,
             rx,
             queued: queued.clone(),
+            dropped: dropped.clone(),
             pending: pending.clone(),
             has_pending: has_pending.clone(),
             stop: stop.clone(),
@@ -163,7 +165,7 @@ impl Encoder {
             backend,
             soft,
             name: backend.display_name(),
-            dropped: Default::default(),
+            dropped,
         })
     }
 
@@ -261,6 +263,7 @@ struct Worker {
     cfg: EncoderConfig,
     rx: Receiver<Msg>,
     queued: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
     pending: Arc<Mutex<Pending>>,
     has_pending: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -344,8 +347,12 @@ impl Worker {
             }
             match &mut engine {
                 Engine::Va(va) => {
-                    if let Err(e) = va.push(&frame, ct, &cfg) {
-                        eprintln!("[encoder] push VA-API: {e:#}");
+                    match va.push(&frame, ct, &cfg) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.dropped.fetch_add(1, Relaxed);
+                        }
+                        Err(e) => eprintln!("[encoder] push VA-API: {e:#}"),
                     }
                     if va.stalled() {
                         eprintln!("[encoder] VA-API sem saída; usando OpenH264");
@@ -508,7 +515,10 @@ impl VaEngine {
         }
     }
 
-    fn push(&mut self, frame: &Frame, ct: i64, cfg: &EncoderConfig) -> Result<()> {
+    fn push(&mut self, frame: &Frame, ct: i64, cfg: &EncoderConfig) -> Result<bool> {
+        if va_should_drop(self.src.current_level_buffers()) {
+            return Ok(false);
+        }
         let fps = cfg.fps.max(1);
         if self
             .caps
@@ -547,7 +557,7 @@ impl VaEngine {
         self.src
             .push_buffer(buffer)
             .map_err(|e| anyhow!("push_buffer: {e:?}"))?;
-        Ok(())
+        Ok(true)
     }
 }
 

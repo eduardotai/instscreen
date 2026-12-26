@@ -33,6 +33,7 @@ use pw::context::ContextRc;
 use pw::core::CoreRc;
 use pw::link::Link;
 use pw::main_loop::MainLoopRc;
+use pw::node::{Node, NodeListener};
 use pw::properties::properties;
 use pw::registry::{GlobalObject, RegistryRc};
 use pw::spa;
@@ -241,6 +242,43 @@ fn get(props: &DictRef, key: &str) -> String {
     props.get(key).unwrap_or_default().to_string()
 }
 
+/// Fills missing or updated node identity fields (`binary`, `app_name`, `portal_app_id`, `pid`)
+/// from a bound `Node`'s `info` properties (PipeWire's global advertisement omits process keys).
+pub(crate) fn merge_node_prop_fields(
+    dst: &mut NodeProps,
+    binary: &str,
+    app_name: &str,
+    portal_app_id: &str,
+    pid: Option<u32>,
+) {
+    if !binary.is_empty() {
+        dst.binary = binary.to_string();
+    }
+    if !app_name.is_empty() {
+        dst.app_name = app_name.to_string();
+    }
+    if !portal_app_id.is_empty() {
+        dst.portal_app_id = portal_app_id.to_string();
+    }
+    if pid.is_some() {
+        dst.pid = pid;
+    }
+}
+
+fn merge_node_props(dst: &mut NodeProps, props: &DictRef) {
+    merge_node_prop_fields(
+        dst,
+        props.get("application.process.binary").unwrap_or_default(),
+        props.get("application.name").unwrap_or_default(),
+        props
+            .get("pipewire.access.portal.app_id")
+            .unwrap_or_default(),
+        props
+            .get("application.process.id")
+            .and_then(|s| s.parse().ok()),
+    );
+}
+
 pub(crate) fn parse_global(g: &GlobalObject<&DictRef>) -> Option<Global> {
     let props = g.props?;
     match g.type_ {
@@ -283,23 +321,59 @@ fn run_snapshot() -> Result<Snapshot> {
     let core = context.connect_rc(None).map_err(|e| anyhow!("{e}"))?;
     let registry = core.get_registry_rc().map_err(|e| anyhow!("{e}"))?;
     let snap: Rc<RefCell<Snapshot>> = Rc::default();
-    let sink = snap.clone();
+    let proxies: Rc<RefCell<Vec<(NodeListener, Node)>>> = Rc::default();
+    let (sink, reg_bind, proxies_add) = (snap.clone(), registry.clone(), proxies.clone());
     let _reg = registry
         .add_listener_local()
         .global(move |g| match parse_global(g) {
-            Some(Global::Node(n)) => sink.borrow_mut().nodes.push(n),
+            Some(Global::Node(n)) => {
+                let id = n.id;
+                let bind = n.class == CLASS_APP_OUT;
+                sink.borrow_mut().nodes.push(n);
+                if bind && let Ok(node) = reg_bind.bind::<Node, _>(g) {
+                    let sink_info = sink.clone();
+                    let listener = node
+                        .add_listener_local()
+                        .info(move |info| {
+                            if let Some(props) = info.props()
+                                && let Some(entry) =
+                                    sink_info.borrow_mut().nodes.iter_mut().find(|n| n.id == id)
+                            {
+                                merge_node_props(&mut entry.props, props);
+                            }
+                        })
+                        .register();
+                    proxies_add.borrow_mut().push((listener, node));
+                }
+            }
             Some(Global::Port(p)) => sink.borrow_mut().ports.push(p),
             None => {}
         })
         .register();
     let done = Rc::new(Cell::new(false));
-    let pending = core.sync(0).map_err(|e| anyhow!("{e}"))?;
-    let (ml, d) = (mainloop.clone(), done.clone());
+    // Two round-trips: first sync flushes initial globals (and binds each app Node); second sync
+    // flushes the `info` events emitted by those bound Nodes so `binary`/`pid`/`portal_app_id`
+    // are populated before returning.
+    let pending = Rc::new(Cell::new(core.sync(0).map_err(|e| anyhow!("{e}"))?));
+    let second_sync = Rc::new(Cell::new(false));
+    let (ml, d, p_cell, s_cell, core_cb) = (
+        mainloop.clone(),
+        done.clone(),
+        pending.clone(),
+        second_sync.clone(),
+        core.clone(),
+    );
     let ml_err = mainloop.clone();
     let _core_l = core
         .add_listener_local()
         .done(move |id, seq| {
-            if id == pw::core::PW_ID_CORE && seq == pending {
+            if id == pw::core::PW_ID_CORE && seq == p_cell.get() {
+                if !s_cell.replace(true)
+                    && let Ok(next) = core_cb.sync(0)
+                {
+                    p_cell.set(next);
+                    return;
+                }
                 d.set(true);
                 ml.quit();
             }
@@ -314,6 +388,8 @@ fn run_snapshot() -> Result<Snapshot> {
     let timer = mainloop.loop_().add_timer(move |_| ml_t.quit());
     let _ = timer.update_timer(Some(QUERY_TIMEOUT), None);
     mainloop.run();
+    // Drop bound node listeners/proxies before returning (and before `core`/`mainloop`).
+    proxies.borrow_mut().clear();
     if !done.get() {
         bail!("PipeWire não respondeu");
     }
@@ -593,6 +669,10 @@ fn capture_process(stream: &Stream, ctx: &mut CapCtx) {
 // ---------------------------------------------------------------------------------------------
 
 struct Linker {
+    /// Bound app-node proxies + listeners (dropped BEFORE `core`).
+    node_proxies: HashMap<u32, (NodeListener, Node)>,
+    /// (output port, input port) -> (app node, link proxy). Only links WE created.
+    links: HashMap<(u32, u32), (u32, Link)>,
     core: CoreRc,
     selector: Selector,
     own_pid: u32,
@@ -600,8 +680,6 @@ struct Linker {
     my_node: Option<u32>,
     apps: HashMap<u32, NodeProps>,
     ports: HashMap<u32, PortInfo>,
-    /// (output port, input port) -> (app node, link proxy). Only links WE created.
-    links: HashMap<(u32, u32), (u32, Link)>,
     failed: HashSet<(u32, u32)>,
 }
 
@@ -622,7 +700,15 @@ impl Linker {
         self.reconcile();
     }
 
+    fn on_node_info(&mut self, id: u32, props: &DictRef) {
+        if let Some(entry) = self.apps.get_mut(&id) {
+            merge_node_props(entry, props);
+            self.reconcile();
+        }
+    }
+
     fn on_remove(&mut self, id: u32) {
+        self.node_proxies.remove(&id);
         if self.my_node == Some(id) {
             self.my_node = None;
             self.drop_links(|_, _, _| true);
@@ -664,10 +750,12 @@ impl Linker {
             return;
         }
         let mut wanted: Vec<(u32, u32, u32)> = Vec::new();
+        let mut matched_nodes: HashSet<u32> = HashSet::new();
         for (&node, props) in &self.apps {
             if !node_matches(props, &self.selector, self.own_pid) {
                 continue;
             }
+            matched_nodes.insert(node);
             let outs: Vec<(u32, Chan)> = self
                 .ports
                 .values()
@@ -680,6 +768,9 @@ impl Linker {
                     .map(|(o, i)| (node, o, i)),
             );
         }
+        // Drop any link whose app node stopped matching after bound `Node::info` populated
+        // `application.process.id` / `binary` (e.g., our own `instscreen-playback` node).
+        self.drop_links(|node, _, _| !matched_nodes.contains(&node));
         for (node, out_port, in_port) in wanted {
             let key = (out_port, in_port);
             if self.links.contains_key(&key) || self.failed.contains(&key) {
@@ -721,6 +812,8 @@ impl LinkManager {
             .get_registry_rc()
             .map_err(|e| anyhow!("registro do PipeWire: {e}"))?;
         let state = Rc::new(RefCell::new(Linker {
+            node_proxies: HashMap::new(),
+            links: HashMap::new(),
             core: core.clone(),
             selector,
             own_pid: std::process::id(),
@@ -728,15 +821,32 @@ impl LinkManager {
             my_node: None,
             apps: HashMap::new(),
             ports: HashMap::new(),
-            links: HashMap::new(),
             failed: HashSet::new(),
         }));
-        let (add, rem) = (state.clone(), state.clone());
+        let (add, rem, reg_bind) = (state.clone(), state.clone(), registry.clone());
         let listener = registry
             .add_listener_local()
             .global(move |g| {
                 if let Some(parsed) = parse_global(g) {
+                    let bind_id = match &parsed {
+                        Global::Node(n) if n.class == CLASS_APP_OUT => Some(n.id),
+                        _ => None,
+                    };
                     add.borrow_mut().on_global(parsed);
+                    if let Some(id) = bind_id
+                        && let Ok(node) = reg_bind.bind::<Node, _>(g)
+                    {
+                        let state_info = add.clone();
+                        let nl = node
+                            .add_listener_local()
+                            .info(move |info| {
+                                if let Some(props) = info.props() {
+                                    state_info.borrow_mut().on_node_info(id, props);
+                                }
+                            })
+                            .register();
+                        add.borrow_mut().node_proxies.insert(id, (nl, node));
+                    }
                 }
             })
             .global_remove(move |id| rem.borrow_mut().on_remove(id))
@@ -815,6 +925,29 @@ mod tests {
         drop(pb);
         std::thread::sleep(Duration::from_millis(200));
         assert!(!has(), "playback node should be gone after drop");
+    }
+
+    #[test]
+    fn merge_node_prop_fields_populates_process_identity_for_matching() {
+        let mut p = NodeProps {
+            binary: String::new(),
+            app_name: "instscreen-playback".into(),
+            portal_app_id: String::new(),
+            pid: None,
+        };
+        let sel = Selector::Exclude {
+            names: vec!["discord".into()],
+            pids: vec![],
+            discord: true,
+        };
+        // Before bound Node::info arrives, pid is None so own-PID exclusion cannot fire.
+        assert!(node_matches(&p, &sel, 4242));
+        merge_node_prop_fields(&mut p, "instscreen", "", "", Some(4242));
+        assert_eq!(p.binary, "instscreen");
+        assert_eq!(p.app_name, "instscreen-playback");
+        assert_eq!(p.pid, Some(4242));
+        // Once Node::info populates pid, own-PID exclusion prevents capturing our own playback.
+        assert!(!node_matches(&p, &sel, 4242));
     }
 
     /// Live smoke: a `pw-cat` child plays silence; a per-app capture must link it and receive

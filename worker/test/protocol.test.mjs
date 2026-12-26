@@ -1,12 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  parseRoomId,
   parseRole,
   parseEnvelope,
   encodeEnvelope,
-  aadHost,
-  aadViewer,
   estimateEgressBytes,
   monthKey,
   corsHeaders,
@@ -16,13 +13,7 @@ import {
   timingSafeEqualHex,
 } from "../src/protocol.js";
 
-test("parseRoomId accepts opaque route ids and rejects junk", () => {
-  assert.equal(parseRoomId("/r/Abcd2345"), "Abcd2345");
-  assert.equal(parseRoomId("/r/abcdefghij"), "abcdefghij");
-  assert.equal(parseRoomId("/r/ab"), "ab");
-  assert.equal(parseRoomId("/r/not valid"), "not valid");
-  assert.equal(parseRoomId("/health"), null);
-  assert.equal(parseRoomId("/r/ab/cd"), null);
+test("ROOM_RE accepts opaque route ids and rejects junk", () => {
   assert.ok(ROOM_RE.test("7Kq2mxP9aa"));
   assert.ok(!ROOM_RE.test("../etc"));
   assert.ok(!ROOM_RE.test("ab"));
@@ -68,12 +59,6 @@ test("parseEnvelope only forwards opaque hex ciphertext", () => {
   assert.equal(parseEnvelope(JSON.stringify({ v: "../x", p })).error, "v inválido");
   const round = JSON.parse(encodeEnvelope("abc123", p));
   assert.deepEqual(round, { v: "abc123", p });
-});
-
-test("v3 AAD is bound to the route id the server already sees", () => {
-  assert.equal(aadHost("sala1"), "instscreen/v3/sala1/h");
-  assert.equal(aadViewer("sala1", "aa"), "instscreen/v3/sala1/v/aa");
-  assert.notEqual(aadHost("sala1"), aadHost("sala2"));
 });
 
 test("budget estimate is bitrate × time × viewers, in bytes", () => {
