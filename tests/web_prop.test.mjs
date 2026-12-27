@@ -1628,20 +1628,33 @@ function startTiles() {
       getBoundingClientRect: () => ({ width: 1280, height: 720 }),
     };
   };
-  const grid = el(), main = el(), left = [];
+  const grid = el(), main = el(), left = [], joined = [];
   grid.append(main);
   const win = {}, doc = { createElement: el, documentElement: { toggleAttribute() {} }, addEventListener() {}, hidden: false };
   vm.runInNewContext(fs.readFileSync(path.join(WEB_DIR, "tiles.js"), "utf8"), { window: win, document: doc, location: { origin: "x" }, addEventListener() {}, setTimeout: () => 0, clearTimeout() {} });
   let mainId = "";
-  const page = { grid, main, url: s => s.id, ask: async () => ({}), mainId: () => mainId, leave: () => left.push(1), join() {}, sound() {}, over() {} };
+  const page = { grid, main, url: s => s.id, ask: async () => ({}), mainId: () => mainId, leave: () => left.push(1), join: () => joined.push(1), sound() {}, over() {} };
   const t = win.instscreenTiles.create(page);
   return {
-    left,
+    left, main, joined,
     heard(...ids) { mainId ||= ids[0]; t.heard({ screens: ids.map(id => ({ id, label: id, sound: "pc" })) }, 1000); },
     // The bar and the card hold the name; a frame is there only while it is open.
     tiles: () => grid.kids.slice(1).map(x => x.kids.at(-1).kids[0].textContent + (x.kids.some(k => k.src) ? "" : " fechada")),
   };
 }
+
+test("several screens in one link: a closed screen can still be joined when it is the only one left", () => {
+  const p = startTiles();
+  p.heard("a", "b");
+  p.main.kids[0].kids[2].onclick(); // "Fechar"
+  p.heard("a");
+  assert.equal(p.main.kids.length, 2, "its card is still there");
+  assert.ok(p.main.classList.contains("closed"));
+  p.main.kids[1].kids[2].onclick(); // "Entrar"
+  assert.equal(p.joined.length, 1);
+  assert.equal(p.main.kids.length, 0, "back to a page with a single player");
+  assert.ok(!p.main.classList.contains("closed"));
+});
 
 test("several screens in one link: whoever watched keeps watching when all of them are replaced", () => {
   const p = startTiles();

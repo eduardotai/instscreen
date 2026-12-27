@@ -168,7 +168,8 @@
     const tell = (t, m) => { try { t.frame.contentWindow.postMessage({ instscreen: m }, location.origin); } catch {} };
 
     function draw() {
-      const list = all(), multi = tiles.size > 0;
+      // Alone but closed by hand: its card stays, or there would be nothing on the page.
+      const list = all(), multi = tiles.size > 0 || list.some(t => !isOpen(t));
       document.documentElement.toggleAttribute("data-multi", multi);
       page.main.classList.toggle("off", multi && !!mainTile.gone);
       if (!multi) {
