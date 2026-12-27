@@ -1228,47 +1228,181 @@ pub(crate) fn shed_video_frame(
     }
 }
 
-/// Finds a bitrate the path can take from packet loss alone. str0m's own estimator stays off
-/// because its pacer adds up to 2 s of delay; without any reaction, a slow uplink just loses
-/// packets until the picture falls apart.
+/// Finds a bitrate the path can take. str0m's own estimator stays off because its pacer adds up to
+/// 2 s of delay; without any reaction, a slow uplink just loses packets until the picture falls
+/// apart.
+///
+/// A full path and a noisy one lose packets alike, but only on the full one does clearly less reach
+/// the other side than we send, resends included. There we go straight to what did get through and
+/// try more in steps, each taken back as soon as the delay grows or packets drop. Climbing without
+/// that memory meets the same wall, and freezes the picture, every few seconds.
 #[derive(Default)]
 pub(crate) struct LossEstimator {
     limit: Option<u32>,
     /// What we were sending when the trouble began: above this the limit is not needed.
     clear_at: u32,
     bad: u8,
+    /// What got through in the last bad second.
+    got: f32,
+    /// What the path carried lately without trouble, averaged over some 8 s.
+    carried: u32,
+    /// Times left to go straight back to the full rate: trouble on a path that was fine until now
+    /// is often brief.
+    hurry: u8,
+    /// The most a full path is known to carry; None while no full path was met.
+    fits: Option<u32>,
+    /// Seconds left below `fits`, so the queue that built up on the path empties.
+    drain: u8,
+    /// Trying more than `fits`.
+    trying: bool,
+    /// Round trip before that.
+    calm_rtt: u32,
+    /// Seconds until the next step, and how long the last failed try made us wait.
+    next_step: u8,
+    wait: u8,
+}
+
+/// One second of one peer's connection.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct PathSample {
+    pub(crate) loss: Option<f32>,
+    /// Audio and video, each counted once.
+    pub(crate) sent_kbps: u32,
+    /// Everything that went out: with headers and resends.
+    pub(crate) wire_kbps: u32,
+    pub(crate) rtt_ms: Option<u32>,
 }
 
 impl LossEstimator {
     const HIGH: f32 = 0.08;
     const LOW: f32 = 0.03;
+    /// Part of what got through that we send afterwards. Headers take 5%; the rest is room for key
+    /// frames, which otherwise overflow the path and start the next freeze.
+    const SAFE: f32 = 0.8;
+    /// More than this part of what we sent got through: that was noise, not a full path.
+    const NOISE: f32 = 0.95;
+    const DRAIN_S: u8 = 2;
+    /// Steps of a try in %. The encoder ignores changes of 10% or less, and a little too much only
+    /// makes the delay grow; the big step is for when the old limit is clearly behind.
+    const SMALL_STEP: u32 = 11;
+    const BIG_STEP: u32 = 44;
+    /// Seconds a step has to hold.
+    const HOLD_S: u8 = 3;
+    const FIRST_WAIT_S: u8 = 4;
+    const MAX_WAIT_S: u8 = 32;
+    /// A round trip this much longer during a try is our own queue on the path.
+    const QUEUE_MS: u32 = 60;
 
     /// Once per second. Returns the current limit in kbps, None when the path is fine.
-    pub(crate) fn tick(&mut self, loss: Option<f32>, sent_kbps: u32) -> Option<u32> {
-        let loss = loss.unwrap_or(0.0);
+    pub(crate) fn tick(&mut self, s: PathSample) -> Option<u32> {
+        let loss = s.loss.unwrap_or(0.0);
         let floor = MIN_KBPS / 2;
-        if loss > Self::HIGH && sent_kbps >= floor {
+        if self.drain > 0 {
+            // The loss reported now is still that of the full queue. If it lasts, stay low.
+            self.drain -= 1;
+            if self.drain == 0 && loss < Self::HIGH {
+                self.limit = self.fits;
+            }
+            if self.drain > 0 || self.hurry == 0 {
+                return self.limit;
+            }
+        }
+        let queued = s
+            .rtt_ms
+            .is_some_and(|r| r > self.calm_rtt.saturating_add(Self::QUEUE_MS));
+        if self.trying && (loss > Self::LOW || queued) {
+            self.wait = (self.wait * 4).min(Self::MAX_WAIT_S);
+            self.back_to_fits(floor);
+        } else if loss > Self::HIGH && s.sent_kbps >= floor {
             // One bad second is often just Wi-Fi; two in a row is a path that cannot keep up.
             self.bad += 1;
+            let got = s.wire_kbps as f32 * (1.0 - loss);
+            let last_got = std::mem::replace(&mut self.got, got);
             if self.bad >= 2 {
                 self.bad = 0;
-                self.clear_at = self.clear_at.max(sent_kbps);
-                let base = self.limit.map_or(sent_kbps, |l| l.min(sent_kbps));
-                self.limit = Some((base as u64 * 85 / 100).max(floor as u64) as u32);
+                self.clear_at = self.clear_at.max(s.sent_kbps);
+                let base = self.limit.map_or(s.sent_kbps, |l| l.min(s.sent_kbps));
+                let cut = ((base as u64 * 85 / 100) as u32).max(floor);
+                // The loss is a round trip older than the rate: the lower of two seconds is safer.
+                // Never far down at once: with many viewers on one upload the loss falls unevenly,
+                // and the worst off sets the bitrate for all.
+                let fits = ((got.min(last_got) * Self::SAFE) as u32)
+                    .max(base / 5 * 2)
+                    .max(floor);
+                if got < base as f32 * Self::NOISE {
+                    self.fits = Some(fits);
+                    let was_fine = self.carried > base / 2;
+                    self.carried = 0;
+                    (self.hurry, self.wait) = if was_fine {
+                        (2, 1)
+                    } else {
+                        (0, Self::FIRST_WAIT_S)
+                    };
+                    self.back_to_fits(floor);
+                } else {
+                    self.fits = self.fits.map(|f| f.min(fits));
+                    self.limit = Some(cut);
+                }
             }
         } else {
             self.bad = 0;
-            if loss < Self::LOW
-                && let Some(l) = self.limit
-            {
-                let up = (l as u64 * 108 / 100).min(u32::MAX as u64) as u32;
-                self.limit = (up < self.clear_at).then_some(up);
-                if self.limit.is_none() {
-                    self.clear_at = 0;
+            if loss < Self::LOW {
+                match self.limit {
+                    Some(l) => self.climb(l, s.sent_kbps, s.rtt_ms.unwrap_or(u32::MAX)),
+                    None => self.carried = self.carried / 8 * 7 + s.sent_kbps / 8,
                 }
             }
         }
         self.limit
+    }
+
+    fn back_to_fits(&mut self, floor: u32) {
+        self.bad = 0;
+        self.trying = false;
+        self.next_step = self.wait;
+        self.drain = Self::DRAIN_S;
+        self.limit = self.fits.map(|f| (f / 5 * 4).max(floor));
+    }
+
+    fn climb(&mut self, l: u32, sent_kbps: u32, rtt_ms: u32) {
+        let up = |pct: u32| (l as u64 * (100 + pct as u64) / 100).min(u32::MAX as u64) as u32;
+        match self.fits {
+            None if up(8) >= self.clear_at => *self = Self::default(),
+            None => self.limit = Some(up(8)),
+            // The first calm second after the trouble.
+            Some(_) if self.hurry > 0 && !self.trying => {
+                self.hurry -= 1;
+                self.trying = true;
+                self.calm_rtt = rtt_ms;
+                self.next_step = Self::HOLD_S;
+                self.limit = Some(self.clear_at);
+            }
+            Some(fits) if l < fits => self.limit = Some(up(8).min(fits)),
+            // The encoder is late or the screen is calm: this step has proved nothing yet.
+            Some(_) if self.trying && l < self.clear_at && sent_kbps < l / 10 * 9 => {}
+            Some(_) if self.next_step > 1 => self.next_step -= 1,
+            // The last step held all the way up: the path has room again.
+            Some(_) if self.trying && l >= self.clear_at => *self = Self::default(),
+            Some(fits) => {
+                let past = l > fits / 5 * 8;
+                if past {
+                    // Not the path it was. Until then a try that fails goes back to `fits`.
+                    self.fits = Some(l / 10 * 9);
+                    self.wait = Self::FIRST_WAIT_S;
+                }
+                if !self.trying {
+                    self.trying = true;
+                    self.calm_rtt = rtt_ms;
+                }
+                self.next_step = Self::HOLD_S;
+                let pct = if past {
+                    Self::BIG_STEP
+                } else {
+                    Self::SMALL_STEP
+                };
+                self.limit = Some(up(pct).min(self.clear_at));
+            }
+        }
     }
 }
 
@@ -1658,6 +1792,7 @@ fn run_peer(
     let mut sent_bytes = 0u64;
     let mut sent_mark = (Instant::now(), 0u64);
     let mut loss = LossEstimator::default();
+    let mut wire_mark = (Instant::now(), 0u64);
     let started = Instant::now();
     let mut pacer = BurstPacer::new(started);
     let mut send_udp = |source: SocketAddr, dest: SocketAddr, data: &[u8]| {
@@ -1731,7 +1866,15 @@ fn run_peer(
                             i.rtt_ms = Some(rtt.as_millis() as u32);
                         }
                         i.loss_pct = s.egress_loss_fraction.map(|f| f * 100.0);
-                        i.bwe_kbps = loss.tick(s.egress_loss_fraction, i.sent_kbps);
+                        let dt = wire_mark.0.elapsed().as_secs_f64().max(0.001);
+                        let wire = s.peer_bytes_tx.saturating_sub(wire_mark.1);
+                        wire_mark = (Instant::now(), s.peer_bytes_tx);
+                        i.bwe_kbps = loss.tick(PathSample {
+                            loss: s.egress_loss_fraction,
+                            sent_kbps: i.sent_kbps,
+                            wire_kbps: (wire as f64 * 8.0 / 1000.0 / dt) as u32,
+                            rtt_ms: s.rtt.map(|r| r.as_millis() as u32),
+                        });
                     }
                     Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                         disconnected_at.get_or_insert_with(Instant::now);
@@ -2481,26 +2624,228 @@ mod tests {
     #[test]
     fn loss_estimator_backs_off_and_recovers() {
         let mut e = LossEstimator::default();
-        assert_eq!(
-            e.tick(Some(0.5), 6000),
-            None,
-            "one bad second is not enough"
-        );
-        assert_eq!(e.tick(Some(0.0), 6000), None);
-        assert_eq!(e.tick(Some(0.2), 6000), None);
-        assert_eq!(e.tick(Some(0.2), 6000), Some(5100));
-        assert_eq!(e.tick(Some(0.05), 5100), Some(5100), "some loss: hold");
-        assert_eq!(e.tick(Some(0.0), 5100), Some(5508));
-        assert_eq!(e.tick(None, 5500), Some(5948));
-        assert_eq!(e.tick(None, 5900), None, "back to normal");
+        // Noise: resends make up for the loss, so as much gets through as we send.
+        let mut tick = |loss: Option<f32>, sent_kbps: u32| {
+            e.tick(PathSample {
+                loss,
+                sent_kbps,
+                wire_kbps: (sent_kbps as f32 / (1.0 - loss.unwrap_or(0.0))) as u32,
+                rtt_ms: None,
+            })
+        };
+        assert_eq!(tick(Some(0.5), 6000), None, "one bad second is not enough");
+        assert_eq!(tick(Some(0.0), 6000), None);
+        assert_eq!(tick(Some(0.2), 6000), None);
+        assert_eq!(tick(Some(0.2), 6000), Some(5100));
+        assert_eq!(tick(Some(0.05), 5100), Some(5100), "some loss: hold");
+        assert_eq!(tick(Some(0.0), 5100), Some(5508));
+        assert_eq!(tick(None, 5500), Some(5948));
+        assert_eq!(tick(None, 5900), None, "back to normal");
         // A nearly idle screen says nothing about the path.
-        assert_eq!(e.tick(Some(0.9), 100), None);
-        assert_eq!(e.tick(Some(0.9), 100), None);
+        assert_eq!(tick(Some(0.9), 100), None);
+        assert_eq!(tick(Some(0.9), 100), None);
         // Never below the floor.
         for _ in 0..100 {
-            e.tick(Some(0.9), 800);
+            tick(Some(0.9), 800);
         }
-        assert_eq!(e.tick(Some(0.05), 800), Some(MIN_KBPS / 2));
+        assert_eq!(tick(Some(0.05), 800), Some(MIN_KBPS / 2));
+    }
+
+    /// What one simulated second looked like: kbps sent, share of packets the path dropped, RTT.
+    struct Second {
+        kbps: u32,
+        loss: f64,
+        rtt_ms: f64,
+    }
+
+    /// A 6 Mbps stream over a path with a 200 ms queue, with the encoder's and the loop's delays.
+    /// `path` gives kbps and random loss for each second.
+    fn over_a_path(secs: usize, base_rtt: f64, path: impl Fn(usize) -> (f64, f64)) -> Vec<Second> {
+        const STEP_MS: usize = 10;
+        let mut e = LossEstimator::default();
+        let (mut kbps, mut target, mut queue) = (6000u32, 6000u32, 0f64);
+        let mut resend = vec![0f64; (secs + 3) * 1000 / STEP_MS];
+        let mut out = vec![];
+        for s in 0..secs {
+            let (cap, noise) = path(s);
+            let (mut wire, mut lost, mut seen, mut seen_lost, mut rtt) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for i in 0..1000 / STEP_MS {
+                // The control loop runs 300 ms after the estimator, in steps of over 10%.
+                if i == 30
+                    && let Some(bps) = crate::session::next_encoder_bitrate(kbps, target)
+                {
+                    kbps = bps / 1000;
+                }
+                let at = s * 1000 / STEP_MS + i;
+                // In kbit: frames are uneven, headers add 5%, a key frame every 5 s adds 0.4 Mbit.
+                let uneven = if i % 7 < 3 { 1.2 } else { 0.85 };
+                let key = if s % 5 == 4 && i == 50 { 400.0 } else { 0.0 };
+                let fresh = key + kbps as f64 * 1.05 * uneven * STEP_MS as f64 / 1e3;
+                let sent = fresh + resend[at];
+                let mut gone = sent * noise;
+                queue = (queue + sent - gone - cap * STEP_MS as f64 / 1e3).max(0.0);
+                let over = (queue - cap * 0.2).max(0.0);
+                queue -= over;
+                gone += over;
+                rtt = base_rtt + queue / cap * 1e3;
+                resend[at + (rtt as usize + 40) / STEP_MS] += gone.min(fresh);
+                wire += sent;
+                lost += gone;
+                // The last round trip has no report yet.
+                if ((i * STEP_MS) as f64) < 1000.0 - rtt {
+                    seen += sent;
+                    seen_lost += gone;
+                }
+            }
+            out.push(Second {
+                kbps,
+                loss: lost / wire,
+                rtt_ms: rtt,
+            });
+            target = target_kbps(
+                6000,
+                &[e.tick(PathSample {
+                    loss: Some((seen_lost / seen) as f32),
+                    sent_kbps: kbps,
+                    wire_kbps: wire as u32,
+                    rtt_ms: Some(rtt as u32),
+                })],
+                0,
+                1,
+            );
+        }
+        out
+    }
+
+    fn lossy(s: &[Second]) -> usize {
+        s.iter().filter(|s| s.loss > 0.03).count()
+    }
+
+    fn mean_kbps(s: &[Second]) -> u32 {
+        s.iter().map(|s| s.kbps).sum::<u32>() / s.len() as u32
+    }
+
+    #[test]
+    fn slow_upload_settles_instead_of_hitting_the_wall_again_and_again() {
+        for (cap, rtt) in [(4000, 30.0), (4000, 200.0), (5000, 30.0), (3000, 30.0)] {
+            let s = over_a_path(60, rtt, |_| (cap as f64, 0.0));
+            assert!(lossy(&s[..10]) <= 7, "{cap}: {} s", lossy(&s[..10]));
+            assert!(lossy(&s[10..]) <= 5, "{cap}: {} s", lossy(&s[10..]));
+            let used = mean_kbps(&s[10..]);
+            assert!(used >= cap * 3 / 4, "{cap}: only {used} used");
+            // The session goes to 30 fps after 3 s in a row below 2 Mbps.
+            assert!(
+                s.windows(3).all(|w| w.iter().any(|s| s.kbps >= 2000)),
+                "{cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn enough_upload_or_a_little_noise_changes_nothing() {
+        for (cap, noise) in [(8000.0, 0.0), (50e3, 0.01), (50e3, 0.02), (50e3, 0.05)] {
+            let s = over_a_path(60, 30.0, |_| (cap, noise));
+            assert!(s.iter().all(|s| s.kbps == 6000), "{cap} {noise}");
+        }
+    }
+
+    #[test]
+    fn full_quality_is_back_soon() {
+        let back = |s: &[Second], from: usize| {
+            s[from..].iter().position(|s| s.kbps >= 5400).unwrap_or(999)
+        };
+        // Noise is never taken for a full path.
+        let s = over_a_path(30, 30.0, |t| {
+            (50e3, if (12..16).contains(&t) { 0.2 } else { 0.0 })
+        });
+        assert!(back(&s, 16) <= 5, "noise: {} s", back(&s, 16));
+        // Someone else's download takes most of the upload for a while.
+        for dip in [1, 2, 5] {
+            let during = 12..12 + dip;
+            let s = over_a_path(40, 30.0, |t| {
+                (if during.contains(&t) { 3e3 } else { 20e3 }, 0.0)
+            });
+            let back = back(&s, during.end);
+            assert!(back <= 5, "dip of {dip} s: {back} s");
+        }
+        // More room where there never was: the next try can be 32 s away, and goes in small steps.
+        let s = over_a_path(120, 30.0, |t| (if t < 60 { 4e3 } else { 10e3 }, 0.0));
+        assert!(back(&s, 60) <= 60, "more room: {} s", back(&s, 60));
+    }
+
+    #[test]
+    fn one_unlucky_viewer_does_not_take_the_bitrate_far_down_at_once() {
+        let mut e = LossEstimator::default();
+        let s = PathSample {
+            loss: Some(0.9),
+            sent_kbps: 6000,
+            wire_kbps: 6300,
+            rtt_ms: None,
+        };
+        e.tick(s);
+        assert_eq!(e.tick(s), Some(1920), "80% of 40% while the queue empties");
+    }
+
+    #[test]
+    fn a_step_counts_only_once_it_was_sent() {
+        let mut e = LossEstimator {
+            limit: Some(4000),
+            fits: Some(3000),
+            clear_at: 6000,
+            trying: true,
+            next_step: 1,
+            ..Default::default()
+        };
+        let mut tick = |sent_kbps| {
+            e.tick(PathSample {
+                sent_kbps,
+                ..Default::default()
+            })
+        };
+        for _ in 0..10 {
+            assert_eq!(tick(2000), Some(4000), "a calm screen proves nothing");
+        }
+        assert_eq!(tick(3900), Some(4440));
+    }
+
+    #[test]
+    fn upload_that_shrinks_is_met_in_a_few_seconds() {
+        let s = over_a_path(60, 30.0, |t| (if t < 10 { 10e3 } else { 3e3 }, 0.0));
+        assert!(lossy(&s[10..]) <= 7, "{}", lossy(&s[10..]));
+        assert!(s[20..].iter().filter(|s| s.rtt_ms > 150.0).count() <= 6);
+        assert!(mean_kbps(&s[20..]) >= 2200);
+    }
+
+    #[test]
+    fn a_try_that_fails_goes_back_and_waits_longer() {
+        let mut e = LossEstimator::default();
+        let mut tick = |loss: f32, sent_kbps, wire_kbps| {
+            e.tick(PathSample {
+                loss: Some(loss),
+                sent_kbps,
+                wire_kbps,
+                rtt_ms: None,
+            })
+        };
+        tick(0.5, 6000, 8000);
+        assert_eq!(tick(0.5, 6000, 8000), Some(2560), "lets the queue empty");
+        tick(0.5, 2560, 3000);
+        assert_eq!(
+            tick(0.0, 2560, 3000),
+            Some(3200),
+            "then near what got through"
+        );
+        for _ in 0..3 {
+            assert_eq!(tick(0.0, 3200, 3360), Some(3200), "and waits there");
+        }
+        assert_eq!(tick(0.0, 3200, 3360), Some(3552), "tries a little more");
+        assert_eq!(tick(0.04, 3552, 3800), Some(2560), "did not fit");
+        tick(0.0, 2560, 2700);
+        assert_eq!(tick(0.0, 2560, 2700), Some(3200));
+        for _ in 0..15 {
+            assert_eq!(tick(0.0, 3200, 3360), Some(3200), "waits longer now");
+        }
+        assert_eq!(tick(0.0, 3200, 3360), Some(3552));
     }
 
     #[test]
