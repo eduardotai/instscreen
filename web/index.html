@@ -126,7 +126,8 @@ header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .unmute{position:absolute;top:14px;right:14px;z-index:2}
 .bar{position:absolute;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:28px 16px 14px;background:linear-gradient(transparent,rgba(14,16,18,.94));transition:opacity .25s}
 /* Keyboard focus keeps the bar in view. */
-.stage.idle .bar:not(:has(:focus-visible)){opacity:0}
+.stage.idle .bar:not(:has(:focus-visible)){opacity:0;pointer-events:none}
+.stage.waking .bar{pointer-events:none}
 .btn{text-decoration:none;color:var(--tx);height:42px;padding:0 15px;display:inline-flex;align-items:center;gap:8px;background:rgba(36,40,46,.92);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:600;font-size:14px;transition:background .15s,border-color .15s}
 .btn:hover{background:var(--s3);border-color:#464C55}
 .btn[aria-pressed=true]{background:var(--sel);color:var(--acc-hi);border-color:var(--acc)}
@@ -1266,15 +1267,13 @@ function toggleFullscreen() {
 $("fsBtn").onclick = toggleFullscreen;
 $("video").ondblclick = () => $("fsBtn").click();
 $("stage").onpointermove = wake;
-// The touch that brings the controls back must not press the one that was hidden under the finger.
-let wokeByTouch = false;
+// The touch that brings the controls back must not press or drag the one hidden under the finger. The
+// browser sends its click only after the finger is up, so the bar stays untouchable until just after.
 $("stage").onpointerdown = e => {
-  wokeByTouch = e.pointerType === "touch" && $("stage").classList.contains("idle");
+  if (e.pointerType === "touch" && $("stage").classList.contains("idle")) $("stage").classList.add("waking");
   wake();
 };
-$("stage").addEventListener("click", e => {
-  if (wokeByTouch && e.target.closest(".bar")) { e.stopPropagation(); e.preventDefault(); }
-}, true);
+$("stage").onpointerup = $("stage").onpointercancel = () => setTimeout(() => $("stage").classList.remove("waking"), 300);
 }
 </script>
 <script>

@@ -13,9 +13,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "web");
 const RELAY_SRC = fs.readFileSync(path.join(WEB_DIR, "relay.js"), "utf8");
-const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
+const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8").replaceAll("\r\n", "\n");
 const SERVIDOR_HTML = fs.readFileSync(path.join(WEB_DIR, "servidor.html"), "utf8");
-const TRANSMITIR_HTML = fs.readFileSync(path.join(WEB_DIR, "transmitir.html"), "utf8");
+const TRANSMITIR_HTML = fs.readFileSync(path.join(WEB_DIR, "transmitir.html"), "utf8").replaceAll("\r\n", "\n");
 
 // Deterministic xorshift64* PRNG for reproducible property testing.
 function makeRng(seed = 0x9e3779b97f4a7c15n) {
@@ -1598,24 +1598,27 @@ test("viewer page: the first touch brings the hidden controls back without press
   const timers = [];
   const { $, ctx } = fakePage({ idle: null, clearTimeout() {}, setTimeout: (f) => timers.push(f) });
   const stage = $("stage"), from = INDEX_HTML.indexOf('$("stage").onpointermove');
-  stage.classList.contains = (c) => stage.classList.set.has(c);
-  stage.addEventListener = (_, f) => { stage.click = f; };
+  const has = (c) => stage.classList.set.has(c);
+  stage.classList.contains = has;
   vm.runInContext(extractFunction(INDEX_HTML, "wake") + INDEX_HTML.slice(from, INDEX_HTML.indexOf("\n}\n</script>", from)), ctx);
-  const tap = (pointerType, inBar = true) => {
-    let blocked = false;
-    stage.onpointerdown({ pointerType });
-    stage.click({ target: { closest: () => inBar }, stopPropagation: () => { blocked = true; }, preventDefault() {} });
-    return blocked;
-  };
-  ctx.wake(); timers.pop()();
-  assert.ok(stage.classList.set.has("idle"));
-  assert.equal(tap("touch"), true);
-  assert.equal(stage.classList.set.has("idle"), false);
-  assert.equal(tap("touch"), false, "the second one counts");
-  timers.pop()();
-  assert.equal(tap("touch", false), false, "the sound button is never hidden");
-  timers.pop()();
-  assert.equal(tap("mouse"), false);
+  const hide = () => { ctx.wake(); timers.pop()(); assert.ok(has("idle")); };
+  // While "waking" the bar takes no touch: not a click, and not a drag of the volume either.
+  assert.match(INDEX_HTML, /^\.stage\.waking \.bar\{pointer-events:none\}$/m);
+  assert.match(INDEX_HTML, /^\.stage\.idle \.bar:not\(:has\(:focus-visible\)\)\{opacity:0;pointer-events:none\}$/m);
+  for (const end of ["onpointerup", "onpointercancel"]) {
+    hide();
+    stage.onpointerdown({ pointerType: "touch" });
+    assert.deepEqual([has("idle"), has("waking")], [false, true]);
+    stage[end]();
+    assert.ok(has("waking"), "the click comes after the finger is up");
+    timers.pop()();
+    assert.equal(has("waking"), false);
+  }
+  stage.onpointerdown({ pointerType: "touch" });
+  assert.equal(has("waking"), false, "the second touch counts");
+  hide();
+  stage.onpointerdown({ pointerType: "mouse" });
+  assert.equal(has("waking"), false);
 });
 
 test("broadcaster page: the link is copied by itself, and it says so only when it was", async () => {
