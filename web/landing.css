@@ -1749,6 +1749,11 @@ html[data-mode="landing"] #landing .lp-foot a:hover {
 .tx-page .tag.unk { background: rgba(255, 255, 255, 0.05); color: var(--mut); border: 1px solid var(--line); }
 .tx-page .linkrow { display: flex; gap: 8px; flex-wrap: wrap; }
 .tx-page .linkrow input { flex: 1; min-width: 220px; font-family: var(--lp-font-mono); font-size: 12.5px; }
+.tx-page .shares { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.tx-page .share { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.tx-page .share .seg { justify-content: space-between; flex-wrap: nowrap; }
+.tx-page .share .btn { height: 32px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
+.tx-page .share small { color: var(--mut); }
 .tx-page .viewers { display: flex; flex-wrap: wrap; gap: 8px; }
 .tx-page .vchip { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line); font-size: 13px; }
 .tx-page .vchip button { background: none; border: 0; color: var(--live-tx); cursor: pointer; font-weight: 700; }

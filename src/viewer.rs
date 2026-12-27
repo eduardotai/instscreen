@@ -17,6 +17,7 @@ use str0m::{Event, IceConnectionState, Input, Output, RtcConfig};
 
 use crate::decoder::{Decoder, Nv12};
 use crate::playback::Playback;
+use crate::room::ScreenInfo;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Link {
@@ -87,28 +88,192 @@ pub struct Watch {
     pub stats: Arc<Mutex<WatchStats>>,
     /// 0..1 as f32 bits.
     pub volume: Arc<AtomicU32>,
+    /// Which screen of the link this is. Without an id until the host tells (or never, if the host
+    /// is from before a link could have several).
+    showing: Arc<Mutex<ScreenInfo>>,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+/// The host's latest list. None until it sends one (older hosts never do).
+type Screens = Arc<Mutex<Option<Vec<ScreenInfo>>>>;
 
-impl Watch {
-    pub fn start(
+enum List {
+    Screens(Vec<ScreenInfo>),
+    /// Removed, or the link changed.
+    Refused(String),
+    Unknown,
+}
+
+/// How often to ask what screens there are. On our network it costs nothing.
+const POLL_LAN: Duration = Duration::from_secs(3);
+const POLL_INTERNET: Duration = Duration::from_secs(15);
+
+/// Someone watching a link: opens its screens, and hears about the ones that come later.
+/// To the host it is one person, however many screens are open.
+pub struct LinkWatch {
+    link: Link,
+    name: String,
+    cid: String,
+    brokers: Vec<String>,
+    signal_url: String,
+    repaint: Repaint,
+    screens: Screens,
+    /// Why the host turned us away, once it did.
+    refused: Arc<Mutex<Option<String>>>,
+    /// Already handed out by `fresh`: a screen the user closed does not open again by itself.
+    known: Vec<String>,
+    stop: Arc<AtomicBool>,
+}
+
+impl LinkWatch {
+    pub fn new(
         link: &str,
         name: &str,
         brokers: Vec<String>,
         signal_url: String,
-        volume: f32,
         repaint: Repaint,
     ) -> Result<Self> {
-        let link = parse_link(link)?;
+        let w = Self {
+            link: parse_link(link)?,
+            name: name.to_string(),
+            cid: crate::session::random_id(16),
+            brokers,
+            signal_url,
+            repaint,
+            screens: Arc::default(),
+            refused: Arc::default(),
+            known: Vec::new(),
+            stop: Arc::default(),
+        };
+        w.follow_list()?;
+        Ok(w)
+    }
+
+    /// Opens a screen. None: whichever comes first, when we do not know what there is yet.
+    pub fn open(&self, screen: Option<&ScreenInfo>, volume: f32) -> Result<Watch> {
+        self.refused.lock().unwrap().take();
+        Watch::spawn(self, screen, volume)
+    }
+
+    /// Screens that came up since last time. `open` is what is already being watched.
+    pub fn fresh<'a>(&mut self, open: impl IntoIterator<Item = &'a Watch>) -> Vec<ScreenInfo> {
+        let Some(list) = self.screens.lock().unwrap().clone() else {
+            return Vec::new();
+        };
+        let open = open.into_iter().map(|w| w.info().id);
+        self.known.extend(open.filter(|id| !id.is_empty()));
+        let new: Vec<_> = list
+            .into_iter()
+            .filter(|s| !self.known.contains(&s.id))
+            .collect();
+        self.known.extend(new.iter().map(|s| s.id.clone()));
+        new
+    }
+
+    /// Lets `fresh` hand out again the screens the user closed.
+    pub fn reopen_closed(&mut self) {
+        self.known.clear();
+    }
+
+    pub fn on_air(&self, id: &str) -> bool {
+        let list = self.screens.lock().unwrap();
+        list.as_ref().is_none_or(|l| l.iter().any(|s| s.id == id))
+    }
+
+    fn follow_list(&self) -> Result<()> {
+        let (link, name, cid) = (self.link.clone(), self.name.clone(), self.cid.clone());
+        let (brokers, url) = (self.brokers.clone(), self.signal_url.clone());
+        let refused = self.refused.clone();
+        let (screens, stop, repaint) = (
+            self.screens.clone(),
+            self.stop.clone(),
+            self.repaint.clone(),
+        );
+        let every = match &link {
+            Link::Lan { .. } => POLL_LAN,
+            Link::Internet { .. } => POLL_INTERNET,
+        };
+        std::thread::Builder::new()
+            .name("instscreen-screens".into())
+            .spawn(move || {
+                let mut wait = every;
+                let mut no = 0;
+                while sleep_unless(&stop, wait) {
+                    wait = every;
+                    let before = screens.lock().unwrap().clone();
+                    if before.is_none() {
+                        continue; // not in yet, or an older host
+                    }
+                    let who = Who {
+                        link: &link,
+                        name: &name,
+                        cid: &cid,
+                        screen: "",
+                        brokers: &brokers,
+                        signal_url: &url,
+                        restarting: false,
+                    };
+                    match who.ask_list() {
+                        Ok(List::Screens(new)) => {
+                            no = 0;
+                            let mut now = screens.lock().unwrap();
+                            // Changed while we asked: what we got may be the older of the two.
+                            if *now == before && before.as_ref() != Some(&new) {
+                                *now = Some(new);
+                                drop(now);
+                                repaint();
+                            }
+                        }
+                        // Asked twice, to be sure.
+                        Ok(List::Refused(why)) => {
+                            no += 1;
+                            if no >= 2 {
+                                *refused.lock().unwrap() = Some(why);
+                                wait = every * 4;
+                            } else {
+                                wait = Duration::from_millis(1500);
+                            }
+                        }
+                        Ok(List::Unknown) | Err(_) => wait = every * 4,
+                    }
+                }
+            })?;
+        Ok(())
+    }
+}
+
+impl Drop for LinkWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
+/// Which screens start with sound, given what each one carries (`ScreenInfo::sound`), in order.
+/// Several screens often carry the same sound, and hearing it twice is an echo. The whole PC
+/// includes any single app.
+pub fn with_sound(sounds: &[&str]) -> Vec<bool> {
+    let pc = sounds.iter().position(|s| *s == "pc");
+    (0..sounds.len())
+        .map(|i| match (sounds[i], pc) {
+            ("", _) => true, // silent, or an older host that does not say
+            (_, Some(first)) => i == first,
+            (s, None) => !sounds[..i].contains(&s),
+        })
+        .collect()
+}
+
+pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+impl Watch {
+    fn spawn(room: &LinkWatch, screen: Option<&ScreenInfo>, volume: f32) -> Result<Self> {
         let mut w = Self {
             phase: Arc::new(Mutex::new(Phase::Connecting("Preparando conexão…".into()))),
             frame: Arc::default(),
             stats: Arc::default(),
             volume: Arc::new(AtomicU32::new(volume.to_bits())),
+            showing: Arc::new(Mutex::new(screen.cloned().unwrap_or_default())),
             paused: Arc::default(),
             stop: Arc::default(),
             thread: None,
@@ -120,18 +285,26 @@ impl Watch {
             volume: w.volume.clone(),
             paused: w.paused.clone(),
             stop: w.stop.clone(),
-            repaint,
+            showing: w.showing.clone(),
+            screens: room.screens.clone(),
+            refused: room.refused.clone(),
+            repaint: room.repaint.clone(),
         };
-        let name = name.to_string();
+        let (link, name, cid) = (room.link.clone(), room.name.clone(), room.cid.clone());
+        let (brokers, signal_url) = (room.brokers.clone(), room.signal_url.clone());
         let thread = std::thread::Builder::new()
             .name("instscreen-watch".into())
-            .spawn(move || watch_loop(&ctx, &link, &name, &brokers, &signal_url))?;
+            .spawn(move || watch_loop(&ctx, &link, &name, &cid, &brokers, &signal_url))?;
         w.thread = Some(thread);
         Ok(w)
     }
 
     pub fn phase(&self) -> Phase {
         self.phase.lock().unwrap().clone()
+    }
+
+    pub fn info(&self) -> ScreenInfo {
+        self.showing.lock().unwrap().clone()
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -160,10 +333,40 @@ struct Ctx {
     volume: Arc<AtomicU32>,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    showing: Arc<Mutex<ScreenInfo>>,
+    screens: Screens,
+    refused: Arc<Mutex<Option<String>>>,
     repaint: Repaint,
 }
 
 impl Ctx {
+    /// The host told us that this is over. A direct connection says nothing when it ends, so
+    /// without this it takes many seconds to notice.
+    fn over(&self) -> Option<End> {
+        if let Some(why) = self.refused.lock().unwrap().clone() {
+            return Some(End::Refused(why));
+        }
+        let id = self.showing.lock().unwrap().id.clone();
+        let list = self.screens.lock().unwrap();
+        let gone = !id.is_empty() && list.as_ref().is_some_and(|l| l.iter().all(|s| s.id != id));
+        gone.then_some(End::Gone)
+    }
+
+    /// What the host says about its screens, in any of its answers.
+    fn note_screens(&self, res: &serde_json::Value) {
+        let Some(list) = read_screens(res) else {
+            return;
+        };
+        if let Some(id) = res["screen"].as_str() {
+            // Before the list: whoever reads it must know this one is already open.
+            if let Some(mine) = list.iter().find(|s| s.id == id) {
+                *self.showing.lock().unwrap() = mine.clone();
+            }
+        }
+        *self.screens.lock().unwrap() = Some(list);
+        (self.repaint)();
+    }
+
     fn set(&self, p: Phase) {
         *self.phase.lock().unwrap() = p;
         (self.repaint)();
@@ -187,6 +390,13 @@ pub(crate) enum End {
     Goodbye,
     Dropped,
     Stopped,
+    /// This screen is not shared anymore; others of the same link may be.
+    Gone,
+}
+
+/// The screens in a host's answer. None: an older host.
+fn read_screens(res: &serde_json::Value) -> Option<Vec<ScreenInfo>> {
+    serde_json::from_value(res.get("screens")?.clone()).ok()
 }
 
 /// True if the SDP contains at least one IPv6 `a=candidate:` (checks field 4, the IP address,
@@ -202,9 +412,13 @@ pub(crate) fn sdp_has_ipv6(sdp: &str) -> bool {
 
 /// Sleeps `d` unless the viewer is closed meanwhile (then false).
 fn pause(ctx: &Ctx, d: Duration) -> bool {
+    sleep_unless(&ctx.stop, d)
+}
+
+fn sleep_unless(stop: &AtomicBool, d: Duration) -> bool {
     let until = Instant::now() + d;
     while Instant::now() < until {
-        if ctx.stop.load(Relaxed) {
+        if stop.load(Relaxed) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -228,7 +442,7 @@ pub(crate) fn step_watch_retry(
     let end = match res {
         Ok(()) | Err((End::Stopped, _)) => return RetryStep::Stop,
         Err((End::Wait(msg), _)) => return RetryStep::Wait(msg),
-        Err((End::Refused(msg), _)) => return RetryStep::End(End::Refused(msg)),
+        Err((e @ (End::Refused(_) | End::Gone), _)) => return RetryStep::End(e),
         Err((e, was_live)) => {
             if was_live {
                 *ever_live = true;
@@ -294,17 +508,19 @@ impl Restart {
     }
 }
 
-fn watch_loop(ctx: &Ctx, link: &Link, name: &str, brokers: &[String], signal_url: &str) {
+fn watch_loop(ctx: &Ctx, link: &Link, name: &str, cid: &str, brokers: &[String], signal_url: &str) {
     // Network blip: reconnect by ourselves a few times before showing the end screen (CP6).
     let mut retries = 0u64;
     let mut ever_live = false;
     let mut restart = Restart::default();
-    let cid = crate::session::random_id(16);
     loop {
+        // Once we know which screen this is, a reconnect must not land on another one.
+        let screen = ctx.showing.lock().unwrap().id.clone();
         let who = Who {
             link,
             name,
-            cid: &cid,
+            cid,
+            screen: &screen,
             brokers,
             signal_url,
             restarting: restart.recent(Instant::now()),
@@ -392,6 +608,10 @@ pub(crate) fn end_phase(e: End, link: &Link) -> Phase {
             }
             .into(),
         ),
+        End::Gone => (
+            "Essa tela não está mais no ar".into(),
+            "Quem transmite parou de mostrar esta tela.".into(),
+        ),
         End::Goodbye | End::Dropped | End::Stopped => (
             "A transmissão terminou".into(),
             "Quem transmite parou, removeu você ou ficou sem conexão.".into(),
@@ -463,6 +683,8 @@ struct Who<'a> {
     name: &'a str,
     /// Same id for the whole watch: a reconnect is not a second viewer.
     cid: &'a str,
+    /// "" = whichever comes first.
+    screen: &'a str,
     brokers: &'a [String],
     signal_url: &'a str,
     /// The stream is restarting (see `Restart`).
@@ -478,9 +700,38 @@ impl Who<'_> {
 
     /// Offer body. `mk`: we understand a media key that is not the one in the link.
     fn request(&self, sdp: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
+        let mut body = serde_json::json!({
             "sdp": sdp, "name": self.name, "cid": self.cid, "t": self.token(),
             "sframe": true, "mk": 1,
+        });
+        if !self.screen.is_empty() {
+            body["screen"] = self.screen.into();
+        }
+        body
+    }
+
+    /// The screens there are now.
+    fn ask_list(&self) -> Result<List> {
+        let body = serde_json::json!({
+            "screens": 1, "name": self.name, "cid": self.cid, "t": self.token(),
+        });
+        let res = match self.link {
+            // Asked over and over: only our own server, not the public ones too.
+            Link::Internet { room, token } if !self.signal_url.trim().is_empty() => {
+                let (vid, ts) = crate::relay::new_viewer_id();
+                let limit = Duration::from_secs(8);
+                let url = self.signal_url;
+                let v = crate::relay::viewer_request_worker(
+                    url, room, token, &vid, ts, body, limit, None,
+                )?;
+                v.get("res").cloned().unwrap_or(v)
+            }
+            _ => signal(self.link, body, self.brokers, self.signal_url)?,
+        };
+        Ok(match (read_screens(&res), res["error"].as_str()) {
+            (Some(list), _) => List::Screens(list),
+            (None, Some(why)) => List::Refused(why.into()),
+            _ => List::Unknown,
         })
     }
 }
@@ -516,6 +767,10 @@ fn session(ctx: &Ctx, who: &Who, force_p2p: bool) -> std::result::Result<(), (En
         body["force_p2p"] = true.into();
     }
     let res = signal(link, body, who.brokers, who.signal_url).map_err(sig)?;
+    ctx.note_screens(&res);
+    if res["gone"].as_bool() == Some(true) {
+        return Err((End::Gone, false));
+    }
     if let Some(w) = res["wait"].as_str() {
         return Err((End::Wait(w.chars().take(80).collect()), false));
     }
@@ -925,6 +1180,11 @@ fn run(
             let mut st = ctx.stats.lock().unwrap();
             st.kbps = (bytes as f64 * 8.0 / 1000.0 / mark.elapsed().as_secs_f64()) as u32;
             (bytes, mark) = (0, Instant::now());
+            drop(st);
+            if let Some(end) = ctx.over() {
+                crate::rtc::hang_up(&mut rtc, sframe, &sock_map);
+                break Err((end, live));
+            }
         }
         let now = Instant::now();
         if now >= timeout {
@@ -1367,6 +1627,9 @@ mod tests {
                 volume: Arc::default(),
                 paused: Arc::default(),
                 stop: Arc::default(),
+                showing: Arc::default(),
+                screens: Arc::default(),
+                refused: Arc::default(),
                 repaint: Arc::new(|| {}),
             };
             let media = relay.then(|| RelayMedia {
@@ -1466,7 +1729,7 @@ mod tests {
                 asked.fetch_add(1, Relaxed);
             })
         });
-        let http = crate::signal::HttpServer::start(18890, hub.clone(), "tok".into()).unwrap();
+        let http = crate::signal::HttpServer::for_hub(18890, hub.clone(), "tok".into()).unwrap();
         let feeding = Arc::new(AtomicBool::new(true));
         let feeder = std::thread::spawn({
             let (hub, asked, feeding) = (hub.clone(), asked.clone(), feeding.clone());
@@ -1482,8 +1745,8 @@ mod tests {
             }
         });
         let link = format!("http://127.0.0.1:{}/#t=tok", http.port);
-        let watch =
-            || Watch::start(&link, "Ana", vec![], String::new(), 0.0, Arc::new(|| {})).unwrap();
+        let room = LinkWatch::new(&link, "Ana", vec![], String::new(), Arc::new(|| {})).unwrap();
+        let watch = || room.open(None, 0.0).unwrap();
         let until = |what: &str, ok: &dyn Fn() -> bool| {
             let t = Instant::now();
             while !ok() {
@@ -1538,6 +1801,117 @@ mod tests {
         feeding.store(false, Relaxed);
         feeder.join().unwrap();
         hub.close_all();
+    }
+
+    #[test]
+    fn the_same_sound_plays_once() {
+        assert_eq!(with_sound(&["pc", "pc", ""]), [true, false, true]);
+        // An app is already in the sound of the whole PC, whichever came first.
+        assert_eq!(with_sound(&["app7", "pc", "app7"]), [false, true, false]);
+        assert_eq!(with_sound(&["app7", "app9", "app7"]), [true, true, false]);
+        assert_eq!(with_sound(&["", ""]), [true, true], "older hosts");
+    }
+
+    /// A real room and a real viewer on this machine: one link brings every screen, a screen added
+    /// later shows up, one that stops leaves, and the first one is not special.
+    #[test]
+    fn one_link_brings_every_screen_as_they_come_and_go() {
+        use crate::audio::AudioMode;
+        use crate::capture::Source;
+        use crate::rtc::{Door, Hub};
+        let door = Door::new(1); // one person, however many screens
+        let room = crate::room::ShareRoom::open(door.clone(), 18990, None).unwrap();
+        let monitor = Source::Monitor {
+            index: 0,
+            name: "segredo".into(),
+            w: 64,
+            h: 64,
+        };
+        let camera = Source::Webcam {
+            name: "segredo".into(),
+            link: String::new(),
+        };
+        let feeding = Arc::new(AtomicBool::new(true));
+        let screen = |source: &Source| {
+            let hub = Hub::behind(door.clone(), 4000, 0, Arc::new(|| {}));
+            let id = room.add(source, &AudioMode::Off, &hub);
+            let (h, on) = (hub.clone(), feeding.clone());
+            std::thread::spawn(move || {
+                while on.load(Relaxed) {
+                    h.send_video(tiny_h264(true, 0), crate::rtc::qpc_now_100ns(), true);
+                    std::thread::sleep(Duration::from_millis(33));
+                }
+            });
+            (hub, id)
+        };
+        let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
+            let t = Instant::now();
+            while !ok() {
+                assert!(t.elapsed() < Duration::from_secs(20), "timeout: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (first, first_id) = screen(&monitor);
+        let (second, _) = screen(&camera);
+        let port = room.lan_links().first().cloned();
+        let port = port.as_deref().and_then(|l| l.rsplit_once(':'));
+        let Some((_, rest)) = port else { return }; // no network here
+        let link = format!("http://127.0.0.1:{rest}");
+
+        let mut ana = LinkWatch::new(&link, "Ana", vec![], String::new(), Arc::new(|| {})).unwrap();
+        let mut open = vec![ana.open(None, 0.0).unwrap()];
+        let mut grow = |open: &mut Vec<Watch>, n: usize| {
+            until("screens open and live", &mut || {
+                let new = ana.fresh(open.iter());
+                open.extend(new.iter().map(|s| ana.open(Some(s), 0.0).unwrap()));
+                open.len() == n && open.iter().all(|w| w.phase() == Phase::Live)
+            });
+        };
+        grow(&mut open, 2);
+        let labels =
+            |open: &[Watch]| -> Vec<String> { open.iter().map(|w| w.info().label).collect() };
+        assert_eq!(labels(&open), ["Tela", "Câmera"]);
+        let people = first.people();
+        assert_eq!(
+            (people.len(), people[0].1),
+            (1, 2),
+            "one person, two screens"
+        );
+
+        let (third, _) = screen(&monitor);
+        grow(&mut open, 3);
+        assert_eq!(labels(&open), ["Tela", "Câmera", "Tela 2"]);
+
+        room.remove(&first_id);
+        first.close_all();
+        until("the first one is off the list", &mut || {
+            !ana.on_air(&first_id)
+        });
+        assert!(second.len() == 1 && third.len() == 1, "the others go on");
+        until("and says why", &mut || {
+            open[0].phase() == end_phase(End::Gone, &ana.link)
+        });
+
+        // Bia does not fit, on any screen.
+        let bia = LinkWatch::new(&link, "Bia", vec![], String::new(), Arc::new(|| {})).unwrap();
+        let w = bia.open(None, 0.0).unwrap();
+        until("full", &mut || matches!(w.phase(), Phase::Ended { .. }));
+
+        // Removed from one screen: out of all of them.
+        third.kick(third.peers()[0].id);
+        assert_eq!((second.len(), third.len()), (0, 0));
+        until("told why", &mut || {
+            open[1..]
+                .iter()
+                .all(|w| matches!(w.phase(), Phase::Ended { text, .. } if text.contains("removeu")))
+        });
+        let again = ana.open(None, 0.0).unwrap();
+        until("and stays out", &mut || {
+            matches!(again.phase(), Phase::Ended { .. })
+        });
+        feeding.store(false, Relaxed);
+        second.close_all();
+        third.close_all();
     }
 
     #[test]

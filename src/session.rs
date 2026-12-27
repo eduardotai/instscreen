@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use crate::capture::Source;
 use crate::gpu::Gpu;
 use crate::pipeline::{Preset, VideoPipeline};
-use crate::rtc::Hub;
+use crate::room::ShareRoom;
+use crate::rtc::{Door, Hub};
 use crate::stats::{Sampler, Snapshot};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SessionConfig {
     pub source: Source,
     pub preset: Preset,
@@ -28,8 +29,11 @@ pub struct SessionConfig {
     pub replay_secs: u32,
     /// Set while `Session::start` runs: give up before anyone could reach the share.
     pub cancel: Arc<AtomicBool>,
+    /// Another share's room: this one becomes one more screen of the same link. None: a new link.
+    pub room: Option<Arc<ShareRoom>>,
 }
 
+#[derive(Clone)]
 pub struct Room {
     pub id: String,
     /// Goes in the link: encrypts signaling and lets a viewer in.
@@ -60,8 +64,10 @@ pub(crate) fn next_encoder_bitrate(current: u32, target: u32) -> Option<u32> {
 
 pub struct Session {
     pub hub: Arc<Hub>,
-    pub lan_links: Vec<String>,
-    pub internet_link: Option<String>,
+    /// The link this screen is part of.
+    pub room: Arc<ShareRoom>,
+    /// Which screen of the room this is.
+    pub screen: String,
     pub started: Instant,
     pub encoder_name: String,
     #[cfg(target_os = "linux")]
@@ -75,8 +81,6 @@ pub struct Session {
     /// Why the session ended by itself (window closed...), if it did.
     pub end_reason: Arc<Mutex<Option<String>>>,
     control: Option<JoinHandle<()>>,
-    http: Option<crate::signal::HttpServer>,
-    relay: Option<crate::signal::Relay>,
     audio: Option<crate::audio::AudioCapture>,
     pipeline: Arc<Mutex<Option<VideoPipeline>>>,
     /// Our own stream decoded back, as friends see it (only while `preview_on`; lazy-started).
@@ -96,10 +100,14 @@ impl Session {
         // Not the encoder itself: its thread holds the hub, so neither would ever be freed.
         let keyframe: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>> = Arc::new(OnceLock::new());
         let kf2 = keyframe.clone();
-        let hub = Hub::new(
+        let door = match &cfg.room {
+            Some(r) => r.door.clone(),
+            None => Door::new(cfg.max_peers),
+        };
+        let hub = Hub::behind(
+            door.clone(),
             cfg.preset.kbps,
             cfg.upload_kbps,
-            cfg.max_peers,
             Arc::new(move || {
                 if let Some(force) = kf2.get() {
                     force();
@@ -164,41 +172,11 @@ impl Session {
             }
         };
 
-        let room = Room {
-            id: random_id(10),
-            token: random_id(22),
-            secret: random_id(32),
+        let room = match &cfg.room {
+            Some(r) => r.clone(),
+            None => ShareRoom::open(door, cfg.http_port, cfg.relay.clone())?,
         };
-        let http =
-            crate::signal::HttpServer::start(cfg.http_port, hub.clone(), room.token.clone())?;
-        let lan_links = http.lan_links(&room.token);
-        let (relay, internet_link) = match &cfg.relay {
-            Some(rc) => {
-                hub.configure_sfu(
-                    rc.signal_url.clone(),
-                    room.id.clone(),
-                    room.token.clone(),
-                    &room.secret,
-                );
-                let hub_health = hub.clone();
-                let _ = std::thread::Builder::new()
-                    .name("instscreen-sfu-health".into())
-                    .spawn(move || hub_health.refresh_sfu_health());
-                match crate::signal::Relay::start(rc.clone(), &room, {
-                    let (hub, token) = (hub.clone(), room.token.clone());
-                    Arc::new(move |body: &str| {
-                        crate::signal::handle_offer_ex(&hub, &token, body, true)
-                    })
-                }) {
-                    Ok(r) => (Some(r), Some(rc.link(&room))),
-                    Err(e) => {
-                        eprintln!("[relay] indisponível: {e:#}");
-                        (None, None)
-                    }
-                }
-            }
-            None => (None, None),
-        };
+        let screen = room.add(&cfg.source, &cfg.audio, &hub);
 
         let pipeline = Arc::new(Mutex::new(Some(pipeline)));
         let stopped = Arc::new(AtomicBool::new(false));
@@ -307,8 +285,8 @@ impl Session {
 
         Ok(Self {
             hub,
-            lan_links,
-            internet_link,
+            room,
+            screen,
             started: Instant::now(),
             encoder_name,
             #[cfg(target_os = "linux")]
@@ -321,8 +299,6 @@ impl Session {
             stop_signal,
             end_reason,
             control: Some(control),
-            http: Some(http),
-            relay,
             audio,
             pipeline,
             preview,
@@ -398,10 +374,22 @@ impl Session {
 
     /// (brokers connected, brokers configured) for the internet signaling.
     pub fn relay_status(&self) -> Option<(usize, usize)> {
-        self.relay.as_ref().map(|r| {
-            let c = r.connected.lock().unwrap();
-            (c.iter().filter(|x| **x).count(), c.len())
-        })
+        self.room.relay_status()
+    }
+
+    /// What viewers call this screen: "Tela", "Câmera 2"...
+    pub fn label(&self) -> String {
+        let list = self.room.screens();
+        let mine = list.into_iter().find(|s| s.id == self.screen);
+        mine.map(|s| s.label).unwrap_or_default()
+    }
+
+    pub fn internet_link(&self) -> Option<String> {
+        self.room.internet_link()
+    }
+
+    pub fn lan_links(&self) -> Vec<String> {
+        self.room.lan_links()
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -431,6 +419,7 @@ mod tests {
             cursor: false,
             replay_secs: 0,
             cancel: Arc::default(),
+            room: None,
         };
         (gpu, cfg)
     }
@@ -474,26 +463,15 @@ mod tests {
     }
 }
 
-/// The hub goes first: viewers stop receiving the moment the user stops, and an offer still on its
-/// way through signaling is refused. Runs on the UI thread, so nothing here may wait for the network.
-pub(crate) fn end_share(
-    hub: &Hub,
-    relay: Option<crate::signal::Relay>,
-    http: Option<crate::signal::HttpServer>,
-) {
-    hub.close_all();
-    drop(relay);
-    drop(http);
-}
-
 #[cfg(test)]
 impl Session {
     /// A live share with nothing behind it (no capture, no network), for the UI tests.
-    pub(crate) fn test_live(link: &str, max_peers: usize) -> Self {
+    pub(crate) fn test_live(room: &Arc<ShareRoom>, source: &Source) -> Self {
+        let hub = Hub::behind(room.door.clone(), 6000, 0, Arc::new(|| {}));
         Self {
-            hub: Hub::new(6000, 0, max_peers, Arc::new(|| {})),
-            lan_links: vec!["http://192.168.0.2:8787/#t=chave".into()],
-            internet_link: Some(link.into()),
+            screen: room.add(source, &crate::audio::AudioMode::Off, &hub),
+            room: room.clone(),
+            hub,
             started: Instant::now(),
             encoder_name: "teste".into(),
             #[cfg(target_os = "linux")]
@@ -506,8 +484,6 @@ impl Session {
             stop_signal: Arc::default(),
             end_reason: Arc::default(),
             control: None,
-            http: None,
-            relay: None,
             audio: None,
             pipeline: Arc::default(),
             preview: Arc::default(),
@@ -523,7 +499,11 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stopped.store(true, Relaxed);
-        end_share(&self.hub, self.relay.take(), self.http.take());
+        // The hub goes first: viewers stop receiving the moment the user stops, and an offer still on
+        // its way through signaling is refused. Runs on the UI thread, so nothing here may wait for
+        // the network. The link itself ends with the last share of the room.
+        self.room.remove(&self.screen);
+        self.hub.close_all();
         {
             let (lock, cv) = &*self.stop_signal;
             *lock.lock().unwrap() = true;

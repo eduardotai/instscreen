@@ -23,10 +23,11 @@ impl App {
         let snap = s.last.lock().unwrap().clone();
         Some(crate::companion::SessionInfo {
             index: idx,
+            id: s.screen.clone(),
             label,
             kind,
-            internet_link: s.internet_link.clone(),
-            lan_links: s.lan_links.clone(),
+            internet_link: s.internet_link(),
+            lan_links: s.lan_links(),
             viewers: s.hub.len(),
             out_size: s.out_size,
             encoder: s.encoder_label(),
@@ -212,14 +213,21 @@ impl App {
                     let _ = reply.send(Ok(()));
                     return;
                 }
-                let target = req.index.filter(|&i| i < self.sessions.len()).or_else(|| {
-                    let link = req.link.as_deref()?;
-                    self.sessions
-                        .iter()
-                        .position(|s| s.internet_link.as_deref() == Some(link))
-                });
+                // The id wins: an index changes when another screen stops, and a link has several.
+                let ids: Vec<&String> = self.sessions.iter().map(|s| &s.screen).collect();
+                let target = match (&req.id, req.index) {
+                    (Some(id), _) => ids.iter().position(|s| *s == id),
+                    (None, Some(i)) if i < self.sessions.len() => Some(i),
+                    _ => None,
+                };
+                let whole_link = req.id.is_none()
+                    && req.link.is_some()
+                    && self.sessions.first().and_then(|s| s.internet_link()) == req.link;
                 if let Some(i) = target {
                     self.stop_share(i);
+                    let _ = reply.send(Ok(()));
+                } else if whole_link {
+                    self.stop_all();
                     let _ = reply.send(Ok(()));
                 } else {
                     let _ = reply.send(Err("Transmissão não encontrada.".into()));

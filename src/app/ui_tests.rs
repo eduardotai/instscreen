@@ -2,6 +2,7 @@
 //! with `INSTSCREEN_UI_SHOTS=<folder>`, saves each screen as a PNG to look at.
 
 use super::*;
+use crate::room::ShareRoom;
 use eframe::egui::{Event, PointerButton, Pos2, Rect, Shape, TextureId, epaint, pos2};
 use std::collections::HashMap;
 
@@ -75,12 +76,28 @@ impl Bench {
 
     fn live(size: (f32, f32), viewers: &[&str]) -> Self {
         let mut b = Self::new(size);
-        let s = Session::test_live(LINK, 5);
+        let room = ShareRoom::test_live(LINK, 5);
+        let s = Session::test_live(&room, &b.app.monitors[0]);
         for v in viewers {
             s.hub.test_viewer(v);
         }
         b.app.sessions.push(s);
         b.app.session_sources.push(b.app.monitors[0].clone());
+        b.settle();
+        b
+    }
+
+    /// Two monitors and a camera in one link.
+    fn live_many(size: (f32, f32), viewers: &[&str]) -> Self {
+        let mut b = Self::live(size, viewers);
+        for source in [b.app.monitors[1].clone(), b.app.webcams[0].clone()] {
+            let s = Session::test_live(&b.app.sessions[0].room, &source);
+            if let Some(v) = viewers.first() {
+                s.hub.test_viewer(v);
+            }
+            b.app.sessions.push(s);
+            b.app.session_sources.push(source);
+        }
         b.settle();
         b
     }
@@ -447,6 +464,10 @@ fn scenes() -> Vec<Scene> {
             Box::new(move || Bench::live(size, &["Rafa", "Bia", "Um nome de amigo com 24 l"])),
         );
         scene(
+            "live-many",
+            Box::new(move || Bench::live_many(size, &["Rafa", "Um nome de amigo com 24 l"])),
+        );
+        scene(
             "live-private",
             Box::new(move || {
                 let b = Bench::live(size, &["Rafa"]);
@@ -468,8 +489,8 @@ fn scenes() -> Vec<Scene> {
         scene(
             "live-offline",
             Box::new(move || {
-                let mut b = Bench::live(size, &[]);
-                b.app.sessions[0].internet_link = None;
+                let b = Bench::live(size, &[]);
+                *b.app.sessions[0].room.test_link.lock().unwrap() = None;
                 b
             }),
         );
@@ -659,10 +680,46 @@ fn a_new_link_asks_before_cutting_friends_off() {
     assert!(!b.app.confirm_new_link, "the question outlived its share");
 }
 
+/// Every screen shows the same link and the same people, and one can go without the others.
+#[test]
+fn several_screens_are_one_link() {
+    for size in SIZES {
+        let mut b = Bench::live_many(size, &["Rafa", "Bia"]);
+        for i in 0..3 {
+            b.app.show_share(i);
+            b.settle();
+            assert!(b.in_sight("7Kq2mPx9Lw"), "another link on screen {i}");
+            assert!(b.in_sight("2 de 5"), "other people on screen {i}");
+        }
+        b.click("Copiar link");
+        assert_eq!(b.copied, [LINK]);
+        b.click("Parar só esta");
+        assert_eq!(b.app.sessions.len(), 2);
+        assert!(b.shows("Tela 2") || b.shows("Tela 2 · 1"));
+        b.click("Parar tudo");
+        assert!(b.app.sessions.is_empty());
+    }
+}
+
+/// Whoever watches only the other screen is cut off by a new link too.
+#[test]
+fn a_new_link_asks_when_another_screen_is_watched() {
+    let mut b = Bench::live_many(SIZES[1], &[]);
+    b.app.sessions[2].hub.test_viewer("Rafa");
+    b.app.show_share(0);
+    b.settle();
+    b.click("Novo link");
+    assert!(b.in_sight("Trocar o link?"));
+    let ctx = b.ctx.clone();
+    b.app.new_link(&ctx); // what "Trocar o link" does
+    assert_eq!(b.app.sessions.len(), 3, "the screens go on");
+    assert!(b.app.sessions.iter().all(|s| s.hub.people().is_empty()));
+}
+
 #[test]
 fn a_share_without_an_internet_link_says_so() {
     let mut b = Bench::live(SIZES[1], &[]);
-    b.app.sessions[0].internet_link = None;
+    *b.app.sessions[0].room.test_link.lock().unwrap() = None;
     b.settle();
     assert!(b.in_sight("Sem link da internet") && b.in_sight("Tentar de novo"));
     b.click("Copiar link da rede local");
@@ -700,5 +757,5 @@ fn the_friend_limit_changes_while_live() {
     b.click_at(pos2(b.size.x - 25.0, r.center().y));
     let max = b.app.cfg.max_viewers;
     assert!(max > 5, "the slider did not move");
-    assert_eq!(*b.app.sessions[0].hub.max_peers.lock().unwrap(), max);
+    assert_eq!(*b.app.sessions[0].hub.door.max_peers.lock().unwrap(), max);
 }

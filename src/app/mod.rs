@@ -120,6 +120,8 @@ pub(super) struct Stream {
     pub volume: f32,
     /// Individual stream mute toggle.
     pub muted: bool,
+    /// The user chose the sound of this one: our "no echo" rule leaves it alone.
+    pub sound_chosen: bool,
 }
 
 pub struct App {
@@ -182,6 +184,8 @@ pub struct App {
     hist_at: Instant,
     /// Every screen being watched; shown simultaneously in Grid mode, or `focus` big in Focus mode.
     pub(super) watches: Vec<Stream>,
+    /// One per link being watched (`Stream::link`): each may bring several streams.
+    pub(super) links: Vec<(String, crate::viewer::LinkWatch)>,
     pub(super) focus: usize,
     pub(super) watch_layout: WatchLayout,
     /// GL textures of closed streams, reused by the next one (they can't be freed off the GL thread).
@@ -509,6 +513,7 @@ impl App {
             hist: VecDeque::with_capacity(60),
             hist_at: Instant::now(),
             watches: vec![],
+            links: vec![],
             focus: 0,
             watch_layout: WatchLayout::Grid,
             spare_views: vec![],
@@ -758,6 +763,8 @@ impl App {
             cursor: self.cfg.cursor,
             replay_secs: self.cfg.replay_secs,
             cancel: Arc::default(),
+            // Already sharing: one more screen in the same link.
+            room: self.sessions.first().map(|s| s.room.clone()),
         };
         self.cfg.save();
         let gpu = self.gpu.clone();
@@ -784,11 +791,18 @@ impl App {
                 self.gpu = Some(gpu);
                 eprintln!(
                     "[live] internet: {:?} lan: {:?}",
-                    s.internet_link.as_deref().map(redact),
-                    s.lan_links.iter().map(|l| redact(l)).collect::<Vec<_>>()
+                    s.internet_link().as_deref().map(redact),
+                    s.lan_links().iter().map(|l| redact(l)).collect::<Vec<_>>()
                 );
                 s.hub.set_private(self.cfg.private_stream);
                 self.hist.clear();
+                if !self.sessions.is_empty() {
+                    let label = s.label();
+                    self.toasts.push((
+                        format!("{label} entrou no mesmo link. Seus amigos já podem ver."),
+                        Instant::now(),
+                    ));
+                }
                 self.sessions.push(s);
                 self.session_sources.push(source);
                 self.show_share(self.sessions.len() - 1);
@@ -810,7 +824,8 @@ impl App {
         self.finish_start(p.source, opened);
         match p.post {
             Some(PostStart::CopyLink { toast }) if self.sessions.len() > before => {
-                self.copy_live_link(ctx, toast)
+                // One more screen in a link they already have: nothing new to send.
+                self.copy_live_link(ctx, toast.filter(|_| before == 0))
             }
             Some(PostStart::CopyLink { .. }) => self.set_window_visible(ctx, true),
             Some(PostStart::Companion { reply }) => self.companion_start_reply(before, reply),
@@ -843,11 +858,7 @@ impl App {
     }
 
     pub(super) fn copy_live_link(&mut self, ctx: &egui::Context, toast: Option<String>) {
-        if let Some(link) = self
-            .sessions
-            .get(self.cur)
-            .and_then(|s| s.internet_link.clone())
-        {
+        if let Some(link) = self.sessions.get(self.cur).and_then(|s| s.internet_link()) {
             ctx.copy_text(link.clone());
             self.copied = Some((link, Instant::now()));
             if let Some(t) = toast {
@@ -856,23 +867,12 @@ impl App {
         }
     }
 
-    pub(super) fn restart_current(&mut self) {
-        if let Some(src) = self.session_sources.get(self.cur).cloned()
-            && self.cur < self.sessions.len()
-        {
-            // A start under way would make ours be ignored, and the share would be lost.
-            self.cancel_start();
-            self.stop_share(self.cur);
-            self.start_with_source(src);
-        }
-    }
-
     /// A new link cuts off everyone on the old one, so it asks first when somebody is watching.
     pub(super) fn ask_new_link(&mut self, ctx: &egui::Context) {
         let watched = self
             .sessions
-            .get(self.cur)
-            .is_some_and(|s| s.hub.peers().iter().any(|p| p.connected));
+            .iter()
+            .any(|s| s.hub.peers().iter().any(|p| p.connected));
         self.overlay = Overlay::None;
         if watched {
             self.confirm_new_link = true;
@@ -881,16 +881,15 @@ impl App {
         }
     }
 
+    /// A new link for everything on air. The screens go on; who had the old link is out.
     pub(super) fn new_link(&mut self, ctx: &egui::Context) {
-        const DONE: &str = "Link novo copiado! Mande para os amigos.";
         self.confirm_new_link = false;
-        self.restart_current();
-        let post = PostStart::CopyLink {
-            toast: Some(DONE.into()),
+        let Some(s) = self.sessions.first() else {
+            return;
         };
-        if self.defer_post(post).is_some() && self.error.is_none() {
-            self.copy_live_link(ctx, Some(DONE.into()));
-        }
+        s.room.renew();
+        self.qr_open = false;
+        self.copy_live_link(ctx, Some("Link novo copiado! Mande para os amigos.".into()));
     }
 
     pub(super) fn start_smart_game(&mut self, ctx: &egui::Context) {
@@ -980,9 +979,12 @@ impl App {
         }
     }
 
+    /// Stops the screen on display. The others go on with the same link.
     pub(super) fn stop(&mut self) {
-        self.cancel_start();
-        self.qr_open = false;
+        if self.sessions.len() <= 1 {
+            self.cancel_start();
+            self.qr_open = false;
+        }
         if self.cur < self.sessions.len() {
             self.stop_share(self.cur);
         }
@@ -1013,6 +1015,8 @@ impl App {
         self.hist.clear();
         self.self_view.clear();
         self.adding_share = false;
+        self.confirm_new_link = false;
+        self.qr_open = false;
         self.overlay = Overlay::None;
     }
 
@@ -1187,6 +1191,7 @@ impl App {
                 }
                 self.stop_all();
                 self.watches.clear();
+                self.links.clear();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             #[cfg(target_os = "linux")]
@@ -1206,6 +1211,7 @@ impl eframe::App for App {
         #[cfg(target_os = "linux")]
         self.poll_linux(ctx);
         self.poll_start(ctx);
+        self.sync_links(ctx);
         if let Some(msg) = self.replay_msg.lock().unwrap().take() {
             self.toasts.push((msg, Instant::now()));
         }

@@ -563,7 +563,11 @@ impl App {
         let Some(s) = self.sessions.get(self.cur) else {
             return;
         };
-        let private = s.hub.private.load(std::sync::atomic::Ordering::Relaxed);
+        let private = s
+            .hub
+            .door
+            .private
+            .load(std::sync::atomic::Ordering::Relaxed);
         let mut sel = private as usize;
         segmented(
             ui,
@@ -590,7 +594,12 @@ impl App {
         let Some(s) = self.sessions.get(self.cur) else {
             return;
         };
-        if !s.hub.private.load(std::sync::atomic::Ordering::Relaxed) {
+        if !s
+            .hub
+            .door
+            .private
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return;
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -1030,16 +1039,18 @@ impl App {
                                         let n = self
                                             .sessions
                                             .get(self.cur)
-                                            .map(|s| s.hub.peers().len())
+                                            .map(|s| s.hub.people().len())
                                             .unwrap_or(0);
                                         let relay_n = self
                                             .sessions
                                             .get(self.cur)
                                             .map(|s| {
                                                 s.hub
-                                                    .peers()
+                                                    .people()
                                                     .iter()
-                                                    .filter(|p| p.connected && p.delivery == "relay")
+                                                    .filter(|(p, _)| {
+                                                        p.connected && p.delivery == "relay"
+                                                    })
                                                     .count()
                                             })
                                             .unwrap_or(0);
@@ -1209,15 +1220,17 @@ impl App {
             self.cur = self.sessions.len() - 1;
         }
         let mut do_stop = false;
+        let mut stop_one = false;
         let mut add_screen = false;
         let Some(s) = self.sessions.get(self.cur) else {
             return;
         };
-        let link = s.internet_link.clone();
-        let lan = s.lan_links.first().cloned();
-        let peers = s.hub.peers();
+        let link = s.internet_link();
+        let lan = s.lan_links().first().cloned();
+        let people = s.hub.people();
+        let peers: Vec<_> = people.iter().map(|(p, _)| p.clone()).collect();
         let snap = s.last.lock().unwrap().clone();
-        let max = *s.hub.max_peers.lock().unwrap();
+        let max = *s.hub.door.max_peers.lock().unwrap();
         let relay = s.relay_status();
         let connected = peers.iter().filter(|p| p.connected).count();
         let size = s.out_size;
@@ -1245,7 +1258,7 @@ impl App {
                                     self.cancel_start();
                                 }
                             } else if ghost(ui, "Adicionar tela", 32.0)
-                                .on_hover_text("Transmite mais uma tela, com um link só dela")
+                                .on_hover_text("Mais uma tela, janela ou câmera no mesmo link")
                                 .clicked()
                             {
                                 add_screen = true;
@@ -1255,6 +1268,13 @@ impl App {
                             } else {
                                 "Mostrar prévia"
                             };
+                            if self.sessions.len() > 1
+                                && ghost(ui, "Parar só esta", 32.0)
+                                    .on_hover_text("As outras continuam no mesmo link")
+                                    .clicked()
+                            {
+                                stop_one = true;
+                            }
                             if ghost(ui, t, 32.0).clicked()
                                 && let Some(s) = self.sessions.get(self.cur)
                             {
@@ -1264,7 +1284,11 @@ impl App {
                         });
                         ui.add_space(6.0);
                         ui.vertical_centered_justified(|ui| {
-                            if danger(ui, "Parar transmissão", 44.0)
+                            let all = match self.sessions.len() {
+                                1 => "Parar transmissão",
+                                _ => "Parar tudo",
+                            };
+                            if danger(ui, all, 44.0)
                                 .on_hover_text("Ctrl + Shift + L")
                                 .clicked()
                             {
@@ -1284,7 +1308,7 @@ impl App {
                                 let mut pick = None;
                                 for (i, sess) in self.sessions.iter().enumerate() {
                                     let n = sess.hub.peers().iter().filter(|p| p.connected).count();
-                                    let label = format!("Tela {} · {n}", i + 1);
+                                    let label = format!("{} · {n}", sess.label());
                                     if toggle(ui, i == self.cur, &label, 26.0).clicked() {
                                         pick = Some(i);
                                     }
@@ -1293,6 +1317,7 @@ impl App {
                                     self.show_share(i);
                                 }
                             });
+                            ui.label(muted("Todas no mesmo link, lado a lado para quem assiste.", 10.5));
                         }
                         ui.add_space(8.0);
                         let relay_n = peers
@@ -1363,7 +1388,8 @@ impl App {
                             caption(ui, "Ninguém ainda. Mande o link para os amigos.");
                         }
                         let mut kick: Option<(u64, String, bool)> = None;
-                        for p in &peers {
+                        let screens = self.sessions.len();
+                        for (p, watching) in &people {
                             let is_relay = p.delivery == "relay";
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1400,6 +1426,10 @@ impl App {
                                                     .unwrap_or("–".into()),
                                                 friendly_route(&p.route)
                                             )
+                                        };
+                                        let via = match screens {
+                                            1 => via,
+                                            n => format!("{watching} de {n} telas · {via}"),
                                         };
                                         ui.label(muted(via, 10.0));
                                         ui.with_layout(
@@ -1479,6 +1509,9 @@ impl App {
             self.adding_share = true;
         }
         if do_stop {
+            self.stop_all();
+            ui.ctx().request_repaint();
+        } else if stop_one {
             self.stop();
             ui.ctx().request_repaint();
         }

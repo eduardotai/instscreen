@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Update the app to share several screens in one link. Friends only need to reload the page.
+
+- One link now shares every screen, window and camera you put on air, from the app and from the browser page.
+  Before, each one had its own link. Friends see them side by side, can make one larger, and can close the
+  ones they do not want. Screens added later show up by themselves, within about 15 s over the internet.
+- Stopping one screen keeps the others and the link, even when it was the first one. Someone removed is
+  removed from every screen, and one person takes one seat however many screens they watch.
+- When several screens carry the same sound, only one of them plays, so there is no echo.
+- An app from before this version still opens the link, but shows only the first screen.
+
 ## v0.12.18
 
 Update the app to get these fixes. The relay server is already updated on our side.

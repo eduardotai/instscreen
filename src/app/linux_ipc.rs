@@ -149,7 +149,7 @@ impl App {
                 l.status_at = Instant::now();
                 let snap = StatusSnapshot {
                     live: !self.sessions.is_empty(),
-                    viewers: self.sessions.iter().map(|s| s.hub.peers().len()).sum(),
+                    viewers: self.sessions.first().map_or(0, |s| s.hub.people().len()),
                     muted: false,
                     deafened: false,
                 };
@@ -294,14 +294,11 @@ impl App {
         for post in p.posts {
             match post {
                 PostStart::CopyLink { toast } if started => {
-                    if let Some(link) = self
-                        .sessions
-                        .get(self.cur)
-                        .and_then(|s| s.internet_link.clone())
+                    if let Some(link) = self.sessions.get(self.cur).and_then(|s| s.internet_link())
                     {
                         ctx.copy_text(link.clone());
                         self.copied = Some((link, Instant::now()));
-                        if let Some(t) = toast {
+                        if let Some(t) = toast.filter(|_| before == 0) {
                             self.toasts.push((t, Instant::now()));
                         }
                     }

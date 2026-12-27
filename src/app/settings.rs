@@ -138,7 +138,7 @@ impl App {
                 if r.changed() {
                     self.cfg.save();
                     for s in &self.sessions {
-                        *s.hub.max_peers.lock().unwrap() = self.cfg.max_viewers;
+                        *s.hub.door.max_peers.lock().unwrap() = self.cfg.max_viewers;
                     }
                 }
             });
