@@ -13,9 +13,9 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "web");
 const RELAY_SRC = fs.readFileSync(path.join(WEB_DIR, "relay.js"), "utf8");
-const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
+const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8").replaceAll("\r\n", "\n");
 const SERVIDOR_HTML = fs.readFileSync(path.join(WEB_DIR, "servidor.html"), "utf8");
-const TRANSMITIR_HTML = fs.readFileSync(path.join(WEB_DIR, "transmitir.html"), "utf8");
+const TRANSMITIR_HTML = fs.readFileSync(path.join(WEB_DIR, "transmitir.html"), "utf8").replaceAll("\r\n", "\n");
 
 // Deterministic xorshift64* PRNG for reproducible property testing.
 function makeRng(seed = 0x9e3779b97f4a7c15n) {
@@ -1555,4 +1555,97 @@ test("every page's scripts load together, as in a real browser", async () => {
   // &n=Nome connects while the script is still running: its state must already exist.
   const viewer = INDEX_HTML.slice(INDEX_HTML.indexOf('src="sfu.js"'));
   assert.ok(viewer.indexOf('waitMsg = ""') < viewer.indexOf('connect($("name").value)'));
+});
+
+// Elements by id, made on demand, with just enough of the DOM for a handler to run.
+function fakePage(more = {}) {
+  const els = {};
+  const $ = (id) => els[id] ??= {
+    hidden: false, value: "", textContent: "",
+    classList: { set: new Set(), add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); } },
+  };
+  return { $, els, ctx: vm.createContext({ $, ...more }) };
+}
+
+test("viewer page: watching takes one click, with or without a name", () => {
+  const from = INDEX_HTML.indexOf('$("joinForm").onsubmit'), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("retryBtn")', from));
+  const saved = [], joined = [];
+  const { $, ctx } = fakePage({ localStorage: { setItem: (_, v) => saved.push(v) }, connect: (n) => joined.push(n) });
+  vm.runInContext(code, ctx);
+  for (const name of ["", "  Bia "]) { $("name").value = name; $("joinForm").onsubmit({ preventDefault() {} }); }
+  assert.deepEqual(joined, ["Amigo", "Bia"]);
+  assert.deepEqual(saved, ["", "Bia"], "the stand-in name is not remembered as theirs");
+  assert.equal(/<input id="name"[^>]*required/.test(INDEX_HTML), false);
+});
+
+test("viewer page: technical numbers show only when asked for", () => {
+  assert.match(INDEX_HTML, /<div class="overlay" id="overlay"[^>]* hidden>/);
+  assert.match(INDEX_HTML, /id="statsBtn" aria-pressed="false"/);
+  assert.match(INDEX_HTML, /id="copyBtn"[^>]* hidden>/);
+});
+
+test("viewer page: full screen works on an iPhone too", () => {
+  const src = extractFunction(INDEX_HTML, "toggleFullscreen"), calls = [];
+  const run = (doc, stage, video) => vm.runInNewContext(src + "; toggleFullscreen()", { document: doc, $: (id) => id === "stage" ? stage : video });
+  run({}, { requestFullscreen: async () => calls.push("stage") }, {});
+  run({}, {}, { webkitEnterFullscreen: () => calls.push("video") });
+  run({ fullscreenElement: {}, exitFullscreen: () => calls.push("exit") }, {}, {});
+  assert.doesNotThrow(() => run({}, {}, {}));
+  assert.deepEqual(calls, ["stage", "video", "exit"]);
+});
+
+test("viewer page: the first touch brings the hidden controls back without pressing one", () => {
+  const timers = [];
+  const { $, ctx } = fakePage({ idle: null, clearTimeout() {}, setTimeout: (f) => timers.push(f) });
+  const stage = $("stage"), from = INDEX_HTML.indexOf('$("stage").onpointermove');
+  const has = (c) => stage.classList.set.has(c);
+  stage.classList.contains = has;
+  vm.runInContext(extractFunction(INDEX_HTML, "wake") + INDEX_HTML.slice(from, INDEX_HTML.indexOf("\n}\n</script>", from)), ctx);
+  const hide = () => { ctx.wake(); timers.pop()(); assert.ok(has("idle")); };
+  // While "waking" the bar takes no touch: not a click, and not a drag of the volume either.
+  assert.match(INDEX_HTML, /^\.stage\.waking \.bar\{pointer-events:none\}$/m);
+  assert.match(INDEX_HTML, /^\.stage\.idle \.bar:not\(:has\(:focus-visible\)\)\{opacity:0;pointer-events:none\}$/m);
+  for (const end of ["onpointerup", "onpointercancel"]) {
+    hide();
+    stage.onpointerdown({ pointerType: "touch" });
+    assert.deepEqual([has("idle"), has("waking")], [false, true]);
+    stage[end]();
+    assert.ok(has("waking"), "the click comes after the finger is up");
+    timers.pop()();
+    assert.equal(has("waking"), false);
+  }
+  stage.onpointerdown({ pointerType: "touch" });
+  assert.equal(has("waking"), false, "the second touch counts");
+  hide();
+  stage.onpointerdown({ pointerType: "mouse" });
+  assert.equal(has("waking"), false);
+});
+
+test("broadcaster page: the link is copied by itself, and it says so only when it was", async () => {
+  const src = TRANSMITIR_HTML.match(/^const COPY_HINT = .*$/m)[0]
+    + extractFunction(TRANSMITIR_HTML, "showCopied") + TRANSMITIR_HTML.match(/^async function goLive[\s\S]*?^\}/m)[0];
+  for (const works of [true, false]) {
+    const copied = [];
+    const { $, ctx } = fakePage({ active: null, renderLive() {}, copyText: async (t) => { copied.push(t); return works; } });
+    vm.runInContext(src, ctx);
+    await ctx.goLive({ link: "https://x/#s=a" });
+    assert.deepEqual(copied, ["https://x/#s=a"]);
+    assert.equal(/copiado/i.test($("linkHint").textContent), works);
+  }
+});
+
+test("broadcaster page: closing the tab asks first, and staying keeps the stream", () => {
+  const handlers = {}, from = TRANSMITIR_HTML.indexOf("function askBeforeLeaving"), to = TRANSMITIR_HTML.indexOf("if (!window.isSecureContext)", from);
+  let stopped = 0, asked = 0;
+  const { $, ctx } = fakePage({ active: null, window: { addEventListener: (k, f) => (handlers[k] ??= []).push(f) } });
+  $("preview").pause = () => {};
+  vm.runInContext(TRANSMITIR_HTML.slice(from, to), ctx);
+  const fire = (k) => handlers[k].forEach((f) => f({ preventDefault: () => asked++ }));
+  fire("beforeunload");
+  assert.equal(asked, 0, "nothing to lose: no question");
+  ctx.active = { mode: "browser", ctrl: { stop: () => stopped++ } };
+  fire("beforeunload");
+  assert.deepEqual([asked, stopped], [1, 0]);
+  fire("pagehide");
+  assert.equal(stopped, 1);
 });
