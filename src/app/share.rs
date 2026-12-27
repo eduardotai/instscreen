@@ -643,10 +643,15 @@ impl App {
                     if ghost(ui, "Tentar de novo", 32.0).clicked() {
                         self.ask_new_link(&ctx);
                     }
-                    if let Some(lan) = lan
-                        && ghost(ui, "Copiar link da rede local", 32.0).clicked()
-                    {
-                        self.copy(ui, lan);
+                    if let Some(lan) = lan {
+                        let t = if self.was_copied(lan) {
+                            "Copiado!"
+                        } else {
+                            "Copiar link da rede local"
+                        };
+                        if ghost(ui, t, 32.0).clicked() {
+                            self.copy(ui, lan);
+                        }
                     }
                 });
             });

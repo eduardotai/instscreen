@@ -235,7 +235,6 @@ pub(super) fn source_row(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// How many friends fit: one slot per viewer allowed, amber when the upload covers it.
 pub(super) fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let id = ui.next_auto_id();
     let prev = ui.ctx().read_response(id);

@@ -120,7 +120,12 @@ impl App {
         if !self.sessions.is_empty() {
             caption(
                 ui,
-                "Você está ao vivo. Qualidade, mouse e replay só mudam na próxima transmissão.",
+                // Windows can show or hide the mouse in a live capture; the Linux portal cannot.
+                if cfg!(windows) {
+                    "Você está ao vivo. Qualidade e replay só mudam na próxima transmissão."
+                } else {
+                    "Você está ao vivo. Qualidade, mouse e replay só mudam na próxima transmissão."
+                },
             );
         }
         self.quality(ui);

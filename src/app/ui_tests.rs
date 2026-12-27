@@ -655,6 +655,8 @@ fn a_new_link_asks_before_cutting_friends_off() {
     b.click("Novo link");
     assert_eq!(b.app.sessions.len(), 1);
     assert!(b.in_sight("Trocar o link?"));
+    b.app.stop();
+    assert!(!b.app.confirm_new_link, "the question outlived its share");
 }
 
 #[test]
@@ -663,6 +665,8 @@ fn a_share_without_an_internet_link_says_so() {
     b.app.sessions[0].internet_link = None;
     b.settle();
     assert!(b.in_sight("Sem link da internet") && b.in_sight("Tentar de novo"));
+    b.click("Copiar link da rede local");
+    assert!(b.copied.len() == 1 && b.shows("Copiado!"));
 }
 
 #[test]
