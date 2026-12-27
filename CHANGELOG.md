@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.12.19
 
 Update the app to share several screens in one link. Friends only need to reload the page.
 
@@ -11,6 +11,12 @@ Update the app to share several screens in one link. Friends only need to reload
   removed from every screen, and one person takes one seat however many screens they watch.
 - When several screens carry the same sound, only one of them plays, so there is no echo.
 - An app from before this version still opens the link, but shows only the first screen.
+- Going live now puts the link first, with one big copy button, and friends asking to join show at the top (#106).
+  "Novo link" asks before cutting off people who are watching, and no longer restarts the stream.
+- "Máximo de amigos" now applies while live (#106).
+- Text and buttons no longer run off the window or over each other in the app (#105).
+- On the page, the name is optional, full screen should work on iPhone (not tried on a real one), and the link is
+  copied by itself when you start sharing (#107).
 
 ## v0.12.18
 
