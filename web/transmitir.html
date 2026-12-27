@@ -43,10 +43,10 @@
   </header>
 
   <section class="card" id="setupCard">
-    <h1>Compartilhar tela ou câmera</h1>
-    <p class="muted" style="margin:0">Escolha o que mostrar e mande o link. Seus amigos abrem no navegador, sem conta e sem instalar nada.</p>
+    <h1 id="setupTitle">Compartilhar tela ou câmera</h1>
+    <p class="muted" id="setupSub" style="margin:0">Escolha o que mostrar e mande o link. Seus amigos abrem no navegador, sem conta e sem instalar nada.</p>
 
-    <div class="tabs">
+    <div class="tabs" id="tabs">
       <button class="tab on" id="tabBrowser" type="button">
         <b>Pelo navegador (sem instalar)</b>
         <small>Tela, janela ou câmera · comece agora</small>
@@ -121,6 +121,7 @@
       </div>
     </div>
 
+    <button class="btn" id="cancelAddBtn" type="button" hidden>Cancelar</button>
     <p id="errMsg" style="margin:0;color:var(--warn)" hidden></p>
   </section>
 
@@ -130,7 +131,7 @@
         <b id="liveTitle" style="font-size:18px">Ao vivo</b>
         <span class="tag unk" id="encBadge">Navegador</span>
       </div>
-      <button class="btn on" id="stopBtn" type="button">Parar transmissão</button>
+      <button class="btn on" id="stopBtn" type="button">Parar tudo</button>
     </div>
     <div class="field-lbl"><span id="linkHint" role="status">Copie o link e mande para os amigos. Ele abre no navegador ou no app.</span>
       <div class="linkrow">
@@ -141,7 +142,12 @@
       </div>
     </div>
     <p class="muted" id="keepOpen" style="margin:0;font-size:13px">Deixe esta aba aberta. Se você fechar, a transmissão para.</p>
-    <video id="preview" class="preview" autoplay playsinline muted hidden></video>
+    <div class="shares" id="shares"></div>
+    <div class="seg">
+      <button class="btn" id="addScreenBtn" type="button">Adicionar tela</button>
+      <button class="btn" id="addCamBtn" type="button">Adicionar câmera</button>
+      <span class="muted">Tudo aparece no mesmo link.</span>
+    </div>
     <div id="nativeLiveHint" class="note ok" hidden>
       Transmitindo pelo <b>app instScreen</b>. A prévia e o replay ficam na janela do app.
     </div>
@@ -169,11 +175,36 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let tab = "browser", nativeKind = "monitor", browserKind = "screen", nativeSources = null;
-let active = null, nativePoll = null, nativeProbed = false;
+// What is on air, all in one link. `shares`: the browser's controllers, or the app's sessions.
+let active = null, adding = false, nativePoll = null, nativeProbed = false;
+const canShowScreen = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 
 function setErr(m) { $("errMsg").hidden = !m; $("errMsg").textContent = m || ""; }
 function browserStartLabel() {
+  if (adding) return "Adicionar ao mesmo link";
   return browserKind === "screen" ? "Compartilhar tela e gerar link" : "Compartilhar câmera e gerar link";
+}
+function nativeStartLabel() { return adding ? "Adicionar ao mesmo link" : "Compartilhar e gerar link"; }
+function setNativeKind(k) {
+  nativeKind = k;
+  $("nativeKindSeg").querySelectorAll("button[data-k]").forEach(b => b.classList.toggle("sel", b.dataset.k === k));
+  populateNativeSources();
+}
+// Opens the choices again, now to put one more screen in the link that is on air.
+function setAdding(on, camera) {
+  adding = on;
+  $("setupTitle").textContent = on ? "Adicionar ao mesmo link" : "Compartilhar tela ou câmera";
+  $("setupSub").hidden = $("tabs").hidden = on;
+  $("cancelAddBtn").hidden = !on;
+  if (on && active.mode === "native") {
+    setNativeKind(camera ? "webcam" : "monitor");
+    window.InstCompanion.sources().then(s => { nativeSources = s; populateNativeSources(); }, e => setErr(e.message));
+  } else if (on) setBrowserKind(camera ? "camera" : "screen");
+  $("startBrowserBtn").textContent = browserStartLabel();
+  $("startNativeBtn").textContent = nativeStartLabel();
+  if (on) setErr("");
+  renderLive();
+  if (on) $("setupCard").scrollIntoView({ block: "nearest" });
 }
 function setBrowserKind(k) {
   browserKind = k;
@@ -291,34 +322,39 @@ async function goLive(session) {
 
 function renderLive() {
   if (!active) {
+    if (adding) return setAdding(false);
     $("setupCard").hidden = false;
     $("liveCard").hidden = true;
     $("livePill").hidden = true;
-    try { $("preview").pause(); } catch {}
-    $("preview").srcObject = null;
+    drawShares([]);
     return;
   }
-  $("setupCard").hidden = true;
+  const n = active.shares.length;
+  $("setupCard").hidden = !adding;
   $("liveCard").hidden = false;
   $("livePill").hidden = false;
-  $("liveTitle").textContent = active.label;
+  $("liveTitle").textContent = n > 1 ? `Ao vivo · ${n} telas` : `Ao vivo · ${active.shares[0].label}`;
+  $("addScreenBtn").hidden = adding || (active.mode === "browser" && !canShowScreen);
+  // An app from before this gives every screen its own link.
+  $("addCamBtn").hidden = adding || (active.mode === "native" && !active.shares[0].id);
+  if (active.mode === "native" && !active.shares[0].id) $("addScreenBtn").hidden = true;
+  $("addScreenBtn").parentElement.hidden = $("addScreenBtn").hidden && $("addCamBtn").hidden;
+  drawShares(active.shares);
   $("shareLink").value = active.link;
   $("openLinkBtn").href = active.link;
   $("keepOpen").hidden = active.mode === "native";
 
   if (active.mode === "native") {
-    $("preview").hidden = true;
     $("nativeLiveHint").hidden = false;
     $("swWarn").hidden = true;
     $("encBadge").className = "tag hw";
     $("encBadge").textContent = "Pelo app";
-    $("liveStats").textContent = watching(active.viewers || 0) + (active.fps ? ` · ${active.fps} fps · ${(active.kbps / 1000).toFixed(1)} Mbps` : "");
+    $("liveStats").textContent = "";
     $("viewerList").replaceChildren();
   } else {
-    $("preview").hidden = false;
-    if ($("preview").srcObject !== active.ctrl.stream) $("preview").srcObject = active.ctrl.stream;
     $("nativeLiveHint").hidden = true;
-    const st = active.ctrl.getStats();
+    const all = active.shares.map(c => c.getStats());
+    const st = all.find(s => s.hwStatus === "sw") || all.find(s => s.hwStatus === "hw") || all[0];
     if (st.hwStatus === "hw") {
       $("encBadge").className = "tag hw";
       $("encBadge").textContent = "Navegador · placa de vídeo";
@@ -333,26 +369,67 @@ function renderLive() {
       $("encBadge").textContent = "Navegador";
       $("swWarn").hidden = true;
     }
-    $("liveStats").textContent = watching(st.viewers) + (st.fps ? ` · ${st.w}×${st.h} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
+    const people = active.room.people();
+    $("liveStats").textContent = watching(people.length);
     const list = $("viewerList");
     list.replaceChildren();
-    for (const v of active.ctrl.viewers()) {
+    for (const v of people) {
       const chip = document.createElement("span"); chip.className = "vchip";
       chip.append(document.createTextNode(v.name));
       const kick = document.createElement("button"); kick.type = "button"; kick.textContent = "Remover";
-      kick.onclick = () => active.ctrl.kick(v.id);
+      kick.onclick = () => { if (active) active.room.kick(v.id); };
       chip.append(kick);
       list.append(chip);
     }
   }
 }
 
+// One card per screen: its picture (when it is ours), its numbers, and a button to stop only it.
+const shareCards = new Map();
+function drawShares(list) {
+  const key = s => s.id || active.link;
+  const on = new Set(list.map(key));
+  for (const [k, c] of shareCards) if (!on.has(k)) {
+    if (c.video) { try { c.video.pause(); } catch {} c.video.srcObject = null; }
+    c.el.remove(); shareCards.delete(k);
+  }
+  for (const s of list) {
+    let c = shareCards.get(key(s));
+    if (!c) {
+      const make = (tag, cls) => Object.assign(document.createElement(tag), { className: cls || "" });
+      c = { el: make("div", "share"), name: make("b"), stats: make("small"), stop: make("button", "btn on") };
+      if (s.stream) {
+        c.video = make("video", "preview");
+        c.video.autoplay = c.video.playsInline = c.video.muted = true;
+        c.video.srcObject = s.stream;
+        c.el.append(c.video);
+      }
+      const row = make("div", "seg");
+      c.stop.type = "button"; c.stop.textContent = "Parar só esta";
+      row.append(c.name, c.stop);
+      c.el.append(row, c.stats);
+      $("shares").append(c.el);
+      shareCards.set(key(s), c);
+    }
+    c.stop.onclick = () => stopShare(s);
+    c.stop.title = `Parar ${s.label}`;
+    c.stop.hidden = list.length < 2;
+    c.name.textContent = s.label;
+    const st = s.getStats ? s.getStats() : { viewers: s.viewers || 0, fps: Math.round(s.fps || 0), kbps: s.kbps || 0 };
+    c.stats.textContent = watching(st.viewers) + (st.fps ? `${st.w ? ` · ${st.w}×${st.h}` : ""} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
+  }
+}
+async function stopShare(s) {
+  if (s.stop) return s.stop(); // onEnd takes it off the list
+  try { await window.InstCompanion.stop({ id: s.id }); await pollNative(); } catch (e) { setErr(e.message); }
+}
+
 async function stopActive(stopRemote) {
   if (nativePoll) { clearInterval(nativePoll); nativePoll = null; }
   const cur = active;
   active = null;
-  if (cur && cur.mode === "browser" && cur.ctrl) {
-    try { cur.ctrl.stop(); } catch {}
+  if (cur && cur.mode === "browser") {
+    for (const c of [...cur.shares]) { try { c.stop(); } catch {} }
   }
   renderLive();
   if (cur && cur.mode === "native" && stopRemote) {
@@ -370,9 +447,7 @@ $("refreshNativeSrc").onclick = async () => {
 $("nativeAudio").onchange = () => { $("nativeAppWrap").hidden = $("nativeAudio").value !== "app"; };
 $("nativeKindSeg").querySelectorAll("button[data-k]").forEach(btn => {
   btn.onclick = () => {
-    nativeKind = btn.dataset.k;
-    $("nativeKindSeg").querySelectorAll("button[data-k]").forEach(b => b.classList.toggle("sel", b === btn));
-    populateNativeSources();
+    setNativeKind(btn.dataset.k);
   };
 });
 $("browserKindSeg").querySelectorAll("button[data-k]").forEach(btn => {
@@ -386,6 +461,19 @@ $("pairNativeBtn").onclick = async () => {
   catch (e) { setErr(e.message); }
   finally { $("pairNativeBtn").disabled = false; $("pairNativeBtn").textContent = "Conectar ao app"; }
 };
+// What the app has on air in our link: it can also start and stop screens by itself.
+async function pollNative() {
+  const cur = active;
+  if (!cur || cur.mode !== "native") return;
+  const list = await window.InstCompanion.sessions();
+  if (active !== cur) return;
+  const ours = s => s.internet_link === cur.link || (s.id && cur.shares.some(x => x.id === s.id));
+  const found = list.filter(ours);
+  if (!found.length) return stopActive(false);
+  cur.shares = found;
+  cur.link = found[0].internet_link || cur.link; // "Gerar novo link" in the app
+  renderLive();
+}
 $("startNativeBtn").onclick = async () => {
   setErr("");
   const val = $("nativeSource").value;
@@ -405,29 +493,15 @@ $("startNativeBtn").onclick = async () => {
     else if (nativeKind === "webcam") body.webcam = val;
     const sess = await window.InstCompanion.start(body);
     if (!sess.internet_link) throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
-    goLive({
-      mode: "native",
-      label: sess.label,
-      link: sess.internet_link,
-      encoder: sess.encoder,
-      viewers: sess.viewers || 0,
-      fps: Math.round(sess.fps || 0),
-      kbps: sess.kbps || 0,
-    });
-    nativePoll = setInterval(async () => {
-      if (!active || active.mode !== "native") return;
-      try {
-        const list = await window.InstCompanion.sessions();
-        const found = list.find(x => x.internet_link === active.link);
-        if (!found) { stopActive(false); return; }
-        active.viewers = found.viewers || 0;
-        active.fps = Math.round(found.fps || 0);
-        active.kbps = found.kbps || 0;
-        renderLive();
-      } catch {}
-    }, 2500);
+    if (active && active.mode === "native") {
+      active.shares = [...active.shares.filter(s => s.id !== sess.id), sess];
+    } else goLive({ mode: "native", link: sess.internet_link, shares: [sess] });
+    clearInterval(nativePoll);
+    nativePoll = setInterval(() => pollNative().catch(() => {}), 2500);
+    setAdding(false);
+    pollNative().catch(() => {}); // the app may already have had others in this link
   } catch (e) { setErr(e.message); }
-  finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = "Compartilhar e gerar link"; }
+  finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = nativeStartLabel(); }
 };
 $("startBrowserBtn").onclick = async () => {
   setErr("");
@@ -435,18 +509,30 @@ $("startBrowserBtn").onclick = async () => {
   $("startBrowserBtn").textContent = "Começando…";
   try {
     const ctrl = await window.InstBrowserShare.start({
+      room: active && active.mode === "browser" ? active.room : undefined,
       kind: browserKind,
       deviceId: browserKind === "camera" ? $("browserCam").value : undefined,
       preset: Number($("browserPreset").value),
       audio: browserKind === "screen" && $("browserAudio").checked,
       onChange: () => renderLive(),
-      onEnd: () => {
-        // Still active: nobody clicked "Parar" here, so say what happened.
-        if (active) setErr("A transmissão terminou. O compartilhamento parou ou a janela foi fechada.");
-        active = null; renderLive();
+      onEnd: c => {
+        // Not on the list: "Parar tudo" was clicked.
+        if (!active || !active.shares.includes(c)) return;
+        active.shares = active.shares.filter(x => x !== c);
+        if (!active.shares.length) {
+          active = null;
+          setErr("A transmissão terminou. O compartilhamento parou ou a janela foi fechada.");
+        }
+        renderLive();
       },
     });
-    goLive({ mode: "browser", label: ctrl.label, link: ctrl.link, ctrl });
+    if (active && active.room === ctrl.room) {
+      active.shares.push(ctrl);
+      setAdding(false);
+    } else {
+      setAdding(false);
+      goLive({ mode: "browser", link: ctrl.link, room: ctrl.room, shares: [ctrl] });
+    }
   } catch (e) {
     setErr(e && e.name === "NotAllowedError" ? "Você cancelou ou bloqueou a permissão. Clique de novo e escolha o que mostrar." : (e.message || "Não deu para começar. Tente de novo."));
   } finally {
@@ -454,6 +540,9 @@ $("startBrowserBtn").onclick = async () => {
     $("startBrowserBtn").textContent = browserStartLabel();
   }
 };
+$("addScreenBtn").onclick = () => setAdding(true, false);
+$("addCamBtn").onclick = () => setAdding(true, true);
+$("cancelAddBtn").onclick = () => { setErr(""); setAdding(false); };
 $("stopBtn").onclick = () => stopActive(true);
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch {
@@ -479,11 +568,7 @@ function askBeforeLeaving(e) {
   if (active && active.mode === "browser") { e.preventDefault(); e.returnValue = ""; }
 }
 function stopBrowserOnUnload() {
-  if (active && active.mode === "browser" && active.ctrl) {
-    try { active.ctrl.stop(); } catch {}
-  }
-  try { $("preview").pause(); } catch {}
-  $("preview").srcObject = null;
+  if (active && active.mode === "browser") stopActive(false);
 }
 window.addEventListener("pagehide", stopBrowserOnUnload);
 window.addEventListener("beforeunload", askBeforeLeaving);
@@ -491,7 +576,7 @@ window.addEventListener("beforeunload", askBeforeLeaving);
 if (!window.isSecureContext) {
   setErr("Para compartilhar, abra esta página pelo endereço https://instscreen.com.br.");
   $("startBrowserBtn").disabled = true;
-} else if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+} else if (!canShowScreen) {
   // Mobile browsers do not expose getDisplayMedia: fall back cleanly to camera.
   setBrowserKind("camera");
   $("browserNoteText").textContent = "No celular não dá para mostrar a tela, mas você pode transmitir a câmera normalmente.";

@@ -148,6 +148,148 @@
     return "unknown";
   }
 
+  const cleanCid = c => (typeof c === "string" && /^[A-Za-z0-9]{8,64}$/.test(c) ? c : "");
+  const cleanName = n => String(n || "Amigo").trim().slice(0, 24) || "Amigo";
+  /** Same person coming back? By id when either side has one (an empty id must never hijack a
+   * seated viewer's slot by name); by name only when both sides are legacy clients without ids. */
+  const sameViewer = (cid, name, p) => (cid || p.cid ? Boolean(cid && p.cid && cid === p.cid) : name.toLowerCase() === p.name.toLowerCase());
+
+  /** What one link is made of: its keys, its signaling, who may come in, and the screens on air.
+   * It lives until the last screen stops, so any of them can come and go, the first one included. */
+  function newRoom(opts) {
+    const id = window.relayRandomId(10);
+    const token = window.relayRandomId(22);
+    // Never in the link: proves to the server that we are the one sharing.
+    const hostSecret = window.relayRandomId(32);
+    const base = opts.viewerBaseUrl || viewerBaseFromLocation();
+    const customBrokers = opts.customBrokers || [];
+    let link = `${base}#s=${id}&k=${token}&t=${token}`;
+    if (customBrokers.length === 1) link += `&b=${encodeURIComponent(customBrokers[0])}`;
+    const maxViewers = Math.max(1, Math.min(opts.maxViewers || 5, 10));
+
+    const screens = new Map(); // id -> { info, offer(body), direct(), relayed(), drop(person) }
+    const joining = new Set();
+    const bannedIds = new Set(), bannedNames = new Set();
+    let relay = null, connecting = null, linkKeyTaken = false, seq = 0;
+
+    const isBanned = (cid, name) => (cid && bannedIds.has(cid)) || bannedNames.has(name.toLowerCase());
+
+    /** Everybody in, once each, however many screens they watch. */
+    const listed = (direct, relayed) => {
+      const list = [];
+      const add = (screen, p) => {
+        // Two direct connections on one screen are two people.
+        if (!list.some(x => (p.relayed || x.screen !== screen) && sameViewer(p.cid, p.name, x.p))) list.push({ screen, p });
+      };
+      for (const [sid, s] of screens) for (const p of s.direct().filter(direct)) add(sid, p);
+      for (const [sid, s] of screens) for (const v of s.relayed().filter(relayed)) add(sid, v);
+      return list.map(x => x.p);
+    };
+
+    /** The one door for every viewer, direct or relay. Returns the reason, or "" to let them in. */
+    const refusal = (screen, cid, name) => {
+      if (isBanned(cid, name)) return "Quem transmite removeu você desta transmissão.";
+      // No news from the relay for 2 min: still listed, but no longer holding a seat.
+      const people = listed(() => true, v => Date.now() - v.confirmed < 120000);
+      const own = people.some(p => sameViewer(cid, name, p) && (cid || !p.connected)) ? 1 : 0;
+      // After a relay drop everybody comes back at once: whoever is on their way back still has
+      // their old seat on the list, so they must not count twice. The same viewer asking again for
+      // the same screen does count, so one id cannot bring in a crowd.
+      const arriving = new Map(); // person -> screen -> requests
+      for (const j of joining) {
+        const me = sameViewer(cid, name, j);
+        if (me ? j.screen !== screen : people.some(p => sameViewer(j.cid, j.name, p))) continue;
+        const who = j.cid || "nome " + j.name.toLowerCase();
+        const asks = arriving.get(who) || new Map();
+        arriving.set(who, asks.set(j.screen, (asks.get(j.screen) || 0) + 1));
+      }
+      let coming = 0;
+      for (const asks of arriving.values()) coming += Math.max(...asks.values());
+      return people.length - own + coming >= maxViewers ? `A transmissão está cheia (até ${maxViewers} pessoas).` : "";
+    };
+
+    const infos = () => [...screens.values()].map(s => s.info);
+    const over = () => ({ error: "A transmissão terminou." });
+    const gone = () => (screens.size ? { error: "Essa tela não está mais sendo transmitida.", gone: true, screens: infos() } : over());
+
+    /** One request from a viewer. `body.screen` says which screen; without it (viewers from before
+     * there were several) it is the first one. */
+    const answer = async body => {
+      if (!screens.size) return over();
+      if (!body || body.t !== token) return { error: "Esse link não vale mais. Peça um link novo para quem transmite." };
+      const name = cleanName(body.name), cid = cleanCid(body.cid);
+      let sid = body.screen ? String(body.screen) : screens.keys().next().value;
+      if (body.sfu_answer) {
+        // The answer to a session belongs to the screen that opened it.
+        for (const [k, s] of screens) if (s.relayed().some(v => v.session === body.sessionId)) sid = k;
+      } else if ((body.screens && !body.sdp) || !screens.has(sid)) {
+        if (isBanned(cid, name)) return { error: refusal(sid, cid, name) };
+        return body.screens && !body.sdp ? { screens: infos() } : gone();
+      }
+      const screen = screens.get(sid);
+      if (!screen) return gone();
+      const res = await screen.offer(body);
+      if (!screens.has(sid)) return gone(); // it stopped while they were coming in
+      if (!res.answer && !res.relay) return res;
+      return { ...res, screen: sid, screens: infos() };
+    };
+
+    const room = {
+      id, token, hostSecret, link, joining, isBanned, refusal,
+      nextId: () => ++seq,
+      isClosed: () => !!relay && !screens.size,
+      screens: infos,
+      people: () => listed(p => p.connected, () => true).map(p => ({ id: p.id, name: p.name })),
+      /** Relay room and media key of a new screen. The first one uses the link's, so that older
+       * viewers can still read it. Each needs its own: two screens on one key would repeat nonces. */
+      relayKeys() {
+        const first = !linkKeyTaken;
+        linkKeyTaken = true;
+        return first
+          ? { room: id, token, secret: hostSecret, mediaKey: token, own: false }
+          : { room: window.relayRandomId(10), token: window.relayRandomId(22), secret: window.relayRandomId(32), mediaKey: window.relayRandomId(32), own: true };
+      },
+      /** "Tela", then "Tela 2": the lowest number not on air. Never a window title or a device name. */
+      freeLabel(base) {
+        const taken = new Set(infos().map(s => s.label));
+        for (let n = 1; ; n++) {
+          const l = n === 1 ? base : `${base} ${n}`;
+          if (!taken.has(l)) return l;
+        }
+      },
+      /** Puts a screen on air, opening the link with the first one. */
+      async add(screen) {
+        screens.set(screen.info.id, screen);
+        if (relay) return;
+        if (!connecting) connecting = window.relayHost(id, token, answer, customBrokers, undefined, hostSecret);
+        const r = await connecting;
+        if (relay) return;
+        if (r.connectedCount() === 0) {
+          console.warn("[instscreen] signaling:", r.errors());
+          r.stop();
+          throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
+        }
+        relay = r;
+        if (!screens.size) relay.stop();
+      },
+      remove(sid) {
+        if (!screens.delete(sid) || screens.size) return;
+        if (relay) { try { relay.stop(); } catch {} }
+      },
+      /** Removes from every screen and keeps out: their page would reconnect by itself a moment later. */
+      kick(pid) {
+        const all = [...screens.values()];
+        const p = all.flatMap(s => [...s.relayed(), ...s.direct()]).find(x => x.id === pid);
+        if (!p) return;
+        if (p.cid) bannedIds.add(p.cid);
+        // "Amigo" is everybody who left the name empty.
+        if (!p.cid || p.name !== "Amigo") bannedNames.add(p.name.toLowerCase());
+        for (const s of all) s.drop(x => x.id === pid || (p.cid && x.cid === p.cid));
+      },
+    };
+    return room;
+  }
+
   window.InstBrowserShare = {
     PRESETS: BROWSER_PRESETS,
 
@@ -160,10 +302,10 @@
       }));
     },
 
+    /** `opts.room`: the `room` of a share on air, to put one more screen in the same link. */
     async start(opts) {
       const kind = opts.kind === "camera" ? "camera" : "screen";
       const preset = BROWSER_PRESETS[opts.preset] || BROWSER_PRESETS[kind === "camera" ? 0 : 1];
-      const maxViewers = Math.max(1, Math.min(opts.maxViewers || 5, 10));
       let stream;
       if (kind === "screen") {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -205,14 +347,22 @@
         videoTrack.contentHint = opts.contentHint || (kind === "screen" ? "motion" : "motion");
       } catch {}
 
-      const room = window.relayRandomId(10);
-      const token = window.relayRandomId(22);
-      // Never in the link: proves to the server that we are the one sharing.
-      const hostSecret = window.relayRandomId(32);
-      const base = opts.viewerBaseUrl || viewerBaseFromLocation();
-      const customBrokers = opts.customBrokers || [];
-      let link = `${base}#s=${room}&k=${token}&t=${token}`;
-      if (customBrokers.length === 1) link += `&b=${encodeURIComponent(customBrokers[0])}`;
+      // The last screen may have stopped while the person was choosing this one: then it is a new link.
+      const room = opts.room && !opts.room.isClosed() ? opts.room : newRoom(opts);
+      const keys = room.relayKeys();
+      const screenId = window.relayRandomId(8);
+      const { surface, sound } = (() => {
+        if (kind === "camera") return { surface: "Câmera", sound: "mic" + screenId };
+        const s = (videoTrack.getSettings && videoTrack.getSettings().displaySurface) || "monitor";
+        return { surface: { window: "Janela", browser: "Aba" }[s] || "Tela", sound: s === "monitor" ? "pc" : s + screenId };
+      })();
+      // What a viewer is told. Screens with the same `sound` carry the same one, so only one plays it.
+      const info = {
+        id: screenId,
+        label: room.freeLabel(surface),
+        kind: kind === "camera" ? "webcam" : surface === "Tela" ? "monitor" : "window",
+        sound: audioTrack ? sound : "",
+      };
 
       const peers = new Map(); // id -> { id, name, cid, pc, videoSender, connected, discTimer, handshakeTimer }
       let stopped = false;
@@ -228,10 +378,10 @@
 
       // --- relay: one encrypted copy goes to the SFU, which fans it out ---
       const relayViewers = new Map(); // id -> { id, name, cid, session, since, confirmed }
-      const bannedIds = new Set(), bannedNames = new Set();
-      const joining = new Set();
+      const { isBanned } = room;
+      const joining = new Set(); // on this screen
       let sfuWorker = null; // one for the whole share: its counters must never restart
-      let mediaKey = token, keyRotated = false;
+      let mediaKey = keys.mediaKey, keyRotated = keys.own; // rotated: not the one in the link
       let publishing = null, publishedAt = 0;
       let republishTimer = null, republishDelay = 1000;
       let relayIdleSince = 0, pollTicks = 0, pollBusy = false, publisherGone = 0;
@@ -283,12 +433,12 @@
             mid: t.mid,
             trackName: t.sender && t.sender.track && t.sender.track.kind === "audio" ? "audio" : "video",
           }));
-          const minted = await sfu.sfuFetch(sigUrl, room, {
+          const minted = await sfu.sfuFetch(sigUrl, keys.room, {
             action: "publish",
-            answerHash: await sfu.sfuAuthHash(room, token),
+            answerHash: await sfu.sfuAuthHash(keys.room, keys.token),
             sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
             tracks,
-          }, 12000, hostSecret);
+          }, 12000, keys.secret);
           await pc.setRemoteDescription(minted.sessionDescription);
           // Viewers are only sent to the relay once it is really receiving.
           await new Promise((resolve, reject) => {
@@ -362,10 +512,10 @@
         pollTicks = 0;
         pollBusy = true;
         try {
-          const st = await window.instscreenSfu.sfuFetch(sigUrl, room, {
+          const st = await window.instscreenSfu.sfuFetch(sigUrl, keys.room, {
             action: "status",
             sessions: [...relayViewers.values()].map(v => v.session),
-          }, 8000, hostSecret);
+          }, 8000, keys.secret);
           if (stopped) return;
           let changed = false;
           for (const v of [...relayViewers.values()]) {
@@ -393,35 +543,7 @@
         ...relayViewers.values(),
       ].map(p => ({ id: p.id, name: p.name }));
 
-      const cleanCid = c => (typeof c === "string" && /^[A-Za-z0-9]{8,64}$/.test(c) ? c : "");
-      /** Same person coming back? By id when either side has one (an empty id must never hijack a
-       * seated viewer's slot by name); by name only when both sides are legacy clients without ids. */
-      const sameViewer = (cid, name, p) => (cid || p.cid ? Boolean(cid && p.cid && cid === p.cid) : name.toLowerCase() === p.name.toLowerCase());
-      const isBanned = (cid, name) => (cid && bannedIds.has(cid)) || bannedNames.has(name.toLowerCase());
-      /** The one door for every viewer, direct or relay. Returns the reason, or "" to let them in. */
-      const refusal = (cid, name) => {
-        if (isBanned(cid, name)) return "Quem transmite removeu você desta transmissão.";
-        const direct = [...peers.values()];
-        // No news from the relay for 2 min: still listed, but no longer holding a seat.
-        const relayed = [...relayViewers.values()].filter(v => Date.now() - v.confirmed < 120000);
-        // Deduplicate viewers temporarily present in both lists during P2P fallback so they do
-        // not double-count against other incoming viewers.
-        const listed = [...direct];
-        for (const v of relayed) {
-          if (!listed.some(p => sameViewer(v.cid, v.name, p))) listed.push(v);
-        }
-        const own = listed.some(p => (cid && p.cid === cid) || (!p.connected && sameViewer(cid, name, p)) || (relayed.includes(p) && sameViewer(cid, name, p))) ? 1 : 0;
-        // After a relay drop everybody comes back at once: whoever is on their way back still has
-        // their old seat on the list, so they must not count twice. The same viewer asking again
-        // does count, so one id cannot bring in a crowd.
-        const arriving = [...joining].filter(j => sameViewer(cid, name, j) || !listed.some(p => sameViewer(j.cid, j.name, p))).length;
-        if (listed.length - own + arriving >= maxViewers) {
-          return `A transmissão está cheia (até ${maxViewers} pessoas).`;
-        }
-        return "";
-      };
       let statsBusy = false;
-      let peerSeq = 0;
       let prevBytes = 0, prevTs = 0, statsSource = null;
       let lastStats = {
         viewers: 0,
@@ -475,8 +597,6 @@
       };
 
       const handleOffer = async body => {
-        if (stopped) return { error: "A transmissão terminou." };
-        if (!body || body.t !== token) return { error: "Esse link não vale mais. Peça um link novo para quem transmite." };
         if (body.sfu_answer) {
           if (!body.sessionId || !body.sessionDescription) {
             return { error: "sessionId e sessionDescription obrigatórios." };
@@ -486,25 +606,26 @@
             return { error: "A conexão demorou demais. Tente de novo." };
           }
           try {
-            await window.instscreenSfu.sfuFetch(sigUrl, room, {
+            await window.instscreenSfu.sfuFetch(sigUrl, keys.room, {
               action: "answer",
               sessionId: body.sessionId,
               sessionDescription: body.sessionDescription,
-            }, 12000, hostSecret);
+            }, 12000, keys.secret);
             return { ok: true };
           } catch (e) {
             return { error: (e && e.message) || "Não deu para conectar. Tente de novo." };
           }
         }
         if (!body.sdp || !body.sdp.sdp) return { error: "Oferta SDP inválida." };
-        const name = String(body.name || "Amigo").trim().slice(0, 24) || "Amigo";
+        const name = cleanName(body.name);
         const cid = cleanCid(body.cid);
-        const refused = refusal(cid, name);
+        const refused = room.refusal(screenId, cid, name);
         if (refused) return { error: refused };
         // The seat is held until they are on a list.
-        const seat = { cid, name };
+        const seat = { cid, name, screen: screenId };
         joining.add(seat);
-        const seated = () => { joining.delete(seat); };
+        room.joining.add(seat);
+        const seated = () => { joining.delete(seat); room.joining.delete(seat); };
         try {
           return await admitted(body, name, cid, seated);
         } finally {
@@ -526,16 +647,16 @@
         // An older viewer cannot be told a changed key: it gets a direct connection.
         if (wantsRelay && sfuPc && (!keyRotated || body.mk >= 1)) {
           try {
-            const minted = await window.instscreenSfu.sfuFetch(sigUrl, room, { action: "play" }, 12000, hostSecret);
+            const minted = await window.instscreenSfu.sfuFetch(sigUrl, keys.room, { action: "play" }, 12000, keys.secret);
             if (stopped) return { error: "A transmissão terminou." };
-            if (isBanned(cid, name)) return { error: refusal(cid, name) };
+            if (isBanned(cid, name)) return { error: room.refusal(screenId, cid, name) };
             // Re-check key rotation after the async play mint: an mk==0 client must fall back to P2P.
             if (keyRotated && !(body.mk >= 1)) {
               // Fall through to direct P2P below.
             } else if (minted && minted.sessionId && minted.sessionDescription) {
               const now = Date.now();
               const old = [...relayViewers.values()].find(v => sameViewer(cid, name, v));
-              const v = old || { id: ++peerSeq };
+              const v = old || { id: room.nextId(), relayed: true };
               Object.assign(v, { name, cid, session: minted.sessionId, since: now, confirmed: now });
               relayViewers.set(v.id, v);
               seated();
@@ -555,14 +676,14 @@
         }
         if (stopped) return { error: "A transmissão terminou." };
         // Re-check ban before P2P fallback: the viewer may have been kicked during ensurePublish/play.
-        if (isBanned(cid, name)) return { error: refusal(cid, name) };
+        if (isBanned(cid, name)) return { error: room.refusal(screenId, cid, name) };
         // A direct reconnect with the same viewer id replaces their previous direct peer.
         if (cid) {
           for (const p of [...peers.values()]) {
             if (p.cid === cid) removePeer(p.id);
           }
         }
-        const id = ++peerSeq;
+        const id = room.nextId();
         const pc = new RTCPeerConnection({ iceServers: ICE });
         const peer = { id, name, cid, pc, videoSender: null, connected: false, discTimer: null, handshakeTimer: null };
         peers.set(id, peer);
@@ -638,28 +759,23 @@
         }
       };
 
-      const relay = await window.relayHost(room, token, handleOffer, customBrokers, undefined, hostSecret);
-      if (relay.connectedCount() === 0) {
-        console.warn("[instscreen] signaling:", relay.errors());
-        relay.stop();
-        stream.getTracks().forEach(t => t.stop());
-        throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
-      }
-
-      /** Removes and keeps out: their page would reconnect by itself a moment later. */
-      const kick = id => {
-        const relayed = relayViewers.get(id);
-        const p = relayed || peers.get(id);
-        if (!p) return;
-        if (p.cid) bannedIds.add(p.cid);
-        // "Amigo" is everybody who left the name empty.
-        if (!p.cid || p.name !== "Amigo") bannedNames.add(p.name.toLowerCase());
-        if (!relayed) return removePeer(id);
-        relayViewers.delete(id);
+      const drop = who => {
+        for (const p of [...peers.values()]) if (who(p)) removePeer(p.id);
+        const out = [...relayViewers.values()].filter(who);
+        if (!out.length) return;
+        for (const v of out) relayViewers.delete(v.id);
         rotateMediaKey();
         lastStats.viewers = viewersList().length;
         notify();
       };
+
+      try {
+        await room.add({ info, offer: handleOffer, direct: () => [...peers.values()], relayed: () => [...relayViewers.values()], drop });
+      } catch (e) {
+        room.remove(screenId);
+        stream.getTracks().forEach(t => t.stop());
+        throw e;
+      }
 
       const statTimer = setInterval(async () => {
         if (stopped) return;
@@ -723,7 +839,7 @@
         clearInterval(statTimer);
         try { videoTrack.removeEventListener("ended", stop); } catch {}
         stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
-        try { relay.stop(); } catch {}
+        room.remove(screenId);
         clearTimeout(republishTimer);
         dropPublisher();
         relayViewers.clear();
@@ -736,26 +852,28 @@
 
       videoTrack.addEventListener("ended", stop, { once: true });
 
-      const label = kind === "camera"
-        ? (videoTrack.label || "Sua câmera")
-        : (videoTrack.label || "Sua tela");
-
       const controller = {
-        id: room,
+        id: screenId,
+        room,
         mode: "browser",
         kind,
-        label,
-        link,
+        label: info.label,
+        link: room.link,
         preset,
         stream,
         hasAudio: !!audioTrack,
         viewers: viewersList,
         viewerCount: () => viewersList().length,
         getStats: () => Object.assign({}, lastStats),
-        kick,
+        kick: room.kick,
         stop,
       };
       notify();
+      // It can end while the link was being made, before anybody was listening.
+      if (videoTrack.readyState === "ended") {
+        stop();
+        throw new Error("Essa tela foi fechada antes de o link ficar pronto. Tente de novo.");
+      }
       return controller;
     },
   };

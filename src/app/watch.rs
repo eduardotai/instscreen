@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use super::theme::*;
 use super::widgets::*;
 use super::{App, Stream, Tab};
-use crate::viewer::{Phase, Watch};
+use crate::room::ScreenInfo;
+use crate::viewer::{LinkWatch, Phase, Watch, with_sound};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum WatchLayout {
@@ -197,33 +198,18 @@ impl App {
             } else {
                 self.set_focus(i);
             }
+            // The link again brings back the screens closed one by one.
+            if let Some((_, room)) = self.links.iter_mut().find(|(l, _)| *l == link) {
+                room.reopen_closed();
+            }
             self.adding = false;
             self.add_error = None;
             self.error = None;
             return true;
         }
-        let name = self.viewer_display_name();
         self.cfg.save();
-        let c = ctx.clone();
-        let initial_vol = self.effective_stream_vol(1.0, false);
-        match Watch::start(
-            &link,
-            &name,
-            self.cfg.brokers.clone(),
-            self.cfg.signal_url.clone(),
-            initial_vol,
-            Arc::new(move || c.request_repaint()),
-        ) {
-            Ok(watch) => {
-                let view = self.spare_views.pop().unwrap_or_default();
-                view.clear();
-                self.watches.push(Stream {
-                    link,
-                    watch,
-                    view,
-                    volume: 1.0,
-                    muted: false,
-                });
+        match self.open_stream(ctx, &link, None) {
+            Ok(()) => {
                 self.set_focus(self.watches.len() - 1);
                 self.adding = false;
                 self.add_error = None;
@@ -242,26 +228,123 @@ impl App {
         }
     }
 
+    /// What we keep about `link`, started now if it is the first time.
+    fn link_watch(&mut self, ctx: &egui::Context, link: &str) -> anyhow::Result<&mut LinkWatch> {
+        let i = match self.links.iter().position(|(l, _)| l == link) {
+            Some(i) => i,
+            None => {
+                let c = ctx.clone();
+                let w = LinkWatch::new(
+                    link,
+                    &self.viewer_display_name(),
+                    self.cfg.brokers.clone(),
+                    self.cfg.signal_url.clone(),
+                    Arc::new(move || c.request_repaint()),
+                )?;
+                self.links.push((link.to_string(), w));
+                self.links.len() - 1
+            }
+        };
+        Ok(&mut self.links[i].1)
+    }
+
+    /// Adds one screen of `link` to what is on display (None: the first one there is).
+    fn open_stream(
+        &mut self,
+        ctx: &egui::Context,
+        link: &str,
+        screen: Option<&ScreenInfo>,
+    ) -> anyhow::Result<()> {
+        let volume = self.effective_stream_vol(1.0, false);
+        let watch = self.link_watch(ctx, link)?.open(screen, volume)?;
+        let view = self.spare_views.pop().unwrap_or_default();
+        view.clear();
+        self.watches.push(Stream {
+            link: link.to_string(),
+            watch,
+            view,
+            volume: 1.0,
+            muted: false,
+            sound_chosen: false,
+        });
+        self.quiet_repeats(link);
+        Ok(())
+    }
+
+    /// Per frame: opens the screens that joined a link we are watching, closes the ones that left.
+    pub(super) fn sync_links(&mut self, ctx: &egui::Context) {
+        self.links
+            .retain(|(l, _)| self.watches.iter().any(|s| s.link == *l));
+        for i in 0..self.links.len() {
+            let (link, room) = &mut self.links[i];
+            let link = link.clone();
+            let open: Vec<&Watch> = self
+                .watches
+                .iter()
+                .filter(|s| s.link == link)
+                .map(|s| &s.watch)
+                .collect();
+            let new = room.fresh(open);
+            for screen in &new {
+                if let Err(e) = self.open_stream(ctx, &link, Some(screen)) {
+                    eprintln!("[watch] tela nova: {e:#}");
+                }
+            }
+            // The last one stays, to say why there is nothing to see.
+            while let Some(gone) = self.stream_off_air(i) {
+                self.close_stream(ctx, gone);
+                self.quiet_repeats(&link);
+            }
+        }
+    }
+
+    fn stream_off_air(&self, i: usize) -> Option<usize> {
+        let (link, room) = self.links.get(i)?;
+        if self.watches.iter().filter(|s| s.link == *link).count() < 2 {
+            return None;
+        }
+        self.watches.iter().position(|s| {
+            let id = s.watch.info().id;
+            s.link == *link && !id.is_empty() && !room.on_air(&id)
+        })
+    }
+
+    /// Screens of one link often carry the same sound: only one of them plays it, unless the user
+    /// says otherwise.
+    fn quiet_repeats(&mut self, link: &str) {
+        let mine: Vec<usize> = (0..self.watches.len())
+            .filter(|&i| self.watches[i].link == link)
+            .collect();
+        let sounds: Vec<String> = mine
+            .iter()
+            .map(|&i| self.watches[i].watch.info().sound)
+            .collect();
+        let sounds: Vec<&str> = sounds.iter().map(String::as_str).collect();
+        for (&i, on) in mine.iter().zip(with_sound(&sounds)) {
+            let s = &mut self.watches[i];
+            if !s.sound_chosen {
+                s.muted = !on;
+            }
+        }
+        self.sync_watch_volumes();
+    }
+
     /// Reconnects stream `i` in place, keeping its grid position and per-stream audio settings.
     fn reconnect_stream(&mut self, ctx: &egui::Context, i: usize) {
-        let Some((link, vol, muted)) = self
+        let Some((link, vol, muted, screen)) = self
             .watches
             .get(i)
-            .map(|s| (s.link.clone(), s.volume, s.muted))
+            .map(|s| (s.link.clone(), s.volume, s.muted, s.watch.info()))
         else {
             return;
         };
-        let name = self.viewer_display_name();
-        let c = ctx.clone();
         let effective = self.effective_stream_vol(vol, muted);
-        match Watch::start(
-            &link,
-            &name,
-            self.cfg.brokers.clone(),
-            self.cfg.signal_url.clone(),
-            effective,
-            Arc::new(move || c.request_repaint()),
-        ) {
+        let opened = self.link_watch(ctx, &link).and_then(|room| {
+            // That screen may be over while others go on.
+            let same = (!screen.id.is_empty() && room.on_air(&screen.id)).then_some(&screen);
+            room.open(same, effective)
+        });
+        match opened {
             Ok(watch) => {
                 if let Some(s) = self.watches.get_mut(i) {
                     s.watch = watch;
@@ -281,6 +364,7 @@ impl App {
     fn solo_stream(&mut self, i: usize) {
         for (j, s) in self.watches.iter_mut().enumerate() {
             s.muted = j != i;
+            s.sound_chosen = true;
         }
         self.sync_watch_volumes();
     }
@@ -288,6 +372,12 @@ impl App {
     fn unmute_all_streams(&mut self) {
         for s in &mut self.watches {
             s.muted = false;
+            s.sound_chosen = false;
+        }
+        // All of them, except the same sound twice.
+        let links: Vec<String> = self.links.iter().map(|(l, _)| l.clone()).collect();
+        for link in links {
+            self.quiet_repeats(&link);
         }
         self.sync_watch_volumes();
     }
@@ -353,13 +443,23 @@ impl App {
     }
 
     /// Always-available display label for watched stream `idx`.
-    pub(super) fn stream_label(&self, link: &str, idx: usize) -> String {
-        for (k, s) in self.sessions.iter().enumerate() {
-            if s.internet_link.as_deref() == Some(link) || s.lan_links.iter().any(|l| l == link) {
-                return format!("Sua tela {}", k + 1);
-            }
+    pub(super) fn stream_label(&self, idx: usize) -> String {
+        let Some(s) = self.watches.get(idx) else {
+            return String::new();
+        };
+        let label = match s.watch.info().label {
+            l if l.is_empty() => format!("Tela {}", idx + 1),
+            l => l,
+        };
+        let mine = self.sessions.first().is_some_and(|own| {
+            own.internet_link().as_deref() == Some(s.link.as_str())
+                || own.lan_links().contains(&s.link)
+        });
+        if mine {
+            format!("{label} (sua)")
+        } else {
+            label
         }
-        format!("Tela {}", idx + 1)
     }
 
     pub(super) fn watch_page(&mut self, ui: &mut egui::Ui) {
@@ -785,6 +885,7 @@ impl App {
                 } else {
                     for s in &mut self.watches {
                         s.muted = true;
+                        s.sound_chosen = true;
                     }
                     self.sync_watch_volumes();
                 }
@@ -810,16 +911,14 @@ impl App {
             if !narrow {
                 if count == 1 {
                     b.add_space(6.0);
-                    b.label(dt(self.stream_label(&self.watches[0].link, 0), 14.0));
+                    b.label(dt(self.stream_label(0), 14.0));
                 } else {
                     b.add_space(6.0);
                     let info = match self.watch_layout {
                         WatchLayout::Grid => format!("{count} telas ao mesmo tempo"),
-                        WatchLayout::Focus => format!(
-                            "{} (+{})",
-                            self.stream_label(&self.watches[self.focus].link, self.focus),
-                            count - 1
-                        ),
+                        WatchLayout::Focus => {
+                            format!("{} (+{})", self.stream_label(self.focus), count - 1)
+                        }
                     };
                     b.add(egui::Label::new(dt(info, 13.5)).truncate());
                 }
@@ -967,12 +1066,14 @@ impl App {
                 StreamAction::ToggleMute(i) => {
                     if let Some(s) = self.watches.get_mut(i) {
                         s.muted = !s.muted;
+                        s.sound_chosen = true;
                     }
                     self.sync_watch_volumes();
                 }
                 StreamAction::SetVolume(i, v) => {
                     if let Some(s) = self.watches.get_mut(i) {
                         s.volume = v.clamp(0.0, 1.0);
+                        s.sound_chosen = true;
                         if s.volume > 0.0 && s.muted {
                             s.muted = false;
                         }
@@ -1010,7 +1111,7 @@ impl App {
         let count = self.watches.len();
         let phase = s.watch.phase();
         let st = s.watch.stats.lock().unwrap().clone();
-        let label = self.stream_label(&s.link, i);
+        let label = self.stream_label(i);
         let is_muted = s.muted;
         let vol = s.volume;
         let view = s.view.clone();
@@ -1028,7 +1129,8 @@ impl App {
         // Base click/double-click & context menu sensor FIRST so overlay controls on top take priority.
         let resp = ui.interact(
             rect,
-            ui.scope_id().with(("stream-cell", &s.link, mode as u8)),
+            ui.scope_id()
+                .with(("stream-cell", &s.link, s.watch.info().id, mode as u8)),
             Sense::click(),
         );
         let hovered = ui.rect_contains_pointer(rect);

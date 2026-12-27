@@ -10,6 +10,7 @@ mod netcheck;
 mod platform;
 mod relay;
 mod replay;
+mod room;
 mod rtc;
 mod session;
 mod sfu;
@@ -121,7 +122,27 @@ fn init_com() {
     }
 }
 
+/// Every source asked for, in order: `--monitor 0 --window Bloco --webcam Logi`.
+fn pick_sources(a: &Args) -> Result<Vec<Source>> {
+    let mut out = Vec::new();
+    for pair in a.0.windows(2) {
+        if matches!(pair[0].as_str(), "--monitor" | "--window" | "--webcam") {
+            out.push(pick_source(&Args(pair.to_vec()))?);
+        }
+    }
+    if out.is_empty() {
+        out.push(pick_source(a)?);
+    }
+    Ok(out)
+}
+
 fn pick_source(a: &Args) -> Result<Source> {
+    if let Some(name) = a.get("--webcam") {
+        return webcam::list()
+            .into_iter()
+            .find(|s| s.label().to_lowercase().contains(&name.to_lowercase()))
+            .with_context(|| format!("nenhuma câmera contém \"{name}\""));
+    }
     // Linux: windows are chosen in the portal picker, not by title.
     #[cfg(target_os = "linux")]
     if a.get("--window").is_some() {
@@ -248,7 +269,7 @@ fn bench(a: &Args) -> Result<()> {
 fn serve(a: &Args) -> Result<()> {
     let app_cfg = config::AppConfig::load();
     stun::set_servers(app_cfg.stun_servers.clone());
-    let src = pick_source(a)?;
+    let sources = pick_sources(a)?;
     let p = preset(a)?;
     let http_port = a.num("--port", app_cfg.http_port as u32)?;
     if !(1024..=65520).contains(&http_port) {
@@ -256,7 +277,7 @@ fn serve(a: &Args) -> Result<()> {
     }
     let gpu = Arc::new(gpu::Gpu::new()?);
     let cfg = session::SessionConfig {
-        source: src.clone(),
+        source: sources[0].clone(),
         preset: p,
         audio: if a.flag("--no-audio") {
             audio::AudioMode::Off
@@ -299,27 +320,52 @@ fn serve(a: &Args) -> Result<()> {
         cursor: app_cfg.cursor,
         replay_secs: app_cfg.replay_secs,
         cancel: Arc::default(),
+        room: None,
     };
     println!("áudio: {}", cfg.audio.label());
-    let s = session::Session::start(gpu, cfg)?;
+    let started = Instant::now();
+    let mut live: Vec<session::Session> = Vec::new();
+    // One more screen in the same link, or the first one of a new link.
+    let add = |live: &mut Vec<session::Session>, source: &Source| -> Result<()> {
+        let s = session::Session::start(
+            gpu.clone(),
+            session::SessionConfig {
+                source: source.clone(),
+                room: live.first().map(|s| s.room.clone()),
+                upload_kbps: cfg.upload_kbps / (live.len() as u32 + 1).max(sources.len() as u32),
+                ..cfg.clone()
+            },
+        )?;
+        println!(
+            "AO VIVO: {} [{}] {} -> {}x{} via {}",
+            s.label(),
+            s.screen,
+            source.label(),
+            s.out_size.0,
+            s.out_size.1,
+            s.encoder_name
+        );
+        live.push(s);
+        Ok(())
+    };
+    let links = |s: &session::Session| {
+        for l in s.lan_links() {
+            println!("  rede local: {l}");
+        }
+        if let Some(l) = s.internet_link() {
+            println!("  internet:   {l}");
+        }
+    };
+    for src in &sources {
+        add(&mut live, src)?;
+    }
     if a.flag("--private") || app_cfg.private_stream {
-        s.hub.set_private(true);
+        live[0].hub.set_private(true);
         println!("modo privado ativo (use 'accept NOME' ou 'refuse NOME')");
     }
-    println!(
-        "AO VIVO: {} -> {}x{} via {}",
-        src.label(),
-        s.out_size.0,
-        s.out_size.1,
-        s.encoder_name
-    );
-    for l in &s.lan_links {
-        println!("  rede local: {l}");
-    }
-    if let Some(l) = &s.internet_link {
-        println!("  internet:   {l}");
-    }
-    // stdin commands for headless use: "kick NAME", "accept NAME", "refuse NAME", "stop".
+    links(&live[0]);
+    // stdin commands for headless use: "kick NAME", "accept NAME", "refuse NAME", "stop",
+    // "stop N" (1 = first screen), "add --monitor N | --window TITLE | --webcam NAME", "newlink".
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
@@ -327,22 +373,20 @@ fn serve(a: &Args) -> Result<()> {
         }
     });
     let secs = a.num("--seconds", 0)?;
-    while !s.is_stopped() && (secs == 0 || s.started.elapsed().as_secs() < secs as u64) {
+    while !live.is_empty() && (secs == 0 || started.elapsed().as_secs() < secs as u64) {
         std::thread::sleep(Duration::from_secs(1));
         while let Ok(cmd) = cmd_rx.try_recv() {
             let cmd = cmd.trim();
             if cmd == "stop" {
                 return Ok(());
             }
+            let Some(s) = live.first() else { break };
             if let Some(name) = cmd.strip_prefix("kick ").map(str::trim) {
-                for p in s
-                    .hub
-                    .peers()
-                    .iter()
-                    .filter(|p| p.name.eq_ignore_ascii_case(name))
-                {
-                    s.hub.kick(p.id);
-                    println!("expulso: {}", p.name);
+                for (p, _) in s.hub.people() {
+                    if p.name.eq_ignore_ascii_case(name) {
+                        s.hub.kick(p.id);
+                        println!("expulso: {}", p.name);
+                    }
                 }
             } else if let Some(name) = cmd.strip_prefix("accept ").map(str::trim) {
                 s.hub.answer(name, true);
@@ -350,34 +394,60 @@ fn serve(a: &Args) -> Result<()> {
             } else if let Some(name) = cmd.strip_prefix("refuse ").map(str::trim) {
                 s.hub.answer(name, false);
                 println!("recusado: {name}");
+            } else if cmd == "newlink" {
+                s.room.renew();
+                println!("link novo");
+                links(s);
+            } else if let Some(n) = cmd
+                .strip_prefix("stop ")
+                .and_then(|n| n.trim().parse().ok())
+            {
+                let n: usize = n;
+                if (1..=live.len()).contains(&n) {
+                    println!("parou: {}", live[n - 1].label());
+                    live.remove(n - 1);
+                }
+            } else if let Some(what) = cmd.strip_prefix("add ") {
+                // The rest of the line is the value, spaces included.
+                let (flag, value) = what.trim().split_once(' ').unwrap_or((what.trim(), ""));
+                let source = pick_source(&Args(vec![flag.into(), value.trim().into()]));
+                if let Err(e) = source.and_then(|src| add(&mut live, &src)) {
+                    println!("não deu para adicionar: {e:#}");
+                }
             }
         }
-        let st = s.last.lock().unwrap().clone();
-        let peers = s.hub.peers();
-        println!(
-            "{:5.0}s enc {:4.1} fps {:5.0} kbps (alvo {}) p99 {:.1} ms cpu {:.1}% | {}",
-            st.t,
-            st.fps_encoded,
-            st.kbps,
-            st.target_kbps,
-            st.encode_p99,
-            st.cpu_pct,
-            peers
-                .iter()
-                .map(|p| format!(
-                    "{}[{}{} rtt {:?} bwe {:?}]",
-                    p.name,
-                    if p.connected { "" } else { "conectando " },
-                    p.route,
-                    p.rtt_ms,
-                    p.bwe_kbps
-                ))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-    }
-    if let Some(r) = s.end_reason.lock().unwrap().as_ref() {
-        println!("{r}");
+        for s in &live {
+            let st = s.last.lock().unwrap().clone();
+            println!(
+                "{:5.0}s {}: enc {:4.1} fps {:5.0} kbps (alvo {}) p99 {:.1} ms cpu {:.1}% | {}",
+                st.t,
+                s.label(),
+                st.fps_encoded,
+                st.kbps,
+                st.target_kbps,
+                st.encode_p99,
+                st.cpu_pct,
+                s.hub
+                    .peers()
+                    .iter()
+                    .map(|p| format!(
+                        "{}[{}{} rtt {:?} bwe {:?}]",
+                        p.name,
+                        if p.connected { "" } else { "conectando " },
+                        p.route,
+                        p.rtt_ms,
+                        p.bwe_kbps
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+        live.retain(|s| {
+            if let Some(r) = s.end_reason.lock().unwrap().as_ref() {
+                println!("{}: {r}", s.label());
+            }
+            !s.is_stopped()
+        });
     }
     Ok(())
 }
@@ -388,25 +458,41 @@ fn watch_test(a: &Args) -> Result<()> {
         a.0.get(1)
             .context("uso: watch-test <link> [--name NOME] [--seconds N]")?;
     let cfg = config::AppConfig::load();
-    let w = viewer::Watch::start(
+    let mut room = viewer::LinkWatch::new(
         link,
         a.get("--name").unwrap_or("watch-cli"),
         cfg.brokers,
         cfg.signal_url,
-        1.0,
         Arc::new(|| {}),
     )?;
+    let mut open = vec![room.open(None, 1.0)?];
     let secs = a.num("--seconds", 0)?;
     let t0 = Instant::now();
     while secs == 0 || t0.elapsed().as_secs() < secs as u64 {
         std::thread::sleep(Duration::from_secs(1));
-        let st = w.stats.lock().unwrap().clone();
-        match w.phase() {
-            viewer::Phase::Ended { title, text } => bail!("{title}: {text}"),
-            p => println!(
-                "{:4.0}s {:?} | {}x{} {:4.1} fps {:5} kbps rtt {:?} {} freezes {}",
+        for s in room.fresh(&open) {
+            println!("nova tela no link: {}", s.label);
+            open.push(room.open(Some(&s), 1.0)?);
+        }
+        let mut over = None;
+        open.retain(|w| match w.phase() {
+            viewer::Phase::Ended { title, text } => {
+                println!("{}: {title}", w.info().label);
+                over = Some(format!("{title}: {text}"));
+                false
+            }
+            _ => true,
+        });
+        if open.is_empty() {
+            bail!(over.unwrap_or_default());
+        }
+        for w in &open {
+            let st = w.stats.lock().unwrap().clone();
+            println!(
+                "{:4.0}s {} {:?} | {}x{} {:4.1} fps {:5} kbps rtt {:?} {} freezes {}",
                 t0.elapsed().as_secs_f32(),
-                p,
+                w.info().label,
+                w.phase(),
                 st.w,
                 st.h,
                 st.fps,
@@ -414,7 +500,7 @@ fn watch_test(a: &Args) -> Result<()> {
                 st.rtt_ms,
                 st.route,
                 st.freezes
-            ),
+            );
         }
     }
     Ok(())
@@ -598,7 +684,7 @@ fn main() -> Result<()> {
         Some("help") | Some("--help") | Some("-h") => {
             println!(
                 "instscreen [--gui] [<link>]\n\
-                 instscreen serve [--monitor N | --window TITULO] [--height 1080] [--fps 60] [--kbps 6000] [--port 8787] [--private] [--no-audio | --audio-system | --audio-app EXE] [--no-internet] [--seconds N]\n\
+                 instscreen serve [--monitor N | --window TITULO | --webcam NOME]... [--height 1080] [--fps 60] [--kbps 6000] [--port 8787] [--private] [--no-audio | --audio-system | --audio-app EXE] [--no-internet] [--seconds N]\n\
                  instscreen watch <link> | watch-test <link> [--name NOME] [--seconds N]\n\
                  instscreen bench [--seconds 30] [--out f.h264] [--stats-csv f.csv] | loadgen [--seconds 30]\n\
                  instscreen list | upload-test | relay-test <link>"

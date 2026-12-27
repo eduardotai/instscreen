@@ -7,6 +7,7 @@
   var p = new URLSearchParams(location.hash.slice(1));
   var landing = !(p.get("t") || p.get("k") || p.get("s"));
   document.documentElement.dataset.mode = landing ? "landing" : "viewer";
+  if (!landing && p.get("embed")) document.documentElement.dataset.embed = "";
   if (landing) {
     document.write('<link rel="preload" href="fonts/archivo-var.woff2" as="font" type="font/woff2" crossorigin>');
   } else {
@@ -156,6 +157,34 @@ pre{margin:8px 0 0;padding:12px;background:#0E1012;border:1px solid var(--line);
 input[type=range]{accent-color:var(--acc)}
 .err h1{color:#FF8F86}
 [hidden]{display:none!important}
+/* Several screens in one link: display:contents keeps the page as it is while there is only one. */
+#tiles,#tile0{display:contents}
+[data-multi] .wrap{max-width:none;height:100vh;padding-bottom:18px}
+[data-multi] #tiles{display:grid;flex:1;min-height:0;gap:10px;grid-template-columns:repeat(var(--cols,2),minmax(0,1fr));grid-auto-rows:minmax(150px,1fr);overflow:auto}
+[data-multi] #tile0,.tile{display:block;position:relative;min-width:0;min-height:0;border-radius:14px;overflow:hidden;background:#000;border:1px solid var(--line)}
+[data-multi] #tiles.focused{grid-template-rows:minmax(0,1fr);grid-auto-rows:clamp(110px,20vh,180px)}
+[data-multi] #tiles .focus{grid-row:1;grid-column:1/-1}
+[data-multi] #tile0.off{display:none}
+.tile iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.tile-head{position:absolute;top:10px;left:10px;right:10px;z-index:3;display:flex;gap:6px;pointer-events:none}
+.tile-head b{margin-right:auto;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 11px;border-radius:8px;background:rgba(14,16,18,.82);font-size:13px;font-weight:600}
+.tile-head .btn{height:30px;padding:0 10px;font-size:12.5px;pointer-events:auto;opacity:0;transition:opacity .15s}
+.tile:hover .tile-head .btn,.tile:focus-within .tile-head .btn{opacity:1}
+@media (hover:none){.tile-head .btn{opacity:1}}
+.tile-card{display:none;position:absolute;inset:0;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:var(--s1);color:var(--mut)}
+.tile-card b{color:var(--tx);font-size:16px}
+.tile.closed .tile-card{display:flex}
+.tile.closed .tile-head{display:none}
+/* The page inside a tile, whether it is a frame or the first player. */
+[data-embed] body{background:#000}
+[data-embed] .wrap{max-width:none;height:100vh;padding:0;gap:0}
+[data-embed] header,[data-embed] #statsBtn,[data-embed] #copyBtn,[data-embed] .overlay,[data-multi] #statsBtn,[data-multi] #copyBtn,[data-multi] .overlay,[data-embed] #connHint,[data-embed] #connSteps,[data-multi] #connHint,[data-multi] #connSteps,[data-embed] #broadcastBtn,[data-multi] #broadcastBtn,[data-embed] #error details,[data-multi] #error details{display:none!important}
+[data-embed] .stage,[data-multi] .stage,[data-embed] .screen,[data-multi] #tile0 .screen{aspect-ratio:auto;height:100%;min-height:0;border:0;border-radius:0;overflow:auto;box-shadow:none}
+[data-embed] .stage,[data-multi] .stage{overflow:hidden}
+[data-embed] .card h1,[data-multi] #tile0 .card h1{font-size:19px}
+[data-embed] .unmute,[data-multi] .unmute{top:50%;left:50%;right:auto;transform:translate(-50%,-50%)}
+#soundBtn[aria-pressed=false]{color:#FF8F86}
+#soundBtn[aria-pressed=false] .waves{display:none}
 @media (max-width:600px){.card h1{font-size:25px}.screen{min-height:0;padding:22px 14px}.bar .btn:not(.icon){padding:0 11px}}
 
 html[data-mode="viewer"] #landing{display:none!important}
@@ -672,6 +701,8 @@ if (document.documentElement.dataset.mode === "landing") {
     </form>
   </section>
 
+  <div id="tiles">
+  <div class="tile" id="tile0">
   <!-- conectando -->
   <section class="screen" id="connecting" hidden>
     <div class="card" style="align-items:center;text-align:center">
@@ -693,7 +724,7 @@ if (document.documentElement.dataset.mode === "landing") {
     <button class="btn primary unmute" id="unmuteBtn" type="button" hidden>Toca pra ativar o som</button>
     <div class="bar">
       <div class="row" style="padding:0 6px">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#EEEBE4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+        <button class="btn icon" id="soundBtn" type="button" aria-label="Som" aria-pressed="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path class="waves" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg></button>
         <label for="vol" class="sr">Volume</label>
         <input id="vol" type="range" min="0" max="100" value="100" style="width:min(130px,18vw)">
       </div>
@@ -720,12 +751,15 @@ if (document.documentElement.dataset.mode === "landing") {
       <details class="muted"><summary>Detalhes técnicos</summary><pre id="errDetails"></pre></details>
     </div>
   </section>
+  </div><!-- /tile0 -->
+  </div><!-- /tiles -->
 </div>
 
 </div><!-- /viewer -->
 <script src="relay.js"></script>
 <script src="e2ee.js"></script>
 <script src="sfu.js"></script>
+<script src="tiles.js"></script>
 <script>
 "use strict";
 if (document.documentElement.dataset.mode === "viewer") {
@@ -741,10 +775,17 @@ let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, re
 let idle = null;
 let resends = 0, resendWait = 0, calmTicks = 0;
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
+// One screen of a page that shows several (see tiles.js).
+const EMBED = !!P.get("embed");
+// Which screen of the link this player is on: the host says, unless our address does.
+let SCREEN = P.get("screen") || "", away = false;
+// Sound: ours to play (another screen may carry the same), silenced by hand, or waiting for a tap.
+let soundOn = true, silenced = false, needsTap = false;
 
 // Same id across reconnects and reloads of this tab, so coming back is not a second viewer.
 // Random, and only the person sharing sees it.
 const VIEWER_ID = (() => {
+  if (EMBED && /^[0-9a-f]{16}$/.test(P.get("cid") || "")) return P.get("cid");
   const make = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
   try {
     let id = sessionStorage.getItem("instscreen.cid");
@@ -752,6 +793,62 @@ const VIEWER_ID = (() => {
     return id;
   } catch { return make(); }
 })();
+
+const tellPage = m => { if (EMBED) parent.postMessage({ instscreen: m }, location.origin); };
+const tiles = EMBED ? null : window.instscreenTiles.create({
+  grid: $("tiles"), main: $("tile0"),
+  url: (info, on) => {
+    const q = new URLSearchParams(P);
+    for (const [k, v] of Object.entries({ embed: 1, screen: info.id, n: myName || "Amigo", cid: VIEWER_ID, sound: on ? 1 : 0 })) q.set(k, v);
+    return location.pathname + location.search + "#" + q;
+  },
+  ask: () => {
+    const body = { screens: 1, name: myName, cid: VIEWER_ID, t: TOKEN };
+    return ROOM ? window.relayAsk(ROOM, TOKEN, body, SIGNAL_URL) : httpSignal(body);
+  },
+  mainId: () => SCREEN,
+  leave: () => { away = true; cleanup(); show(""); },
+  join: () => { away = false; retries = 0; connect(myName); },
+  sound: setSound,
+  over: message => {
+    away = false; SCREEN = "";
+    fail("A transmissão terminou", message || "Quem transmite parou, removeu você ou ficou sem conexão.", ["Tente de novo se a transmissão ainda estiver ao vivo."]);
+  },
+});
+const report = (state, message) => EMBED ? tellPage({ state, message }) : tiles.mainState(state, message);
+// What the host says about its screens comes along with its answers.
+function heard(res) {
+  if (!res || !Array.isArray(res.screens)) return;
+  if (res.screen) SCREEN = res.screen;
+  if (EMBED) tellPage({ screens: res.screens });
+  else tiles.heard(res, ROOM ? 15000 : 3000);
+}
+
+function setSound(on) {
+  soundOn = on;
+  const v = $("video");
+  v.muted = !on || silenced || needsTap;
+  $("unmuteBtn").hidden = !(on && needsTap);
+  $("soundBtn").setAttribute("aria-pressed", String(!v.muted));
+  if (!v.muted && v.srcObject) play();
+}
+// Without a click on the page, browsers only play silently.
+function play() {
+  const v = $("video");
+  v.play().catch(e => {
+    if (e && e.name === "NotAllowedError" && !v.muted) { needsTap = true; setSound(soundOn); v.play().catch(() => {}); }
+  });
+}
+// The person asked for this sound: another screen with the same one goes quiet.
+function wantSound() {
+  silenced = needsTap = false;
+  setSound(true);
+  EMBED ? tellPage({ wantsSound: true }) : tiles.mainWantsSound();
+}
+if (EMBED) addEventListener("message", e => {
+  const m = e.origin === location.origin && e.source === parent && e.data && e.data.instscreen;
+  if (m && typeof m.sound === "boolean") setSound(m.sound);
+});
 
 function show(id) {
   for (const s of ["join", "connecting", "stage", "error"]) $(s).hidden = s !== id;
@@ -778,6 +875,7 @@ function fail(title, text, steps, details) {
   }));
   $("errDetails").textContent = details || JSON.stringify(diag, null, 2);
   show("error");
+  report("dead", text);
 }
 
 function cleanup() {
@@ -799,8 +897,8 @@ if (!TOKEN) {
   // &n=Nome no link: entra direto (sem clique o navegador só deixa tocar mudo).
   if (P.get("n")) {
     $("name").value = P.get("n").slice(0, 24);
-    $("video").muted = true;
-    $("unmuteBtn").hidden = false;
+    needsTap = !EMBED;
+    setSound(!EMBED || P.get("sound") === "1");
     connect($("name").value);
   } else {
     // The first connection a browser makes can block the page for over a second: spend that while the name is typed.
@@ -812,16 +910,19 @@ $("joinForm").onsubmit = e => {
   e.preventDefault();
   const typed = $("name").value.trim(), name = typed || "Amigo";
   try { localStorage.setItem("instscreen.name", typed); } catch {}
-  $("video").muted = false;
-  $("unmuteBtn").hidden = true;
+  needsTap = false;
+  setSound(true);
   connect(name);
 };
 $("retryBtn").onclick = () => { retries = 0; everConnected = false; connect($("name").value.trim() || "Amigo"); };
 $("unmuteBtn").onclick = () => {
-  $("video").muted = false;
   $("video").volume = $("vol").value / 100;
-  $("unmuteBtn").hidden = true;
-  $("video").play().catch(() => {});
+  wantSound();
+};
+$("soundBtn").onclick = () => {
+  if ($("video").muted) return wantSound();
+  silenced = true;
+  setSound(soundOn);
 };
 
 function waitGathering(pc, ms) {
@@ -908,15 +1009,21 @@ async function connect(name, opts) {
   const ms = new MediaStream();
   $("video").srcObject = ms;
   pc.ontrack = e => attachRemoteTrack(ms, e, null);
+  const cur = pc;
   try {
     await pc.setLocalDescription(await pc.createOffer());
     await waitGathering(pc, 2500);
     diag.local = candSummary(pc.localDescription.sdp);
     $("connMsg").textContent = waitMsg || "Chamando quem transmite…";
     const body = { sdp: { type: "offer", sdp: pc.localDescription.sdp }, name, cid: VIEWER_ID, t: TOKEN, sframe: supportsSframe(), mk: 1 };
+    if (SCREEN) body.screen = SCREEN;
     if (opts && opts.forceP2p) body.force_p2p = true;
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
     const res = ROOM ? await window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL) : await httpSignal(body);
+    if (pc !== cur) return; // left meanwhile
+    heard(res);
+    if (res.gone) return screenGone(res.screens);
+    if (pc !== cur) return;
     // Private stream: wait for the streamer to let us in, asking again every 3 s.
     if (res.wait) { waitMsg = res.wait; cleanup(); $("connMsg").textContent = waitMsg; waitTimer = setTimeout(() => connect(name, opts), 3000); return; }
     waitMsg = "";
@@ -934,6 +1041,7 @@ async function connect(name, opts) {
     diag.remote = candSummary(res.answer.sdp);
     await pc.setRemoteDescription(res.answer);
   } catch (err) {
+    if (pc !== cur) return;
     diag.error = String(err);
     if (everConnected && retries < 3) return ended();
     return fail("Não encontramos a transmissão",
@@ -952,7 +1060,8 @@ async function connect(name, opts) {
       everConnected = true;
       retries = 0;
       show("stage");
-      $("video").play().catch(() => {});
+      report("live");
+      play();
       startStats();
     } else if (s === "failed") {
       clearTimeout(giveUpTimer); giveUpTimer = null;
@@ -963,6 +1072,15 @@ async function connect(name, opts) {
       discTimer = setTimeout(() => { if (pc && pc.connectionState !== "connected") ended(); }, 4000);
     }
   };
+}
+
+// This screen stopped being shared; others of the same link may go on.
+function screenGone(list) {
+  cleanup();
+  // `heard` already took this player off when other screens are open.
+  if (!EMBED && away) return;
+  if (!EMBED && !tiles.others() && list.length) { SCREEN = ""; return connect(myName); }
+  fail("Essa tela não está mais no ar", "Quem transmite parou de mostrar esta tela.", []);
 }
 
 function relayFail(err) {
@@ -1035,6 +1153,7 @@ async function connectSfu(name, mintedFromHost) {
       name,
       cid: VIEWER_ID,
       sfu_answer: true,
+      screen: SCREEN,
       sessionId: minted.sessionId,
       sessionDescription: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
     };
@@ -1073,7 +1192,8 @@ async function connectSfu(name, mintedFromHost) {
       clearTimeout(giveUpTimer); giveUpTimer = null;
       clearTimeout(discTimer); discTimer = null;
       show("stage");
-      $("video").play().catch(() => {});
+      report("live");
+      play();
       if (!statTimer) startStats();
     } else if (s === "failed" || s === "closed") {
       clearTimeout(giveUpTimer);
@@ -1092,12 +1212,13 @@ async function connectSfu(name, mintedFromHost) {
 function onIceFailed() {
   if (ROOM && !viaRelay && !diag.triedRelay) {
     diag.triedRelay = true;
-    const body = { sdp: { type: "offer", sdp: (pc && pc.localDescription && pc.localDescription.sdp) || "x" }, name: myName, cid: VIEWER_ID, t: TOKEN, sframe: supportsSframe(), mk: 1, fallback: true };
+    const body = { sdp: { type: "offer", sdp: (pc && pc.localDescription && pc.localDescription.sdp) || "x" }, name: myName, cid: VIEWER_ID, t: TOKEN, sframe: supportsSframe(), mk: 1, screen: SCREEN, fallback: true };
     const brokers = CUSTOM_BROKER ? [CUSTOM_BROKER] : undefined;
     cleanup();
     show("connecting");
     $("connMsg").textContent = "Tentando outro caminho…";
     window.relaySignal(ROOM, TOKEN, body, brokers, SIGNAL_URL).then(res => {
+      if (away) return;
       if (res && res.relay) return connectSfu(myName, mintedFromRelay(res));
       return iceFailed();
     }).catch(() => iceFailed());
@@ -1255,7 +1376,7 @@ $("statsBtn").onclick = () => {
 $("vol").oninput = e => {
   const v = e.target.value / 100;
   $("video").volume = v;
-  if (v > 0 && $("video").muted) { $("video").muted = false; $("unmuteBtn").hidden = true; }
+  if (v > 0 && $("video").muted) wantSound();
 };
 function toggleFullscreen() {
   const stage = $("stage"), video = $("video");

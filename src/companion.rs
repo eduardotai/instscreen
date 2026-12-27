@@ -45,6 +45,9 @@ pub struct StartRequest {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct StopRequest {
+    /// Which screen (`SessionInfo::id`).
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub index: Option<usize>,
     #[serde(default)]
@@ -56,6 +59,8 @@ pub struct StopRequest {
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionInfo {
     pub index: usize,
+    /// Names this screen while it is on air. Several screens share one `internet_link`.
+    pub id: String,
     pub label: String,
     pub kind: String,
     pub internet_link: Option<String>,
@@ -436,6 +441,7 @@ fn handle_http(
             }
             let raw = read_body(&mut req).unwrap_or_else(|_| "{}".into());
             let stop_req = serde_json::from_str::<StopRequest>(&raw).unwrap_or(StopRequest {
+                id: None,
                 index: None,
                 link: None,
                 all: false,

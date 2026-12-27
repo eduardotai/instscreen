@@ -13,7 +13,7 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::format::Codec;
@@ -252,21 +252,10 @@ pub struct Hub {
     peer_count: AtomicUsize,
     /// In-flight `accept_offer` calls (closes admission TOCTOU race during STUN gathering).
     joining: Mutex<Vec<Joining>>,
-    /// Makes "count, then reserve" one step in [`Hub::admit`].
-    admit_lock: Mutex<()>,
     /// The share ended: nothing may be added anymore.
     closed: AtomicBool,
-    /// Names kicked this session: refused on (auto-)reconnect.
-    banned: Mutex<Vec<String>>,
-    /// Same, by viewer id: changing the name alone does not get them back in.
-    banned_ids: Mutex<Vec<String>>,
-    /// Private: only names the streamer accepted get in; the others wait in `pending`.
-    pub private: AtomicBool,
-    allowed: Mutex<Vec<String>>,
-    /// Names knocking `(name, cid, at)`: their viewer asks again every few seconds.
-    pending: Mutex<Vec<(String, String, Instant)>>,
-    next_id: AtomicU64,
-    pub max_peers: Mutex<usize>,
+    /// Who may come in: shared by every screen of the same link.
+    pub door: Arc<Door>,
     /// Upload budget in kbps (0 = unknown, rely on BWE only).
     pub upload_kbps: Mutex<u32>,
     pub preset_kbps: Mutex<u32>,
@@ -280,6 +269,75 @@ pub struct Hub {
     /// Media key now in use when it is no longer the one in the link (someone was removed).
     rotated_key: Mutex<Option<String>>,
     relay_viewers: Mutex<Vec<RelayViewer>>,
+}
+
+/// Who may come in, for every screen shared with one link: removing someone from one screen keeps
+/// them out of all, and a person watching three screens is still one person.
+pub struct Door {
+    /// Makes "count, then reserve" one step in [`Hub::admit`].
+    admit_lock: Mutex<()>,
+    /// Names kicked this session: refused on (auto-)reconnect.
+    banned: Mutex<Vec<String>>,
+    /// Same, by viewer id: changing the name alone does not get them back in.
+    banned_ids: Mutex<Vec<String>>,
+    /// Private: only names the streamer accepted get in; the others wait in `pending`.
+    pub private: AtomicBool,
+    allowed: Mutex<Vec<String>>,
+    /// Names knocking `(name, cid, at)`: their viewer asks again every few seconds.
+    pending: Mutex<Vec<(String, String, Instant)>>,
+    /// Ids are unique across the screens, so one names the same person on any of them.
+    next_id: AtomicU64,
+    pub max_peers: Mutex<usize>,
+    hubs: Mutex<Vec<Weak<Hub>>>,
+}
+
+impl Door {
+    pub fn new(max_peers: usize) -> Arc<Self> {
+        Arc::new(Self {
+            admit_lock: Mutex::new(()),
+            banned: Mutex::new(Vec::new()),
+            banned_ids: Mutex::new(Vec::new()),
+            private: Default::default(),
+            allowed: Mutex::new(Vec::new()),
+            pending: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+            max_peers: Mutex::new(max_peers),
+            hubs: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The screens still on air.
+    fn hubs(&self) -> Vec<Arc<Hub>> {
+        let mut list = self.hubs.lock().unwrap();
+        list.retain(|h| h.strong_count() > 0);
+        list.iter()
+            .filter_map(Weak::upgrade)
+            .filter(|h| !h.closed.load(Relaxed))
+            .collect()
+    }
+
+    /// How many people other than this one have a seat, on whatever screens.
+    fn others(&self, name: &str, cid: &str) -> usize {
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for hub in self.hubs() {
+            for (c, n) in hub.seats() {
+                if !same_viewer(cid, name, &c, &n)
+                    && !seen.iter().any(|(sc, sn)| same_viewer(&c, &n, sc, sn))
+                {
+                    seen.push((c, n));
+                }
+            }
+        }
+        seen.len()
+    }
+
+    /// A new link starts with a clean slate.
+    pub(crate) fn forget_everyone(&self) {
+        self.banned.lock().unwrap().clear();
+        self.banned_ids.lock().unwrap().clear();
+        self.allowed.lock().unwrap().clear();
+        self.pending.lock().unwrap().clear();
+    }
 }
 
 pub(crate) fn has_name(list: &[String], name: &str) -> bool {
@@ -302,25 +360,29 @@ impl Drop for JoinGuard<'_> {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub fn new(
         preset_kbps: u32,
         upload_kbps: u32,
         max_peers: usize,
         on_keyframe: KeyframeFn,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Self::behind(Door::new(max_peers), preset_kbps, upload_kbps, on_keyframe)
+    }
+
+    /// One more screen behind the same door.
+    pub fn behind(
+        door: Arc<Door>,
+        preset_kbps: u32,
+        upload_kbps: u32,
+        on_keyframe: KeyframeFn,
+    ) -> Arc<Self> {
+        let hub = Arc::new(Self {
             peers: Mutex::new(Vec::new()),
             peer_count: AtomicUsize::new(0),
             joining: Mutex::new(Vec::new()),
-            admit_lock: Mutex::new(()),
             closed: AtomicBool::new(false),
-            banned: Mutex::new(Vec::new()),
-            banned_ids: Mutex::new(Vec::new()),
-            private: Default::default(),
-            allowed: Mutex::new(Vec::new()),
-            pending: Mutex::new(Vec::new()),
-            next_id: AtomicU64::new(1),
-            max_peers: Mutex::new(max_peers),
+            door,
             upload_kbps: Mutex::new(upload_kbps),
             preset_kbps: Mutex::new(preset_kbps),
             on_keyframe,
@@ -331,19 +393,102 @@ impl Hub {
             key_gen: AtomicU64::new(0),
             rotated_key: Mutex::new(None),
             relay_viewers: Mutex::new(Vec::new()),
-        })
+        });
+        hub.door.hubs.lock().unwrap().push(Arc::downgrade(&hub));
+        hub
     }
 
-    pub fn configure_sfu(&self, signal_url: String, room: String, token: String, secret: &str) {
+    /// Everyone with a seat on this screen, or on their way to one: `(id, name)`.
+    fn seats(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
+            out.push((p.cid.clone(), p.info.lock().unwrap().name.clone()));
+        }
+        for v in self.relay_viewers.lock().unwrap().iter() {
+            if v.confirmed.elapsed() < RELAY_SEAT_TTL {
+                out.push((v.cid.clone(), v.info.name.clone()));
+            }
+        }
+        for j in self.joining.lock().unwrap().iter() {
+            out.push((j.cid.clone(), j.name.clone()));
+        }
+        out
+    }
+
+    /// Where this screen goes through the relay, and the key it is encrypted with.
+    /// `own_key`: a random key of its own instead of the link's. Two screens must never share one:
+    /// both count their frames from 1, and the same key with the same count breaks the encryption.
+    pub fn configure_sfu(
+        &self,
+        signal_url: String,
+        room: String,
+        token: String,
+        secret: &str,
+        own_key: bool,
+    ) {
         {
+            // Never while holding `relay_viewers`: the supervisor locks them the other way around.
             let mut g = self.sfu.lock().unwrap();
             g.auth = crate::relay::sfu_auth_token(&room, secret);
             g.answer_hash = crate::relay::sha256_hex(&crate::relay::sfu_auth_token(&room, &token));
             g.signal_url = signal_url;
             g.room = room;
         }
-        *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&token));
-        self.key_gen.fetch_add(1, Relaxed);
+        // Whoever was on the list knew the old key.
+        let mut relay_viewers = self.relay_viewers.lock().unwrap();
+        relay_viewers.clear();
+        if own_key {
+            self.rotate_media_key_locked();
+        } else {
+            *self.cryptor.lock().unwrap() = Some(crate::media::e2ee::FrameCryptor::new(&token));
+            *self.rotated_key.lock().unwrap() = None;
+            self.key_gen.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Hangs up on everybody, relay publisher included. The share goes on.
+    pub fn empty(&self) {
+        self.relay_viewers.lock().unwrap().clear();
+        for p in self.peers.lock().unwrap().iter() {
+            let _ = p.tx.send(Msg::Close);
+        }
+    }
+
+    /// Takes this person off the list and hangs up on them, without keeping them out.
+    pub fn send_away(&self, name: &str, cid: &str) {
+        let (name, cid) = (clean_name(name), clean_cid(cid));
+        self.remove(&name, cid);
+    }
+
+    /// True if they were on the relay: they know the media key in use.
+    fn remove(&self, name: &str, cid: &str) -> bool {
+        {
+            let mut peers = self.peers.lock().unwrap();
+            peers.retain(|p| {
+                let theirs =
+                    !p.sframe && same_viewer(cid, name, &p.cid, &p.info.lock().unwrap().name);
+                if theirs {
+                    let _ = p.tx.send(Msg::Close);
+                }
+                !theirs
+            });
+            self.peer_count.store(peers.len(), Relaxed);
+        }
+        let was_relay = {
+            // The key changes before the list is free, so nobody on it holds the old one.
+            let mut list = self.relay_viewers.lock().unwrap();
+            let before = list.len();
+            list.retain(|v| !same_viewer(cid, name, &v.cid, &v.info.name));
+            let was_relay = list.len() < before;
+            if was_relay {
+                self.rotate_media_key_locked();
+            }
+            was_relay
+        };
+        if was_relay {
+            self.drop_publisher();
+        }
+        was_relay
     }
 
     pub fn wants_relay(&self) -> bool {
@@ -392,7 +537,7 @@ impl Hub {
         }
         list.push(RelayViewer {
             info: PeerInfo {
-                id: self.next_id.fetch_add(1, Relaxed),
+                id: self.door.next_id.fetch_add(1, Relaxed),
                 name,
                 connected: true,
                 route: RELAY_ROUTE.into(),
@@ -407,8 +552,23 @@ impl Hub {
     }
 
     fn is_viewer_banned(&self, name: &str, cid: &str) -> bool {
-        (!cid.is_empty() && self.banned_ids.lock().unwrap().iter().any(|b| b == cid))
-            || has_name(&self.banned.lock().unwrap(), name)
+        (!cid.is_empty()
+            && self
+                .door
+                .banned_ids
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|b| b == cid))
+            || has_name(&self.door.banned.lock().unwrap(), name)
+    }
+
+    /// The reason, if this person was removed or refused.
+    pub fn turned_away(&self, name: &str, cid: &str) -> Option<String> {
+        self.is_viewer_banned(&clean_name(name), clean_cid(cid))
+            .then(|| {
+                "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into()
+            })
     }
 
     /// Checks that the stream is still open and the viewer was not banned while their relay setup
@@ -460,12 +620,14 @@ impl Hub {
         if self.closed.load(Relaxed) {
             return Err("A transmissão terminou.".into());
         }
-        if self.is_viewer_banned(&name, cid) {
-            return Err(
-                "Quem transmite removeu você ou não liberou sua entrada nesta transmissão.".into(),
-            );
+        if let Some(why) = self.turned_away(&name, cid) {
+            return Err(why);
         }
-        let _one_at_a_time = self.admit_lock.lock().unwrap();
+        let _one_at_a_time = self.door.admit_lock.lock().unwrap();
+        let max = *self.door.max_peers.lock().unwrap();
+        if let Some(reason) = admission(self.door.others(&name, cid), max, 0) {
+            return Err(reason);
+        }
         // A viewer coming back does not take a second seat (at most one per list, so repeating an
         // id does not open room for a crowd).
         let mut listed: Vec<(String, String)> = Vec::new();
@@ -509,10 +671,10 @@ impl Hub {
         let active = direct + relayed - own - own_relay + arriving;
         let upload =
             crate::media::hybrid::admission_upload_kbps(*self.upload_kbps.lock().unwrap(), fanout);
-        if let Some(reason) = admission(active, *self.max_peers.lock().unwrap(), upload) {
+        if let Some(reason) = admission(active, max, upload) {
             return Err(reason);
         }
-        let id = self.next_id.fetch_add(1, Relaxed);
+        let id = self.door.next_id.fetch_add(1, Relaxed);
         joining.push(Joining {
             id,
             cid: cid.to_string(),
@@ -663,6 +825,40 @@ impl Hub {
         });
     }
 
+    /// Everyone watching any screen of this link, each person once (what is known from this screen
+    /// first). Second value: how many screens they are watching.
+    pub fn people(self: &Arc<Self>) -> Vec<(PeerInfo, usize)> {
+        let mut out: Vec<(String, PeerInfo, usize)> = Vec::new();
+        let others = self.door.hubs();
+        let all = std::iter::once(self).chain(others.iter().filter(|h| !Arc::ptr_eq(h, self)));
+        for hub in all {
+            let mut here: Vec<(String, PeerInfo)> = Vec::new();
+            for p in hub.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
+                here.push((p.cid.clone(), p.info.lock().unwrap().clone()));
+            }
+            for v in hub.relay_viewers.lock().unwrap().iter() {
+                here.push((v.cid.clone(), v.info.clone()));
+            }
+            // Only against the other screens: two people without an id may share a name here.
+            let known = out.len();
+            for (cid, info) in here {
+                let seen = out[..known]
+                    .iter_mut()
+                    .find(|(c, i, _)| same_viewer(&cid, &info.name, c, &i.name));
+                match seen {
+                    Some(s) => {
+                        s.2 += 1;
+                        if info.connected && !s.1.connected {
+                            s.1 = info;
+                        }
+                    }
+                    None => out.push((cid, info, 1)),
+                }
+            }
+        }
+        out.into_iter().map(|(_, i, n)| (i, n)).collect()
+    }
+
     pub fn peers(&self) -> Vec<PeerInfo> {
         let mut out: Vec<PeerInfo> = self
             .peers
@@ -719,67 +915,52 @@ impl Hub {
 
     #[cfg(test)]
     pub(crate) fn is_allowed(&self, name: &str) -> bool {
-        has_name(&self.allowed.lock().unwrap(), name)
+        has_name(&self.door.allowed.lock().unwrap(), name)
     }
 
     #[cfg(test)]
     pub(crate) fn is_banned(&self, name: &str) -> bool {
-        has_name(&self.banned.lock().unwrap(), name)
+        has_name(&self.door.banned.lock().unwrap(), name)
     }
 
+    /// Name and viewer id of someone on this screen's list.
+    fn who(&self, id: u64) -> Option<(String, String)> {
+        for p in self.peers.lock().unwrap().iter().filter(|p| !p.sframe) {
+            let i = p.info.lock().unwrap();
+            if i.id == id {
+                return Some((i.name.clone(), p.cid.clone()));
+            }
+        }
+        let list = self.relay_viewers.lock().unwrap();
+        let v = list.iter().find(|v| v.info.id == id)?;
+        Some((v.info.name.clone(), v.cid.clone()))
+    }
+
+    /// Removes someone from every screen of this link, and keeps them out.
     pub fn kick(&self, id: u64) {
-        let mut kicked: Vec<(String, String)> = Vec::new();
-        {
-            let mut peers = self.peers.lock().unwrap();
-            peers.retain(|p| {
-                let info = p.info.lock().unwrap();
-                let keep = info.id != id;
-                if !keep {
-                    kicked.push((info.name.clone(), p.cid.clone()));
-                    let _ = p.tx.send(Msg::Close);
-                }
-                keep
-            });
-            self.peer_count.store(peers.len(), Relaxed);
-        }
-        let mut was_relay = false;
-        {
-            // Hold `relay_viewers` while recording the ban and rotating the E2EE key so a
-            // concurrent `try_note_relay_viewer` cannot slip in between removal, ban, and rotation.
-            let mut relay_viewers = self.relay_viewers.lock().unwrap();
-            relay_viewers.retain(|v| {
-                if v.info.id == id {
-                    kicked.push((v.info.name.clone(), v.cid.clone()));
-                    was_relay = true;
-                    false
-                } else {
-                    true
-                }
-            });
-            if !kicked.is_empty() {
-                let mut banned_ids = self.banned_ids.lock().unwrap();
-                let mut allowed = self.allowed.lock().unwrap();
-                let mut banned = self.banned.lock().unwrap();
-                for (name, cid) in kicked {
-                    if !cid.is_empty() && !banned_ids.contains(&cid) {
-                        banned_ids.push(cid.clone());
-                    }
-                    // Do not ban the default unnamed label "Amigo" when we have a viewer id to ban,
-                    // otherwise kicking one unnamed viewer locks out every other unnamed viewer.
-                    if cid.is_empty() || !name.eq_ignore_ascii_case("Amigo") {
-                        allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
-                        if !has_name(&banned, &name) {
-                            banned.push(name);
-                        }
-                    }
-                }
-            }
-            if was_relay {
-                self.rotate_media_key_locked();
+        let hubs = self.door.hubs();
+        let who = self.who(id).or_else(|| hubs.iter().find_map(|h| h.who(id)));
+        let Some((name, cid)) = who else { return };
+        // The ban goes first: whoever gets on a list from now on was checked against it, and
+        // whoever is already on one is removed below.
+        if !cid.is_empty() {
+            let mut ids = self.door.banned_ids.lock().unwrap();
+            if !ids.contains(&cid) {
+                ids.push(cid.clone());
             }
         }
-        if was_relay {
-            self.drop_publisher();
+        // Do not ban the default unnamed label "Amigo" when we have a viewer id to ban,
+        // otherwise kicking one unnamed viewer locks out every other unnamed viewer.
+        if cid.is_empty() || !name.eq_ignore_ascii_case("Amigo") {
+            let mut allowed = self.door.allowed.lock().unwrap();
+            allowed.retain(|n| !n.eq_ignore_ascii_case(&name));
+            let mut banned = self.door.banned.lock().unwrap();
+            if !has_name(&banned, &name) {
+                banned.push(name.clone());
+            }
+        }
+        for h in &hubs {
+            h.remove(&name, &cid);
         }
     }
 
@@ -804,13 +985,13 @@ impl Hub {
         let name = clean_name(name);
         let cid = clean_cid(cid);
         // Refused or kicked (by name or id): admit/accept_offer turns them away with the reason.
-        if !self.private.load(Relaxed)
-            || has_name(&self.allowed.lock().unwrap(), &name)
+        if !self.door.private.load(Relaxed)
+            || has_name(&self.door.allowed.lock().unwrap(), &name)
             || self.is_viewer_banned(&name, cid)
         {
             return None;
         }
-        let mut p = self.pending.lock().unwrap();
+        let mut p = self.door.pending.lock().unwrap();
         p.retain(|(n, _, t)| {
             !n.eq_ignore_ascii_case(&name) && t.elapsed() < Duration::from_secs(10)
         });
@@ -822,7 +1003,7 @@ impl Hub {
 
     /// Who is waiting to get in (a viewer that stopped asking for 10 s gave up).
     pub fn pending(&self) -> Vec<String> {
-        let mut p = self.pending.lock().unwrap();
+        let mut p = self.door.pending.lock().unwrap();
         p.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(10));
         p.iter().map(|(n, _, _)| n.clone()).collect()
     }
@@ -830,7 +1011,7 @@ impl Hub {
     /// Accept (they get in on their next ask) or refuse (they are told, and stay out).
     pub fn answer(&self, name: &str, accept: bool) {
         let mut refused_cids = Vec::new();
-        self.pending.lock().unwrap().retain(|(n, c, _)| {
+        self.door.pending.lock().unwrap().retain(|(n, c, _)| {
             if n.eq_ignore_ascii_case(name) {
                 if !accept && !c.is_empty() {
                     refused_cids.push(c.clone());
@@ -841,14 +1022,18 @@ impl Hub {
             }
         });
         if !refused_cids.is_empty() {
-            let mut bids = self.banned_ids.lock().unwrap();
+            let mut bids = self.door.banned_ids.lock().unwrap();
             for c in refused_cids {
                 if !bids.contains(&c) {
                     bids.push(c);
                 }
             }
         }
-        let list = if accept { &self.allowed } else { &self.banned };
+        let list = if accept {
+            &self.door.allowed
+        } else {
+            &self.door.banned
+        };
         let mut g = list.lock().unwrap();
         if !has_name(&g, name) {
             g.push(name.to_string());
@@ -858,15 +1043,16 @@ impl Hub {
     /// Public or private. Going private keeps whoever is already watching.
     pub fn set_private(&self, on: bool) {
         if on {
-            let names = self.peers().into_iter().map(|p| p.name);
-            let mut g = self.allowed.lock().unwrap();
+            let hubs = self.door.hubs();
+            let names = hubs.iter().flat_map(|h| h.peers()).map(|p| p.name);
+            let mut g = self.door.allowed.lock().unwrap();
             for n in names {
                 if !has_name(&g, &n) {
                     g.push(n);
                 }
             }
         }
-        self.private.store(on, Relaxed);
+        self.door.private.store(on, Relaxed);
     }
 
     pub fn close_all(&self) {
@@ -1019,7 +1205,7 @@ impl Hub {
             .map_err(|e| anyhow!("SDP: {e}"))?;
         let answer_json = serde_json::to_string(&answer)?;
 
-        let id = self.next_id.fetch_add(1, Relaxed);
+        let id = self.door.next_id.fetch_add(1, Relaxed);
         let info = Arc::new(Mutex::new(PeerInfo {
             id,
             name: clean.clone(),
@@ -2158,7 +2344,7 @@ fn run_sfu_publisher(hub: &Arc<Hub>) -> Result<()> {
         .accept_answer(pending, answer)
         .map_err(|e| anyhow!("SDP SFU: {e}"))?;
 
-    let id = hub.next_id.fetch_add(1, Relaxed);
+    let id = hub.door.next_id.fetch_add(1, Relaxed);
     let info = Arc::new(Mutex::new(PeerInfo {
         id,
         name: "Relé".into(),
@@ -2347,7 +2533,7 @@ impl Hub {
     pub fn test_viewer(&self, name: &str) {
         self.relay_viewers.lock().unwrap().push(RelayViewer {
             info: PeerInfo {
-                id: self.next_id.fetch_add(1, Relaxed),
+                id: self.door.next_id.fetch_add(1, Relaxed),
                 name: name.into(),
                 connected: true,
                 route: RELAY_ROUTE.into(),
@@ -2366,7 +2552,8 @@ impl Hub {
 
     /// Someone waiting to be let in, for the UI tests.
     pub fn test_knock(&self, name: &str) {
-        self.pending
+        self.door
+            .pending
             .lock()
             .unwrap()
             .push((name.into(), name.into(), Instant::now()));
@@ -2518,7 +2705,13 @@ mod tests {
     fn kicking_a_relay_viewer_changes_the_key_and_republishes() {
         use crate::media::e2ee::{FrameCryptor, protect_opus, unprotect_opus};
         let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
-        hub.configure_sfu(String::new(), "sala".into(), "link".into(), "segredo");
+        hub.configure_sfu(
+            String::new(),
+            "sala".into(),
+            "link".into(),
+            "segredo",
+            false,
+        );
         let (mut peer, rx) = test_peer(0);
         peer.sframe = true;
         hub.peers.lock().unwrap().push(peer);
@@ -2563,7 +2756,13 @@ mod tests {
     #[test]
     fn relay_frames_have_chrome_parseable_slice_header() {
         let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
-        hub.configure_sfu(String::new(), "sala".into(), "link".into(), "segredo");
+        hub.configure_sfu(
+            String::new(),
+            "sala".into(),
+            "link".into(),
+            "segredo",
+            false,
+        );
         let (mut peer, rx) = test_peer(0);
         peer.sframe = true;
         hub.peers.lock().unwrap().push(peer);
@@ -2918,11 +3117,13 @@ mod tests {
             })
         })
         .unwrap();
-        let http = HttpServer::start(48787, hub.clone(), room.token.clone()).unwrap();
+        let http = HttpServer::for_hub(48787, hub.clone(), room.token.clone()).unwrap();
         let stuck: Vec<_> = (0..2).map(|_| server.accept().unwrap().0).collect();
 
         let t = Instant::now();
-        crate::session::end_share(&hub, Some(relay), Some(http));
+        hub.close_all();
+        drop(relay);
+        drop(http);
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         assert!(matches!(viewer.try_recv(), Ok(Msg::Close)));
 

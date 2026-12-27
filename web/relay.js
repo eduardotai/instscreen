@@ -178,6 +178,14 @@ async function workerRequest(signalUrl, room, token, vid, ts, body, timeoutMs, c
   }
 }
 
+// Asks something small over and over (what screens there are): only our own server, not the public ones.
+window.relayAsk = (room, token, body, signalUrl) => {
+  const own = resolveSignalUrl(signalUrl);
+  if (!isSignalUrl(own)) return Promise.reject(new Error("sem servidor de sinalização"));
+  const vid = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, "0")).join("");
+  return workerRequest(own, room, token, vid, Math.floor(Date.now() / 1000), body, 8000);
+};
+
 window.relaySignal = async (room, token, body, customBrokers, signalUrl) => {
   if (!crypto.subtle) throw new Error("Abra esta página por um endereço que comece com https://.");
   const extra = (customBrokers || []).filter(u => typeof u === "string" && /^wss:\/\/\S+$/.test(u));

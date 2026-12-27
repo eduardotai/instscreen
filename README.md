@@ -32,7 +32,7 @@ Documentação interna do projeto: [PRD.md](PRD.md) (requisitos e decisões) e [
 
 ### Pelo navegador (sem instalar)
 
-Abra [instscreen.com.br/transmitir.html](https://instscreen.com.br/transmitir.html), escolha tela, janela ou câmera, clique em **Compartilhar tela e gerar link** e mande o link. Funciona em Windows, macOS e Linux; navegadores de celular não capturam a tela, só a câmera. Para jogos pesados, use o app: o navegador pode codificar o vídeo na CPU.
+Abra [instscreen.com.br/transmitir.html](https://instscreen.com.br/transmitir.html), escolha tela, janela ou câmera, clique em **Compartilhar tela e gerar link** e mande o link. Já no ar, **Adicionar tela** e **Adicionar câmera** põem mais uma no mesmo link. Funciona em Windows, macOS e Linux; navegadores de celular não capturam a tela, só a câmera. Para jogos pesados, use o app: o navegador pode codificar o vídeo na CPU.
 
 ### Pelo app para Windows
 
@@ -41,7 +41,7 @@ Abra [instscreen.com.br/transmitir.html](https://instscreen.com.br/transmitir.ht
 3. Clique em **Iniciar transmissão** ou aperte **Ctrl+Shift+L**.
 4. Clique em **Copiar** e mande o link.
 
-- **Várias telas ao mesmo tempo:** ao vivo, **Adicionar tela** põe mais um monitor, janela ou câmera no ar, cada um com o próprio link. O upload medido é dividido entre elas.
+- **Várias telas ao mesmo tempo:** ao vivo, **Adicionar tela** põe mais um monitor, janela ou câmera **no mesmo link**. Quem assiste vê tudo lado a lado, pode destacar uma tela ou fechar as que não quer, e as que entram depois aparecem sozinhas (na internet, em até 15 s). **Parar só esta** tira uma do ar sem derrubar as outras. O upload medido é dividido entre elas.
 - **Quem pode entrar:** **Qualquer um com o link**, ou **Só quem eu aceitar**.
 - **Dica:** em **Seu upload**, clique em **medir**. O app usa esse valor para dividir a banda e recusar um amigo a mais quando o upload não comporta.
 
@@ -49,7 +49,7 @@ O app fica no ícone da bandeja (vermelho enquanto transmite). Fechar a janela s
 
 ### Assistir pelo app (opcional)
 
-Quem tem o `instscreen.exe` cola o link na aba **Assistir**. Tela cheia com **F11** ou duplo clique. O botão **+** abre mais um link; só a tela em foco tem som.
+Quem tem o `instscreen.exe` cola o link na aba **Assistir**. Tela cheia com **F11** ou duplo clique. Se o link tiver várias telas, elas abrem lado a lado. O botão **+** abre mais um link.
 
 Pelo terminal: `instscreen watch "<link>"`.
 

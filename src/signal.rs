@@ -21,6 +21,7 @@ pub const RELAY_JS: &str = include_str!("../web/relay.js");
 pub const E2EE_JS: &str = include_str!("../web/e2ee.js");
 pub const E2EE_TRANSFORM_JS: &str = include_str!("../web/e2ee-transform.js");
 pub const SFU_JS: &str = include_str!("../web/sfu.js");
+pub const TILES_JS: &str = include_str!("../web/tiles.js");
 
 pub struct HttpServer {
     server: Option<Arc<tiny_http::Server>>,
@@ -29,21 +30,27 @@ pub struct HttpServer {
 }
 
 #[derive(serde::Deserialize)]
-struct OfferReq {
+pub(crate) struct OfferReq {
     /// Missing on `sfu_answer` (the viewer already has the SFU offer from the host).
     #[serde(default)]
     sdp: serde_json::Value,
     #[serde(default)]
-    name: String,
-    t: String,
+    pub name: String,
+    pub t: String,
+    /// Which screen of the link ("" = the first one).
+    #[serde(default)]
+    pub screen: String,
+    /// Any value and no `sdp`: only wants to know what screens there are now.
+    #[serde(default)]
+    screens: serde_json::Value,
     /// Viewer ICE failed: host should publish to the SFU (if available) and return `{relay:true}`.
     #[serde(default)]
     fallback: bool,
     /// Browser posted the SFU answer through signaling so it never has to `POST /r/:room/sfu`.
     #[serde(default)]
-    sfu_answer: bool,
+    pub sfu_answer: bool,
     #[serde(default, rename = "sessionId")]
-    session_id: String,
+    pub session_id: String,
     #[serde(default, rename = "sessionDescription")]
     session_description: serde_json::Value,
     /// `false` = this browser cannot decrypt SFrame (no encoded-transform API). Omit = unknown/old viewer.
@@ -54,11 +61,20 @@ struct OfferReq {
     force_p2p: bool,
     /// Random id the viewer keeps while it is open, so a reconnect is not a second person.
     #[serde(default)]
-    cid: String,
+    pub cid: String,
     /// 1 = understands `mk` (a media key that is not the one in the link).
     #[serde(default)]
     mk: u8,
 }
+
+impl OfferReq {
+    pub fn wants_list(&self) -> bool {
+        self.sdp.is_null() && !self.sfu_answer && !self.screens.is_null()
+    }
+}
+
+/// Answers one request to our own web server: `(body, viewer is clearly on our network)`.
+pub type LanHandler = Arc<dyn Fn(&str, bool) -> (u16, String) + Send + Sync>;
 
 /// Constant-time compare so the token can't be guessed byte by byte.
 pub fn token_eq(a: &str, b: &str) -> bool {
@@ -69,13 +85,13 @@ pub fn token_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// Handles one request to our own HTTP server. `on_lan`: the viewer is clearly on our network.
+/// A share with a single screen, for tests. `on_lan`: the viewer is clearly on our network.
+#[cfg(test)]
 pub fn handle_offer(hub: &Arc<Hub>, token: &str, body: &str, on_lan: bool) -> (u16, String) {
     answer_offer(hub, token, body, false, !on_lan)
 }
 
-/// Handles one signaling request (shared by HTTP and relay). Returns (status, json).
-/// `allow_relay` is true only for internet signaling: LAN stays P2P.
+#[cfg(test)]
 pub fn handle_offer_ex(
     hub: &Arc<Hub>,
     token: &str,
@@ -85,7 +101,9 @@ pub fn handle_offer_ex(
     answer_offer(hub, token, body, allow_relay, true)
 }
 
-fn answer_offer(
+/// Handles one viewer's request for one screen (shared by HTTP and relay). Returns (status, json).
+/// `allow_relay` is true only for internet signaling: LAN stays P2P.
+pub(crate) fn answer_offer(
     hub: &Arc<Hub>,
     token: &str,
     body: &str,
@@ -228,7 +246,16 @@ fn came_from_lan(req: &tiny_http::Request) -> bool {
 }
 
 impl HttpServer {
-    pub fn start(port: u16, hub: Arc<Hub>, token: String) -> Result<Self> {
+    /// One screen and a fixed token.
+    #[cfg(test)]
+    pub fn for_hub(port: u16, hub: Arc<Hub>, token: String) -> Result<Self> {
+        Self::start(
+            port,
+            Arc::new(move |body: &str, on_lan| handle_offer(&hub, &token, body, on_lan)),
+        )
+    }
+
+    pub fn start(port: u16, handler: LanHandler) -> Result<Self> {
         let last_port = port.saturating_add(9);
         let mut server = None;
         for p in port..=last_port {
@@ -256,8 +283,7 @@ impl HttpServer {
                         let _ = req.respond(resp);
                         continue;
                     }
-                    let hub = hub.clone();
-                    let token = token.clone();
+                    let handler = handler.clone();
                     let guard = WorkerGuard(active.clone());
                     let _ = std::thread::Builder::new()
                         .name("instscreen-http-req".into())
@@ -282,6 +308,9 @@ impl HttpServer {
                                 (tiny_http::Method::Get, "/sfu.js") => {
                                     (200, SFU_JS.to_string(), "text/javascript; charset=utf-8")
                                 }
+                                (tiny_http::Method::Get, "/tiles.js") => {
+                                    (200, TILES_JS.to_string(), "text/javascript; charset=utf-8")
+                                }
                                 (tiny_http::Method::Post, "/offer") => {
                                     let mut body = String::new();
                                     if std::io::Read::read_to_string(
@@ -293,7 +322,7 @@ impl HttpServer {
                                         (400, "{}".into(), "application/json")
                                     } else {
                                         let on_lan = came_from_lan(&req);
-                                        let (s, b) = handle_offer(&hub, &token, &body, on_lan);
+                                        let (s, b) = handler(&body, on_lan);
                                         (s, b, "application/json")
                                     }
                                 }
@@ -443,7 +472,7 @@ mod tests {
         api.add_media(kind, dir, None, None, None);
         let (offer, _pending) = api.apply().unwrap();
         let body = serde_json::json!({ "sdp": offer, "name": "Ana", "t": "tok" }).to_string();
-        let srv = super::HttpServer::start(18887, hub.clone(), "tok".into()).unwrap();
+        let srv = super::HttpServer::for_hub(18887, hub.clone(), "tok".into()).unwrap();
         let post = |to: std::net::IpAddr, host: &str| {
             let mut s = std::net::TcpStream::connect((to, srv.port)).unwrap();
             write!(
@@ -512,7 +541,7 @@ mod tests {
     #[test]
     fn stopping_frees_the_port() {
         let hub = crate::rtc::Hub::new(4000, 0, 2, std::sync::Arc::new(|| {}));
-        let http = super::HttpServer::start(48887, hub, "tok".into()).unwrap();
+        let http = super::HttpServer::for_hub(48887, hub, "tok".into()).unwrap();
         let port = http.port;
         drop(http);
         let t = std::time::Instant::now();
@@ -554,6 +583,7 @@ mod tests {
             room.id.clone(),
             room.token.clone(),
             &room.secret,
+            false,
         );
         let cfg = super::RelayConfig {
             brokers: vec![],
@@ -597,7 +627,9 @@ mod tests {
         };
         let link = cfg.link(&room);
         let watch = |name: &str| {
-            Watch::start(&link, name, vec![], url.clone(), 0.0, Arc::new(|| {})).unwrap()
+            crate::viewer::LinkWatch::new(&link, name, vec![], url.clone(), Arc::new(|| {}))
+                .and_then(|room| room.open(None, 0.0))
+                .unwrap()
         };
         let names = || {
             let mut v: Vec<_> = hub.peers().into_iter().map(|p| p.name).collect();
@@ -767,7 +799,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpStream;
         let hub = crate::rtc::Hub::new(4000, 0, 5, std::sync::Arc::new(|| {}));
-        let srv = super::HttpServer::start(18787, hub, "tok".into()).expect("bind LAN test port");
+        let srv = super::HttpServer::for_hub(18787, hub, "tok".into()).expect("bind LAN test port");
         let get = |path: &str| -> (u16, String, String) {
             let mut s = None;
             for i in 0..30 {

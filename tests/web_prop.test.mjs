@@ -1234,7 +1234,7 @@ test("browser host signs in with a secret that is not in the link", async () => 
 
 /** The real broadcast.js + sfu.js with a fake browser and a fake relay. */
 async function startBrowserHost({ encrypts = true, maxViewers = 3 } = {}) {
-  const calls = [], keys = [], pcs = [], intervals = [];
+  const calls = [], rooms = [], keys = [], pcs = [], intervals = [];
   let offer, sessions = 0, seq = 0;
   const states = {};
   const track = { kind: "video", label: "Tela", stop() {}, addEventListener() {}, removeEventListener() {} };
@@ -1257,10 +1257,10 @@ async function startBrowserHost({ encrypts = true, maxViewers = 3 } = {}) {
   }
   const win = {
     // Distinct lengths tell the room (10), the link token (22) and the secrets (32) apart.
-    relayRandomId: n => (n === 32 ? "segredo" + ++seq : "x" + n).padEnd(n, "a"),
+    relayRandomId: n => (n === 22 ? "x22" : "x" + ++seq + "z").padEnd(n, "a"),
     relayHost: async (room, token, onOffer, _b, _u, hostSecret) => {
-      offer = onOffer; win.host = { token, hostSecret };
-      return { connectedCount: () => 1, errors: () => "", stop() {} };
+      offer = onOffer; win.host = { token, hostSecret, room, links: (win.host?.links || 0) + 1, closed: 0 };
+      return { connectedCount: () => 1, errors: () => "", stop() { win.host.closed++; } };
     },
     instscreenE2ee: {
       supportsEncodedTransform: () => true, sframeRtcConfig: s => ({ iceServers: s }),
@@ -1277,7 +1277,7 @@ async function startBrowserHost({ encrypts = true, maxViewers = 3 } = {}) {
       const ok = v => ({ ok: true, status: 200, json: async () => v });
       if (url.endsWith("/health")) return ok({ sfu: true, budget_ok: true });
       const b = JSON.parse(init.body);
-      calls.push(b);
+      calls.push(b); rooms.push(url.split("/").at(-2));
       if (b.action === "publish") return ok({ sessionId: "pub", sessionDescription: { type: "answer", sdp: "v=0" } });
       if (b.action === "play") return ok({ sessionId: "s" + ++sessions, sessionDescription: { type: "offer", sdp: "v=0" } });
       if (b.action === "status") return ok({ ok: true, publisher: "connected", sessions: Object.fromEntries(b.sessions.map(s => [s, states[s] || "connected"])) });
@@ -1288,7 +1288,8 @@ async function startBrowserHost({ encrypts = true, maxViewers = 3 } = {}) {
   const ctrl = await win.InstBrowserShare.start({ kind: "camera", preset: 0, maxViewers });
   const join = (name, cid, more) => offer({ t: win.host.token, name, cid, mk: 1, sframe: true, sdp: { type: "offer", sdp: "v=0" }, ...more });
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  return { ctrl, join, offer, calls, keys, pcs, states, win, tick: () => intervals[0](), wait };
+  const add = room => win.InstBrowserShare.start({ kind: "camera", preset: 0, room });
+  return { ctrl, join, add, offer, calls, rooms, keys, pcs, states, win, tick: () => intervals[0](), wait };
 }
 
 test("browser host: relay viewers are listed, limited, expired, and removed for good", async () => {
@@ -1303,8 +1304,8 @@ test("browser host: relay viewers are listed, limited, expired, and removed for 
   assert.equal(h.calls.filter(c => c.action === "publish").length, 1);
 
   // Every relay request is signed with the host secret, never with the link.
-  const link = createHmac("sha256", h.win.host.token).update("instscreen/v3/sfu-auth/" + h.ctrl.id).digest("hex");
-  const own = createHmac("sha256", h.win.host.hostSecret).update("instscreen/v3/sfu-auth/" + h.ctrl.id).digest("hex");
+  const link = createHmac("sha256", h.win.host.token).update("instscreen/v3/sfu-auth/" + h.ctrl.room.id).digest("hex");
+  const own = createHmac("sha256", h.win.host.hostSecret).update("instscreen/v3/sfu-auth/" + h.ctrl.room.id).digest("hex");
   assert.ok(!h.ctrl.link.includes(h.win.host.hostSecret));
   assert.ok(h.calls.every(c => c.auth === own));
   assert.equal(h.calls[0].answerHash, createHash("sha256").update(link).digest("hex"));
@@ -1332,6 +1333,58 @@ test("browser host: relay viewers are listed, limited, expired, and removed for 
   await h.wait(20);
   assert.equal(h.ctrl.viewerCount(), 0);
   h.ctrl.stop();
+});
+
+test("browser host: every screen goes in the same link, each with its own key", async () => {
+  const h = await startBrowserHost({ maxViewers: 1 });
+  const two = await h.add(h.ctrl.room);
+  assert.equal(two.link, h.ctrl.link);
+  assert.equal(h.win.host.links, 1);
+  const list = async (name, cid) => h.offer({ t: h.win.host.token, screens: 1, name, cid });
+  const [a, b] = (await list("Ana", "cidana0001")).screens;
+  assert.deepEqual([a.label, b.label], ["Câmera", "Câmera 2"]);
+
+  // One person asking for every screen at once takes the only seat, once.
+  const [first, second] = await Promise.all([
+    h.join("Ana", "cidana0001"), h.join("Ana", "cidana0001", { screen: b.id }), // the first asks like an older viewer
+  ]);
+  assert.deepEqual([first.screen, second.screen], [a.id, b.id]);
+  assert.equal(first.mk, undefined);
+  assert.ok(second.mk && !h.ctrl.link.includes(second.mk), "the same key twice would repeat nonces");
+  assert.equal(new Set(h.keys).size, 2);
+  const pubs = h.rooms.filter((_, i) => h.calls[i].action === "publish");
+  assert.equal(new Set(pubs).size, 2, "each has its own place on the relay");
+  assert.equal(h.ctrl.room.people().length, 1);
+  assert.match((await h.join("Rui", "cidrui0001", { screen: b.id })).error, /cheia/);
+  // The answer reaches the screen that opened the session, whatever the viewer says.
+  const ans = await h.offer({ t: h.win.host.token, sfu_answer: true, sessionId: second.sessionId, sessionDescription: { type: "answer", sdp: "v=0" } });
+  assert.equal(ans.ok, true);
+
+  // The first one stops and the link goes on.
+  h.ctrl.stop();
+  assert.equal(h.win.host.closed, 0);
+  const gone = await h.join("Ana", "cidana0001", { screen: a.id });
+  assert.equal(gone.gone, true);
+  assert.deepEqual([...gone.screens].map(s => s.id), [b.id]);
+  assert.equal((await h.join("Ana", "cidana0001")).screen, b.id);
+
+  // Removed from one is removed from all, and learns nothing more.
+  const three = await h.add(two.room);
+  assert.equal(three.label, "Câmera");
+  await h.join("Ana", "cidana0001", { screen: three.id });
+  three.kick(two.viewers()[0].id);
+  assert.equal(two.viewerCount() + three.viewerCount(), 0);
+  const out = await list("Ana", "cidana0001");
+  assert.match(out.error, /removeu/);
+  assert.equal(out.screens, undefined);
+  assert.equal((await h.join("Rui", "cidrui0001")).relay, true, "her seat is free");
+
+  two.stop(); three.stop();
+  assert.equal(h.win.host.closed, 1);
+  assert.match((await h.join("Rui", "cidrui0001")).error, /terminou/);
+  const late = await h.add(two.room);
+  assert.notEqual(late.link, two.link, "nothing was left in that link");
+  late.stop();
 });
 
 test("browser host: a full room can come back all at once", async () => {
@@ -1426,6 +1479,7 @@ test("relay viewer shows the stream when it connects before the host's reply", a
   const shown = [];
   const ctx = vm.createContext({
     $: () => ({ play: async () => {} }), show: s => shown.push(s), supportsSframe: () => true, relayFail: e => { throw e; },
+    SCREEN: "", report: () => {}, play: () => {},
     ROOM: "r", TOKEN: "t", VIEWER_ID: "v", ICE: [], CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {},
     MediaStream: class {}, waitGathering: async () => {}, startStats: () => shown.push("stats"),
     setTimeout: () => 1, clearTimeout: () => {}, restarting: () => false,
@@ -1447,6 +1501,7 @@ test("relay goodbye brings the viewer back at once, and an old connection's good
   let clock = 0;
   const ctx = vm.createContext({
     $: () => ({ play: async () => {} }), show: () => {}, supportsSframe: () => true, fail: t => { throw new Error(t); },
+    SCREEN: "", report: () => {}, play: () => {},
     ROOM: "r", TOKEN: "t", VIEWER_ID: "v", ICE: [], CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {}, myName: "Ana",
     MediaStream: class {}, waitGathering: async () => {}, startStats: () => {}, performance: { now: () => clock },
     setTimeout: (f, ms) => timers.push(ms), clearTimeout: () => {},
@@ -1526,7 +1581,7 @@ test("viewer page makes its slow first connection while the name is typed", () =
   const from = INDEX_HTML.indexOf("if (!TOKEN) {"), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("joinForm").onsubmit', from));
   const open = (hash, RTCPeerConnection) => {
     const P = new URLSearchParams(hash), timers = [], out = { joined: 0 }, el = {};
-    vm.runInNewContext(code, { P, TOKEN: P.get("k"), $: () => el, localStorage: { getItem: () => "" }, RTCPeerConnection,
+    vm.runInNewContext(code, { P, EMBED: false, setSound: () => {}, TOKEN: P.get("k"), $: () => el, localStorage: { getItem: () => "" }, RTCPeerConnection,
       setTimeout: f => timers.push(f), connect: () => out.joined++, fail: () => {} });
     timers.forEach(f => f());
     return out;
@@ -1539,6 +1594,75 @@ test("viewer page makes its slow first connection while the name is typed", () =
   open("s=a", Pc);
   assert.deepEqual([made, closed], [1, 1], "nothing to prepare: it joins at once, or the link is broken");
   assert.doesNotThrow(() => open("s=a&k=b", undefined), "browser without WebRTC");
+});
+
+test("several screens in one link: the same sound plays once, and the grid makes them large", () => {
+  const ctx = vm.createContext({});
+  ctx.window = ctx;
+  vm.runInContext(fs.readFileSync(path.join(WEB_DIR, "tiles.js"), "utf8"), ctx);
+  const { withSound, columns } = ctx.instscreenTiles;
+  const on = (sounds, prefer) => [...withSound(sounds.map((sound, i) => ({ id: String(i), sound })), prefer)].sort().join();
+  assert.equal(on(["pc", "pc", ""]), "0,2");
+  assert.equal(on(["app7", "pc", "app7"]), "1", "the whole PC includes any app");
+  assert.equal(on(["app7", "app9", "app7"]), "0,1");
+  assert.equal(on(["pc", "pc"], "1"), "1", "the one the person turned on");
+  assert.equal(on(["app7", "pc", "app9"], "2"), "2");
+  assert.equal(on(["app7", "app7", ""], "1"), "1,2");
+  assert.equal(on(["pc", ""], "1"), "0,1", "a silent one takes nothing away");
+  assert.deepEqual([1, 2, 3, 4, 6].map(n => columns(n, 1280, 720)), [1, 2, 2, 2, 3]);
+  assert.equal(columns(3, 400, 900), 1, "phone held upright");
+  // Same rule in the app.
+  const rust = fs.readFileSync(path.join(ROOT, "src", "viewer.rs"), "utf8");
+  assert.match(rust, /with_sound\(&\["app7", "pc", "app7"\]\), \[false, true, false\]/);
+});
+
+/** tiles.js on a page with just enough DOM. `tiles()`: each tile's label, and whether it is open. */
+function startTiles() {
+  const el = () => {
+    const kids = [], on = new Set();
+    return {
+      kids, dataset: {}, style: { setProperty() {} }, hidden: false, textContent: "", contentWindow: { postMessage() {} },
+      classList: { add: c => on.add(c), remove: (...c) => c.forEach(x => on.delete(x)), toggle: (c, v) => (v ? on.add(c) : on.delete(c)), contains: c => on.has(c) },
+      append(...x) { x.forEach(k => { k.parent = this; kids.push(k); }); }, prepend(k) { k.parent = this; kids.unshift(k); },
+      remove() { const p = this.parent?.kids; if (p?.includes(this)) p.splice(p.indexOf(this), 1); },
+      getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+    };
+  };
+  const grid = el(), main = el(), left = [], joined = [];
+  grid.append(main);
+  const win = {}, doc = { createElement: el, documentElement: { toggleAttribute() {} }, addEventListener() {}, hidden: false };
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_DIR, "tiles.js"), "utf8"), { window: win, document: doc, location: { origin: "x" }, addEventListener() {}, setTimeout: () => 0, clearTimeout() {} });
+  let mainId = "";
+  const page = { grid, main, url: s => s.id, ask: async () => ({}), mainId: () => mainId, leave: () => left.push(1), join: () => joined.push(1), sound() {}, over() {} };
+  const t = win.instscreenTiles.create(page);
+  return {
+    left, main, joined,
+    heard(...ids) { mainId ||= ids[0]; t.heard({ screens: ids.map(id => ({ id, label: id, sound: "pc" })) }, 1000); },
+    // The bar and the card hold the name; a frame is there only while it is open.
+    tiles: () => grid.kids.slice(1).map(x => x.kids.at(-1).kids[0].textContent + (x.kids.some(k => k.src) ? "" : " fechada")),
+  };
+}
+
+test("several screens in one link: a closed screen can still be joined when it is the only one left", () => {
+  const p = startTiles();
+  p.heard("a", "b");
+  p.main.kids[0].kids[2].onclick(); // "Fechar"
+  p.heard("a");
+  assert.equal(p.main.kids.length, 2, "its card is still there");
+  assert.ok(p.main.classList.contains("closed"));
+  p.main.kids[1].kids[2].onclick(); // "Entrar"
+  assert.equal(p.joined.length, 1);
+  assert.equal(p.main.kids.length, 0, "back to a page with a single player");
+  assert.ok(!p.main.classList.contains("closed"));
+});
+
+test("several screens in one link: whoever watched keeps watching when all of them are replaced", () => {
+  const p = startTiles();
+  p.heard("a", "b", "c", "d", "e");
+  assert.deepEqual(p.tiles(), ["b", "c", "d", "e fechada"], "past four, it asks first");
+  p.heard("f", "g", "h");
+  assert.deepEqual(p.tiles(), ["f", "g", "h"], "the ones that ended do not count");
+  assert.equal(p.left.length, 1);
 });
 
 test("every page's scripts load together, as in a real browser", async () => {
@@ -1570,7 +1694,7 @@ function fakePage(more = {}) {
 test("viewer page: watching takes one click, with or without a name", () => {
   const from = INDEX_HTML.indexOf('$("joinForm").onsubmit'), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("retryBtn")', from));
   const saved = [], joined = [];
-  const { $, ctx } = fakePage({ localStorage: { setItem: (_, v) => saved.push(v) }, connect: (n) => joined.push(n) });
+  const { $, ctx } = fakePage({ localStorage: { setItem: (_, v) => saved.push(v) }, connect: (n) => joined.push(n), setSound() {} });
   vm.runInContext(code, ctx);
   for (const name of ["", "  Bia "]) { $("name").value = name; $("joinForm").onsubmit({ preventDefault() {} }); }
   assert.deepEqual(joined, ["Amigo", "Bia"]);
@@ -1637,15 +1761,14 @@ test("broadcaster page: the link is copied by itself, and it says so only when i
 test("broadcaster page: closing the tab asks first, and staying keeps the stream", () => {
   const handlers = {}, from = TRANSMITIR_HTML.indexOf("function askBeforeLeaving"), to = TRANSMITIR_HTML.indexOf("if (!window.isSecureContext)", from);
   let stopped = 0, asked = 0;
-  const { $, ctx } = fakePage({ active: null, window: { addEventListener: (k, f) => (handlers[k] ??= []).push(f) } });
-  $("preview").pause = () => {};
-  vm.runInContext(TRANSMITIR_HTML.slice(from, to), ctx);
+  const { ctx } = fakePage({ active: null, nativePoll: null, renderLive() {}, window: { addEventListener: (k, f) => (handlers[k] ??= []).push(f) } });
+  vm.runInContext(TRANSMITIR_HTML.match(/^async function stopActive[\s\S]*?^\}/m)[0] + TRANSMITIR_HTML.slice(from, to), ctx);
   const fire = (k) => handlers[k].forEach((f) => f({ preventDefault: () => asked++ }));
   fire("beforeunload");
   assert.equal(asked, 0, "nothing to lose: no question");
-  ctx.active = { mode: "browser", ctrl: { stop: () => stopped++ } };
+  ctx.active = { mode: "browser", shares: [1, 2].map(() => ({ stop: () => stopped++ })) };
   fire("beforeunload");
   assert.deepEqual([asked, stopped], [1, 0]);
   fire("pagehide");
-  assert.equal(stopped, 1);
+  assert.equal(stopped, 2, "every screen");
 });
