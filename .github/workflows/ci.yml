@@ -67,11 +67,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-dev-nodbg
+          shared-key: ci-windows-test
           cache-on-failure: true
-
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
         run: cargo test --locked
@@ -80,6 +77,24 @@ jobs:
         shell: pwsh
         run: |
           & .\.github\scripts\compile-installer.ps1 -Stub -RequireVersionInfo
+
+  # Clippy only type-checks, so the Windows code (cfg(windows), msvc target) is
+  # linted on a Linux runner. Same as `just clippy-windows`.
+  windows-clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain
+        run: rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-windows-clippy
+          cache-on-failure: true
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
   linux:
     runs-on: ubuntu-latest
