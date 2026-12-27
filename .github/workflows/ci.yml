@@ -54,6 +54,12 @@ jobs:
       - name: Speed up Windows I/O and linker
         shell: pwsh
         run: |
+          # The runner's D: disk unpacks crates and the cache about twice as fast as C:.
+          if (Test-Path "D:\") {
+            $env:CARGO_HOME = "D:\cargo"; $env:RUSTUP_HOME = "D:\rustup"
+            "CARGO_HOME=$env:CARGO_HOME", "RUSTUP_HOME=$env:RUSTUP_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            rustup set profile minimal # a new RUSTUP_HOME starts with the full profile, docs included
+          }
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
           $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
           $paths = @($env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:TEMP) | Where-Object { $_ }
