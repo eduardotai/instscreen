@@ -78,7 +78,7 @@ cargo build --release
 target\release\instscreen.exe
 ```
 
-O CI (`.github/workflows/ci.yml`) roda clippy e testes em `windows-latest` e no Arch Linux, os testes das páginas e do Worker, e valida o script Inno Setup (`iscc`). O release (tag `v*`) roda `cargo build --release --locked`, gera `instscreen-setup.exe` e anexa o instalador, o `.exe` portátil e o tarball Linux. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
+O CI roda clippy e testes em `windows-latest` e no Arch Linux e valida o script Inno Setup (`ci.yml`), testa as páginas e o Worker (`js.yml`) e confere os arquivos do release (`release-layout.yml`), tudo em `.github/workflows/`. O release (tag `v*`) roda `cargo build --release --locked`, gera `instscreen-setup.exe` e anexa o instalador, o `.exe` portátil e o tarball Linux. Defender no Windows às vezes marca o `.exe` novo e sem assinatura (falso positivo); o que fazer e como assinar: [docs/windows-defender.md](docs/windows-defender.md).
 
 **Atualizações do binário baixado:** ao abrir, o app pergunta ao GitHub se existe versão nova (requisição anônima). O botão **Atualizar para vX** baixa, confere o SHA-256 publicado e troca o `.exe`. Nada é baixado sem o clique.
 

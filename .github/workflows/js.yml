@@ -1,0 +1,59 @@
+# Web page property tests and signaling Worker tests.
+name: js
+permissions:
+  contents: read
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'web/**'
+      - 'tests/**'
+      - 'worker/**'
+      - 'CHANGELOG.md'
+      - 'packaging/windows/instscreen.iss'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/js.yml'
+  pull_request:
+    paths:
+      - 'web/**'
+      - 'tests/**'
+      - 'worker/**'
+      - 'CHANGELOG.md'
+      - 'packaging/windows/instscreen.iss'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/js.yml'
+
+# A pull request cancels its older run. Each push to master gets its own run, so
+# two merges in a row do not wait for each other.
+concurrency:
+  group: js-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Web property tests
+        run: node --test tests/web_prop.test.mjs
+
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+
+      - name: Signaling Worker tests
+        run: |
+          npm --prefix worker ci
+          npm --prefix worker test
