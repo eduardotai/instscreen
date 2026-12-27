@@ -66,7 +66,9 @@ try {
 } catch {
     Write-Host "Update-MpSignature failed: $($_.Exception.Message)"
 }
-for ($attempt = 1; $attempt -le 3; $attempt++) {
+# MpCmdRun is the fallback: after a successful Update-MpSignature it only spends
+# another 10 s to answer "No updates needed".
+for ($attempt = 1; -not $sigOk -and $attempt -le 3; $attempt++) {
     Write-Host "MpCmdRun -SignatureUpdate attempt $attempt"
     & $mp -SignatureUpdate 2>&1 | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -eq 0) {
