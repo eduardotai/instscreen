@@ -236,16 +236,6 @@ pub(super) fn source_row(
 }
 
 /// How many friends fit: one slot per viewer allowed, amber when the upload covers it.
-pub(super) fn slots(ui: &mut egui::Ui, fit: usize, total: usize) {
-    let step = ((ui.available_width() + 4.0) / total.max(1) as f32).min(26.0);
-    let (r, _) = ui.allocate_exact_size(vec2(total as f32 * step - 4.0, 8.0), Sense::hover());
-    for i in 0..total {
-        let s = Rect::from_min_size(r.min + vec2(i as f32 * step, 0.0), vec2(step - 4.0, 8.0));
-        ui.painter()
-            .rect_filled(s, 2, if i < fit { acc() } else { s3() });
-    }
-}
-
 pub(super) fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let id = ui.next_auto_id();
     let prev = ui.ctx().read_response(id);

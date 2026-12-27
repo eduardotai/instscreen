@@ -117,6 +117,12 @@ impl App {
 
     fn settings_stream(&mut self, ui: &mut egui::Ui) {
         ui.label(sb("TRANSMISSÃO", 11.0).color(dim()));
+        if !self.sessions.is_empty() {
+            caption(
+                ui,
+                "Você está ao vivo. Qualidade, mouse e replay só mudam na próxima transmissão.",
+            );
+        }
         self.quality(ui);
         ui.horizontal(|ui| {
             ui.label(muted("Máximo de amigos", 12.5));
@@ -126,6 +132,9 @@ impl App {
                     ui.add(egui::Slider::new(&mut self.cfg.max_viewers, 1..=10).show_value(true));
                 if r.changed() {
                     self.cfg.save();
+                    for s in &self.sessions {
+                        *s.hub.max_peers.lock().unwrap() = self.cfg.max_viewers;
+                    }
                 }
             });
         });
