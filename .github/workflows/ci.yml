@@ -1,4 +1,6 @@
-# Runs tests and clippy on master and PRs (dev profile, no debuginfo, lld-link).
+# Rust: tests and clippy on master and PRs (dev profile, no debuginfo, lld-link).
+# The web, Worker and release-layout checks have their own workflows, so GitHub
+# itself decides what a change needs and no job waits for a path-filter job.
 name: ci
 permissions:
   contents: read
@@ -7,59 +9,35 @@ on:
     branches: [master]
     paths:
       - 'src/**'
-      - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
       - 'packaging/windows/**'
       - '.cargo/**'
       - 'assets/fonts/**'
-      - 'web/broadcast.js'
-      - 'web/e2ee.js'
-      - 'web/e2ee-transform.js'
-      - 'web/sfu.js'
-      - 'web/index.html'
-      - 'web/landing.css'
-      - 'web/relay.js'
-      - 'web/servidor.html'
-      - 'web/transmitir.html'
-      - 'web/privacidade.html'
-      - 'worker/**'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/release.yml'
       - '.github/scripts/**'
+      - '.github/workflows/ci.yml'
       - 'justfile'
       - 'rust-toolchain.toml'
   pull_request:
     paths:
       - 'src/**'
-      - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'build.rs'
       - 'packaging/windows/**'
       - '.cargo/**'
       - 'assets/fonts/**'
-      - 'web/broadcast.js'
-      - 'web/e2ee.js'
-      - 'web/e2ee-transform.js'
-      - 'web/sfu.js'
-      - 'web/index.html'
-      - 'web/landing.css'
-      - 'web/relay.js'
-      - 'web/servidor.html'
-      - 'web/transmitir.html'
-      - 'web/privacidade.html'
-      - 'worker/**'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/release.yml'
       - '.github/scripts/**'
+      - '.github/workflows/ci.yml'
       - 'justfile'
       - 'rust-toolchain.toml'
 
+# A pull request cancels its older run. Each push to master gets its own run, so
+# two merges in a row do not wait for each other.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,78 +46,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      web: ${{ steps.filter.outputs.web }}
-      worker: ${{ steps.filter.outputs.worker }}
-      release_layout: ${{ steps.filter.outputs.release_layout }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Classify changed paths
-        id: filter
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
-          else
-            base="${{ github.event.before }}"
-          fi
-          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            echo "worker=true" >> "$GITHUB_OUTPUT"
-            echo "release_layout=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            files=$(git diff --name-only "$base...${{ github.sha }}")
-          else
-            files=$(git diff --name-only "$base..${{ github.sha }}")
-          fi
-          echo "Changed files:"
-          echo "$files"
-          has() { echo "$files" | grep -qE "$1"; }
-          rust=false; web=false; worker=false; release_layout=false
-          has '^(src/|Cargo\.toml$|Cargo\.lock$|build\.rs$|\.cargo/|assets/fonts/|packaging/windows/|\.github/scripts/|justfile$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' && rust=true
-          has '^(web/|tests/|CHANGELOG\.md$|packaging/windows/instscreen\.iss$|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$)' && web=true
-          has '^(worker/|\.github/workflows/ci\.yml$)' && worker=true
-          has '^(\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$|packaging/windows/|\.github/scripts/)' && release_layout=true
-          echo "rust=$rust" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-          echo "worker=$worker" >> "$GITHUB_OUTPUT"
-          echo "release_layout=$release_layout" >> "$GITHUB_OUTPUT"
-
-  js:
-    needs: changes
-    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.worker == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: worker/package-lock.json
-
-      - name: Web property tests
-        if: needs.changes.outputs.web == 'true'
-        run: node --test tests/web_prop.test.mjs
-
-      - name: Signaling Worker tests
-        if: needs.changes.outputs.worker == 'true'
-        run: |
-          npm --prefix worker ci
-          npm --prefix worker test
-
   test:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -175,8 +82,6 @@ jobs:
           & .\.github\scripts\compile-installer.ps1 -Stub -RequireVersionInfo
 
   linux:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -212,75 +117,3 @@ jobs:
           out=$(cargo tree --locked -e features -i gtk --target x86_64-unknown-linux-gnu 2>&1 || true)
           echo "$out"
           if echo "$out" | grep -qE '^gtk v'; then echo "gtk must not be in the Linux graph"; exit 1; fi
-
-  # Exercises the real upload-artifact / download-artifact layout that broke
-  # v0.12.4: two files from different folders keep their parent dirs, so
-  # merge-multiple into dist/ is not flat. Staging into dist/ first is.
-  release-layout:
-    needs: changes
-    if: needs.changes.outputs.release_layout == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Prepare dummy binaries
-        run: |
-          mkdir -p target/release target/inno-setup dist
-          printf 'exe\n' > target/release/instscreen.exe
-          printf 'setup\n' > target/inno-setup/instscreen-setup.exe
-          printf 'linux\n' > instscreen-linux-x86_64.tar.gz
-          cp target/release/instscreen.exe dist/instscreen.exe
-          cp target/inno-setup/instscreen-setup.exe dist/instscreen-setup.exe
-
-      - name: Upload nested (repro of v0.12.4)
-        uses: actions/upload-artifact@v7
-        with:
-          name: nested-windows
-          path: |
-            target/release/instscreen.exe
-            target/inno-setup/instscreen-setup.exe
-
-      - name: Upload flat Windows
-        uses: actions/upload-artifact@v7
-        with:
-          name: dist-windows
-          path: dist/
-          if-no-files-found: error
-
-      - name: Upload Linux
-        uses: actions/upload-artifact@v7
-        with:
-          name: dist-linux
-          path: instscreen-linux-x86_64.tar.gz
-
-      - name: Download nested into nested-dist
-        uses: actions/download-artifact@v7
-        with:
-          name: nested-windows
-          path: nested-dist
-
-      - name: Nested layout must not be flat
-        run: |
-          find nested-dist -type f | sort
-          test ! -f nested-dist/instscreen.exe
-          test ! -f nested-dist/instscreen-setup.exe
-          test -f nested-dist/release/instscreen.exe
-          test -f nested-dist/inno-setup/instscreen-setup.exe
-
-      - name: Download flat artifacts as publish does
-        uses: actions/download-artifact@v7
-        with:
-          pattern: dist-*
-          path: published
-          merge-multiple: true
-
-      - name: Flat layout checksums
-        working-directory: published
-        run: |
-          find . -type f | sort
-          sha256sum instscreen.exe instscreen-setup.exe instscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
-          test -f instscreen.exe
-          test -f instscreen-setup.exe
-          test -f instscreen-linux-x86_64.tar.gz
-          test -f SHA256SUMS.txt
-          cat SHA256SUMS.txt
