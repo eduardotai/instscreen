@@ -458,6 +458,30 @@ fn scenes() -> Vec<Scene> {
             }),
         );
         scene(
+            "live-new-link",
+            Box::new(move || {
+                let mut b = Bench::live(size, &["Rafa"]);
+                b.app.confirm_new_link = true;
+                b
+            }),
+        );
+        scene(
+            "live-offline",
+            Box::new(move || {
+                let mut b = Bench::live(size, &[]);
+                b.app.sessions[0].internet_link = None;
+                b
+            }),
+        );
+        scene(
+            "live-settings",
+            Box::new(move || {
+                let mut b = Bench::live(size, &[]);
+                b.app.overlay = Overlay::Settings;
+                b
+            }),
+        );
+        scene(
             "live-qr",
             Box::new(move || {
                 let mut b = Bench::live(size, &[]);
@@ -575,4 +599,106 @@ fn the_upload_speed_is_asked_once() {
         .filter(|(t, ..)| t.contains("upload"))
         .count();
     assert_eq!(asked, 1);
+}
+
+impl Bench {
+    /// On screen right now, without scrolling.
+    fn in_sight(&self, text: &str) -> bool {
+        self.texts()
+            .iter()
+            .any(|(t, r, clip)| t.contains(text) && clip.contains_rect(*r))
+    }
+}
+
+/// Stream, send the link, done: the link comes first and nothing has to be looked for.
+#[test]
+fn going_live_shows_the_link_first() {
+    for size in SIZES {
+        let mut b = Bench::live(size, &[]);
+        for text in ["Copiar link", "Assistindo", "0 de 5", "Parar transmissão"] {
+            assert!(b.in_sight(text), "{text:?} needs scrolling at {size:?}");
+        }
+        assert!(!b.shows("Prévia desligada"));
+        b.click("Copiar link");
+        assert_eq!(b.copied, [LINK]);
+        assert!(b.shows("Link copiado!"));
+    }
+}
+
+#[test]
+fn a_friend_at_the_door_is_seen_and_let_in() {
+    for size in SIZES {
+        let mut b = Bench::live(size, &["Rafa"]);
+        b.app.sessions[0].hub.set_private(true);
+        b.app.sessions[0].hub.test_knock("Bia");
+        b.settle();
+        for text in ["Bia", "Aceitar", "Recusar", "Copiar link"] {
+            assert!(b.in_sight(text), "{text:?} needs scrolling at {size:?}");
+        }
+        b.click("Aceitar");
+        assert!(b.app.sessions[0].hub.pending().is_empty());
+        assert!(b.app.sessions[0].hub.is_allowed("Bia"));
+    }
+}
+
+#[test]
+fn a_new_link_asks_before_cutting_friends_off() {
+    let mut b = Bench::live(SIZES[1], &["Rafa"]);
+    b.click("Novo link");
+    assert_eq!(b.app.sessions.len(), 1, "the share ended without asking");
+    assert!(b.in_sight("Trocar o link?"));
+    b.click("Manter este");
+    assert!(b.shows("Copiar link") && !b.shows("Trocar o link?"));
+    // The same button in "Quem vê o quê" asks too.
+    b.app.overlay = Overlay::Privacy;
+    b.settle();
+    b.click("Novo link");
+    assert_eq!(b.app.sessions.len(), 1);
+    assert!(b.in_sight("Trocar o link?"));
+    b.app.stop();
+    assert!(!b.app.confirm_new_link, "the question outlived its share");
+}
+
+#[test]
+fn a_share_without_an_internet_link_says_so() {
+    let mut b = Bench::live(SIZES[1], &[]);
+    b.app.sessions[0].internet_link = None;
+    b.settle();
+    assert!(b.in_sight("Sem link da internet") && b.in_sight("Tentar de novo"));
+    b.click("Copiar link da rede local");
+    assert!(b.copied.len() == 1 && b.shows("Copiado!"));
+}
+
+#[test]
+fn esc_closes_every_panel() {
+    for overlay in [Overlay::Settings, Overlay::Source, Overlay::Privacy] {
+        let mut b = Bench::live(SIZES[0], &[]);
+        b.app.overlay = overlay;
+        b.settle();
+        b.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        assert!(b.app.overlay == Overlay::None);
+    }
+}
+
+/// The slider used to do nothing until the next stream.
+#[test]
+fn the_friend_limit_changes_while_live() {
+    let mut b = Bench::live(SIZES[0], &[]);
+    b.app.overlay = Overlay::Settings;
+    b.settle();
+    let (_, r, _) = b
+        .texts()
+        .into_iter()
+        .find(|(t, ..)| t == "Máximo de amigos")
+        .unwrap();
+    b.click_at(pos2(b.size.x - 25.0, r.center().y));
+    let max = b.app.cfg.max_viewers;
+    assert!(max > 5, "the slider did not move");
+    assert_eq!(*b.app.sessions[0].hub.max_peers.lock().unwrap(), max);
 }

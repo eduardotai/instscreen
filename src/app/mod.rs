@@ -175,6 +175,8 @@ pub struct App {
     idle_hidden: Arc<std::sync::atomic::AtomicBool>,
     pub(super) tab: Tab,
     pub(super) overlay: Overlay,
+    /// "Novo link" was clicked while friends are watching: ask before cutting them off.
+    pub(super) confirm_new_link: bool,
     pub(super) settings_tab: SettingsTab,
     pub(super) hist: VecDeque<Sample>,
     hist_at: Instant,
@@ -502,6 +504,7 @@ impl App {
                 Tab::Share
             },
             overlay: Overlay::None,
+            confirm_new_link: false,
             settings_tab: SettingsTab::Stream,
             hist: VecDeque::with_capacity(60),
             hist_at: Instant::now(),
@@ -864,6 +867,32 @@ impl App {
         }
     }
 
+    /// A new link cuts off everyone on the old one, so it asks first when somebody is watching.
+    pub(super) fn ask_new_link(&mut self, ctx: &egui::Context) {
+        let watched = self
+            .sessions
+            .get(self.cur)
+            .is_some_and(|s| s.hub.peers().iter().any(|p| p.connected));
+        self.overlay = Overlay::None;
+        if watched {
+            self.confirm_new_link = true;
+        } else {
+            self.new_link(ctx);
+        }
+    }
+
+    pub(super) fn new_link(&mut self, ctx: &egui::Context) {
+        const DONE: &str = "Link novo copiado! Mande para os amigos.";
+        self.confirm_new_link = false;
+        self.restart_current();
+        let post = PostStart::CopyLink {
+            toast: Some(DONE.into()),
+        };
+        if self.defer_post(post).is_some() && self.error.is_none() {
+            self.copy_live_link(ctx, Some(DONE.into()));
+        }
+    }
+
     pub(super) fn start_smart_game(&mut self, ctx: &egui::Context) {
         let Some((src, exe)) = capture::foreground_window() else {
             self.start();
@@ -988,6 +1017,7 @@ impl App {
     }
 
     pub(super) fn show_share(&mut self, i: usize) {
+        self.confirm_new_link = false;
         if i != self.cur {
             self.hist.clear();
             self.self_view.clear();
@@ -1129,12 +1159,14 @@ impl App {
                 } else {
                     self.start();
                     if self
-                        .defer_post(PostStart::CopyLink { toast: None })
+                        .defer_post(PostStart::CopyLink {
+                            toast: Some("Transmissão iniciada e link copiado!".into()),
+                        })
                         .is_none()
                     {
                         return;
                     }
-                    self.copy_live_link(ctx, None);
+                    self.copy_live_link(ctx, Some("Transmissão iniciada e link copiado!".into()));
                     if self.error.is_some() {
                         self.set_window_visible(ctx, true);
                     }
@@ -1225,6 +1257,7 @@ impl eframe::App for App {
                 Ok(mbps) => {
                     self.cfg.upload_mbps = (mbps * 10.0).round() / 10.0;
                     self.cfg.save();
+                    self.split_upload();
                 }
                 Err(e) => self.error = Some(format!("Não deu para medir sua internet: {e}")),
             }
@@ -1316,6 +1349,12 @@ impl eframe::App for App {
                     Tab::Watch => self.watch_page(ui),
                 }
             });
+        if self.overlay != Overlay::None
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.overlay = Overlay::None;
+        }
         if self.tab == Tab::Share {
             match self.overlay {
                 Overlay::Source => self.source_sheet(ui.ctx()),

@@ -1,6 +1,6 @@
 //! "Transmitir" tab: ready view (source, audio, quality, capture/replay) and live control room.
 
-use eframe::egui::{self, Align2, Color32, FontId, Margin, Rect, RichText, Sense, Stroke, vec2};
+use eframe::egui::{self, Color32, Margin, Rect, RichText, Sense, Stroke, vec2};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -88,6 +88,19 @@ fn live_entrega_caption(
     }
 }
 
+/// What the measured upload means for this quality. Through the server the video goes up once, however
+/// many friends watch; only when it goes straight to them does each one cost a copy.
+fn upload_caption(upload_mbps: f32, mbps: f32, max: usize) -> String {
+    match (upload_mbps * 0.7 / mbps) as usize {
+        0 => "Sua internet é lenta para esta qualidade. Escolha uma menor.".into(),
+        n if n >= max => "Sua internet dá conta desta qualidade com folga.".into(),
+        n => format!(
+            "Sua internet dá conta desta qualidade. Se o nosso servidor cair, ela aguenta {}.",
+            friends(n)
+        ),
+    }
+}
+
 fn live_privacy_head(n: usize, relay_viewers: usize) -> String {
     if relay_viewers > 0 {
         format!(
@@ -97,6 +110,18 @@ fn live_privacy_head(n: usize, relay_viewers: usize) -> String {
     } else {
         format!("Esta transmissão · {}", friends(n))
     }
+}
+
+fn card(ui: &mut egui::Ui, edge: Color32, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(s2())
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        });
 }
 
 impl App {
@@ -459,7 +484,7 @@ impl App {
                 ui.label(muted("medindo…", 13.0));
             } else if ghost(ui, "Medir", 30.0)
                 .on_hover_text(
-                    "Testa a velocidade de envio da sua internet, para o app dividir bem entre os amigos.",
+                    "Testa a velocidade de envio da sua internet, para o app não usar mais do que ela aguenta.",
                 )
                 .clicked()
             {
@@ -475,16 +500,13 @@ impl App {
         });
         let per = self.preset().kbps as f32 / 1000.0;
         if self.cfg.upload_mbps > 0.0 {
-            let max = self.cfg.max_viewers;
-            let fits = (((self.cfg.upload_mbps * 0.7) / per).floor() as usize).min(max);
-            slots(ui, fits, max);
             caption(
                 ui,
-                &format!("Sua internet aguenta {fits} de {max} amigos nesta qualidade."),
+                &upload_caption(self.cfg.upload_mbps, per, self.cfg.max_viewers),
             );
         } else {
             ui.label(muted(
-                "Clique em Medir para saber quantos amigos sua internet aguenta.",
+                "Clique em Medir para saber se sua internet dá conta.",
                 12.5,
             ));
         }
@@ -553,41 +575,187 @@ impl App {
             self.cfg.private_stream = sel == 1;
             self.cfg.save();
         }
-        let waiting = s.hub.pending();
-        if sel == 0 {
-            ui.label(muted("Quem tiver o link entra direto.", 12.5));
+        caption(
+            ui,
+            if sel == 0 {
+                "Quem tiver o link entra direto."
+            } else {
+                "Quem abrir o link aparece no topo desta tela para você aceitar ou recusar."
+            },
+        );
+    }
+
+    /// Friends at the door, first thing on the screen: they wait until somebody answers.
+    fn requests(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.sessions.get(self.cur) else {
+            return;
+        };
+        if !s.hub.private.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let waiting = s.hub.pending();
         if waiting.is_empty() {
-            ui.label(muted(
-                "Quem abrir o link aparece aqui para você aceitar ou recusar.",
-                12.5,
-            ));
+            return;
         }
-        for name in waiting {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                avatar(ui, &name, 26.0);
-                ui.add(egui::Label::new(sb(&name, 13.0)).truncate());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost(ui, "Recusar", 28.0).clicked() {
-                        s.hub.answer(&name, false);
+        card(ui, acc(), |ui| {
+            ui.label(sb("Querem entrar", 12.5));
+            for name in waiting {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    avatar(ui, &name, 26.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost(ui, "Recusar", 28.0).clicked() {
+                            s.hub.answer(&name, false);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(rich("Aceitar", 13.0, ink()))
+                                    .fill(acc())
+                                    .min_size(vec2(0.0, 28.0))
+                                    .corner_radius(4),
+                            )
+                            .clicked()
+                        {
+                            s.hub.answer(&name, true);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(sb(&name, 13.0)).truncate());
+                        });
+                    });
+                });
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    /// The link is what the person came for: one big button, everything else about it small below.
+    fn link_card(&mut self, ui: &mut egui::Ui, link: Option<&str>, lan: Option<&str>) {
+        let ctx = ui.ctx().clone();
+        let Some(link) = link else {
+            card(ui, warn(), |ui| {
+                ui.label(sb("Sem link da internet", 13.0).color(warn()));
+                caption(
+                    ui,
+                    "Não deu para criar o link. Por enquanto só entra quem está na mesma rede que você.",
+                );
+                ui.horizontal(|ui| {
+                    if ghost(ui, "Tentar de novo", 32.0).clicked() {
+                        self.ask_new_link(&ctx);
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(rich("Aceitar", 13.0, ink()))
-                                .fill(acc())
-                                .min_size(vec2(0.0, 28.0))
-                                .corner_radius(4),
-                        )
-                        .clicked()
-                    {
-                        s.hub.answer(&name, true);
+                    if let Some(lan) = lan {
+                        let t = if self.was_copied(lan) {
+                            "Copiado!"
+                        } else {
+                            "Copiar link da rede local"
+                        };
+                        if ghost(ui, t, 32.0).clicked() {
+                            self.copy(ui, lan);
+                        }
                     }
                 });
             });
+            return;
+        };
+        card(ui, line(), |ui| {
+            let copied = self.was_copied(link);
+            ui.vertical_centered_justified(|ui| {
+                let t = if copied {
+                    "Link copiado!"
+                } else {
+                    "Copiar link"
+                };
+                if primary(ui, t).clicked() {
+                    self.copy(ui, link);
+                }
+            });
+            ui.add(
+                egui::Label::new(
+                    RichText::new(redact(link))
+                        .monospace()
+                        .size(11.0)
+                        .color(dim()),
+                )
+                .truncate(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if toggle(ui, self.qr_open, "QR code", 28.0)
+                    .on_hover_text("Para abrir no celular")
+                    .clicked()
+                {
+                    self.qr_open = !self.qr_open;
+                }
+                if ghost(ui, "Novo link", 28.0)
+                    .on_hover_text("Cria um link novo. Quem está com o antigo perde o acesso.")
+                    .clicked()
+                {
+                    self.ask_new_link(&ctx);
+                }
+                if let Some(lan) = lan {
+                    let t = if self.was_copied(lan) {
+                        "Copiado!"
+                    } else {
+                        "Link da rede local"
+                    };
+                    if ghost(ui, t, 28.0)
+                        .on_hover_text("Só funciona para quem está na mesma rede que você")
+                        .clicked()
+                    {
+                        self.copy(ui, lan);
+                    }
+                }
+            });
+            if self.qr_open {
+                self.qr(ui, link);
+            }
+        });
+    }
+
+    fn confirm_new_link(&mut self, ui: &mut egui::Ui) {
+        card(ui, warn(), |ui| {
+            ui.label(sb("Trocar o link?", 13.0));
+            caption(
+                ui,
+                "Quem está assistindo agora cai e só volta com o link novo.",
+            );
+            ui.horizontal(|ui| {
+                if ghost(ui, "Manter este", 32.0).clicked() {
+                    self.confirm_new_link = false;
+                }
+                if danger(ui, "Trocar o link", 32.0).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.new_link(&ctx);
+                }
+            });
+        });
+    }
+
+    fn qr(&mut self, ui: &mut egui::Ui, link: &str) {
+        if self.qr_cache.as_ref().is_none_or(|(of, ..)| of != link) {
+            self.qr_cache = encode_qr_grid(link).map(|(sz, mods)| (link.to_string(), sz, mods));
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let Some((_, sz, mods)) = &self.qr_cache else {
+            return;
+        };
+        ui.vertical_centered(|ui| {
+            let quiet = 4i32;
+            let total = *sz + quiet * 2;
+            let px = 156.0f32;
+            let cell = px / total as f32;
+            let (rect, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+            ui.painter().rect_filled(rect, 8, Color32::WHITE);
+            for y in 0..*sz {
+                for x in 0..*sz {
+                    if mods[(y * *sz + x) as usize] {
+                        let at = vec2((x + quiet) as f32 * cell, (y + quiet) as f32 * cell);
+                        let m = Rect::from_min_size(rect.min + at, vec2(cell.ceil(), cell.ceil()));
+                        ui.painter().rect_filled(m, 0, Color32::BLACK);
+                    }
+                }
+            }
+            caption(ui, "Aponte a câmera do celular para abrir a transmissão");
+        });
     }
 
     fn audio_summary(&self) -> String {
@@ -607,7 +775,10 @@ impl App {
             .get(self.cfg.preset)
             .map(|(n, _)| *n)
             .unwrap_or("1080p · 60");
-        format!("{name} · auto")
+        match self.cfg.custom_kbps {
+            0 => format!("{name} · auto"),
+            k => format!("{name} · {:.1} Mbps", k as f32 / 1000.0),
+        }
     }
 
     fn access_summary(&self) -> &'static str {
@@ -917,8 +1088,7 @@ impl App {
             self.overlay = super::Overlay::None;
         }
         if new_link {
-            self.overlay = super::Overlay::None;
-            self.restart_current();
+            self.ask_new_link(ctx);
         }
     }
 
@@ -1039,7 +1209,6 @@ impl App {
             self.cur = self.sessions.len() - 1;
         }
         let mut do_stop = false;
-        let mut do_restart = false;
         let mut add_screen = false;
         let Some(s) = self.sessions.get(self.cur) else {
             return;
@@ -1069,21 +1238,17 @@ impl App {
                     .frame(egui::Frame::new().inner_margin(Margin::symmetric(0, 8)))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                             if self.starting.pending() {
                                 ui.label(muted("Iniciando…", 12.5));
                                 if ghost(ui, "Cancelar", 32.0).clicked() {
                                     self.cancel_start();
                                 }
-                            } else if ghost(ui, "Adicionar tela", 32.0).clicked() {
-                                add_screen = true;
-                            }
-                            if ghost(ui, "Novo link", 32.0)
-                                .on_hover_text("Cria um link novo. Quem está com o antigo perde o acesso.")
+                            } else if ghost(ui, "Adicionar tela", 32.0)
+                                .on_hover_text("Transmite mais uma tela, com um link só dela")
                                 .clicked()
                             {
-                                do_restart = true;
+                                add_screen = true;
                             }
                             let t = if on {
                                 "Ocultar prévia"
@@ -1097,10 +1262,8 @@ impl App {
                                 s.set_preview_repaint(!on, Arc::new(move || c.request_repaint()));
                             }
                         });
-                        ui.add_space(8.0);
-                        ui.vertical_centered(|ui| {
-                            keys_hint(ui, &["Ctrl", "Shift", "L"]);
-                            ui.add_space(6.0);
+                        ui.add_space(6.0);
+                        ui.vertical_centered_justified(|ui| {
                             if danger(ui, "Parar transmissão", 44.0)
                                 .on_hover_text("Ctrl + Shift + L")
                                 .clicked()
@@ -1132,36 +1295,6 @@ impl App {
                             });
                         }
                         ui.add_space(8.0);
-                        let r = Rect::from_min_size(
-                            ui.cursor().min,
-                            vec2(
-                                ui.available_width(),
-                                (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0),
-                            ),
-                        );
-                        let _ = ui.allocate_rect(r, Sense::hover());
-                        screen(ui, r, Stroke::new(1.0, line_hi()));
-                        if on {
-                            self.self_view.paint(
-                                ui,
-                                crate::video::fit(r.shrink(3.0), size.0, size.1),
-                                preview,
-                            );
-                        } else {
-                            ui.painter().text(
-                                r.center(),
-                                Align2::CENTER_CENTER,
-                                "Prévia desligada",
-                                FontId::proportional(13.0),
-                                dim(),
-                            );
-                        }
-                        screen_tag(
-                            ui,
-                            r,
-                            "PRÉVIA",
-                            Color32::from_rgba_unmultiplied(10, 10, 12, 210),
-                        );
                         let relay_n = peers
                             .iter()
                             .filter(|p| p.connected && p.delivery == "relay")
@@ -1172,15 +1305,6 @@ impl App {
                             SignalHealth::Degraded { .. } => warn(),
                             SignalHealth::Reconnecting { .. } => live_tx(),
                         };
-                        let p2p = live_route_badge(connected, relay_n, relay);
-                        ui.painter().text(
-                            r.left_bottom() + vec2(12.0, -18.0),
-                            Align2::LEFT_BOTTOM,
-                            p2p,
-                            FontId::proportional(11.0),
-                            badge_color,
-                        );
-                        ui.add_space(10.0);
                         match health {
                             SignalHealth::Reconnecting { .. } => {
                                 egui::Frame::new()
@@ -1221,170 +1345,22 @@ impl App {
                             }
                             SignalHealth::Healthy => {}
                         }
-                        if let Some(link) = &link {
-                            let copied = self.was_copied(link);
-                            egui::Frame::new()
-                                .fill(s2())
-                                .stroke(Stroke::new(1.0, line()))
-                                .corner_radius(12)
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                let t = if copied { "Copiado" } else { "Copiar" };
-                                                if ghost(ui, t, 28.0).clicked() {
-                                                    self.copy(ui, link);
-                                                }
-                                                if toggle(ui, self.qr_open, "QR", 28.0)
-                                                    .on_hover_text("Mostrar um QR code para abrir no celular")
-                                                    .clicked()
-                                                {
-                                                    self.qr_open = !self.qr_open;
-                                                }
-                                                ui.with_layout(
-                                                    egui::Layout::left_to_right(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(redact(link))
-                                                                    .monospace()
-                                                                    .size(11.5)
-                                                                    .color(mut_()),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    },
-                                                );
-                                            },
-                                        );
-                                    });
-                                    if let Some(lan) = &lan {
-                                        ui.horizontal(|ui| {
-                                            ui.label(muted("Rede local", 11.0));
-                                            if ui.link(RichText::new("copiar").size(11.0)).clicked()
-                                            {
-                                                self.copy(ui, lan);
-                                            }
-                                        });
-                                    }
-                                });
-                        }
-                        if self.qr_open
-                            && let Some(link) = &link
-                        {
-                            let needs_encode = self
-                                .qr_cache
-                                .as_ref()
-                                .is_none_or(|(cached, _, _)| cached != link);
-                            if needs_encode {
-                                self.qr_cache =
-                                    encode_qr_grid(link).map(|(sz, mods)| (link.clone(), sz, mods));
-                            }
-                            if let Some((_, sz, mods)) = &self.qr_cache {
-                                ui.add_space(8.0);
-                                ui.vertical_centered(|ui| {
-                                    let quiet = 4i32;
-                                    let total = *sz + quiet * 2;
-                                    let px = 156.0f32;
-                                    let cell = px / total as f32;
-                                    let (rect, _) =
-                                        ui.allocate_exact_size(vec2(px, px), Sense::hover());
-                                    ui.painter().rect_filled(rect, 8, Color32::WHITE);
-                                    for y in 0..*sz {
-                                        for x in 0..*sz {
-                                            if mods[(y * *sz + x) as usize] {
-                                                let m = Rect::from_min_size(
-                                                    rect.min
-                                                        + vec2(
-                                                            (x + quiet) as f32 * cell,
-                                                            (y + quiet) as f32 * cell,
-                                                        ),
-                                                    vec2(cell.ceil(), cell.ceil()),
-                                                );
-                                                ui.painter().rect_filled(m, 0, Color32::BLACK);
-                                            }
-                                        }
-                                    }
-                                    ui.add_space(4.0);
-                                    ui.label(muted(
-                                        "Aponte a câmera do celular para abrir a transmissão",
-                                        10.5,
-                                    ));
-                                });
-                            }
-                        }
-                        ui.add_space(8.0);
-                        egui::Frame::new()
-                            .fill(s1())
-                            .stroke(Stroke::new(1.0, line()))
-                            .corner_radius(12)
-                            .inner_margin(Margin::symmetric(12, 9))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(sb("Vagas", 11.5));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(muted(
-                                    format!("{connected} de {max}"),
-                                    11.0,
-                                ));
-                                        },
-                                    );
-                                });
-                                ui.add_space(6.0);
-                                let (bar, _) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 6.0),
-                                    Sense::hover(),
-                                );
-                                let n = max.max(1);
-                                let w =
-                                    (bar.width() - (n.saturating_sub(1) as f32) * 4.0) / n as f32;
-                                for i in 0..n {
-                                    let s = Rect::from_min_size(
-                                        bar.min + vec2(i as f32 * (w + 4.0), 0.0),
-                                        vec2(w, 6.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        s,
-                                        6,
-                                        if i < connected { ok() } else { s3() },
-                                    );
-                                }
-                                ui.add_space(4.0);
-                                ui.label(muted(
-                                    live_entrega_caption(
-                                        connected,
-                                        relay_n,
-                                        max,
-                                        snap.fps_encoded as f32,
-                                        snap.target_kbps as f32 / 1000.0,
-                                    ),
-                                    10.0,
-                                ));
-                            });
-                        ui.add_space(6.0);
-                        self.access(ui);
-                        ui.add_space(4.0);
-                        if peers.is_empty() {
-                            ui.label(muted("Ninguém ainda. Mande o link para os amigos.", 12.5));
+                        self.requests(ui);
+                        if self.confirm_new_link {
+                            self.confirm_new_link(ui);
                         } else {
-                            ui.horizontal(|ui| {
-                                ui.label(sb(format!("Assistindo ({connected})"), 11.5));
-                                if relay_n > 0 {
-                                    ui.label(muted(
-                                        format!(
-                                            "· {} direto · {relay_n} via servidor",
-                                            connected.saturating_sub(relay_n)
-                                        ),
-                                        10.5,
-                                    ));
-                                }
-                            });
-                            ui.add_space(2.0);
+                            self.link_card(ui, link.as_deref(), lan.as_deref());
+                        }
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.label(sb("Assistindo", 12.5));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| ui.label(muted(format!("{connected} de {max}"), 11.5)),
+                            );
+                        });
+                        if peers.is_empty() {
+                            caption(ui, "Ninguém ainda. Mande o link para os amigos.");
                         }
                         let mut kick: Option<(u64, String, bool)> = None;
                         for p in &peers {
@@ -1392,7 +1368,6 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 avatar(ui, &p.name, 22.0);
-                                ui.label(sb(&p.name, 11.5));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1427,6 +1402,14 @@ impl App {
                                             )
                                         };
                                         ui.label(muted(via, 10.0));
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(sb(&p.name, 12.0)).truncate(),
+                                                );
+                                            },
+                                        );
                                     },
                                 );
                             });
@@ -1444,6 +1427,48 @@ impl App {
                             };
                             self.toasts.push((msg, std::time::Instant::now()));
                         }
+                        ui.add_space(12.0);
+                        ui.label(sb("Quem pode entrar", 12.5));
+                        self.access(ui);
+                        if on {
+                            ui.add_space(12.0);
+                            let r = Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(
+                                    ui.available_width(),
+                                    (ui.available_width() * 9.0 / 16.0).clamp(120.0, 200.0),
+                                ),
+                            );
+                            let _ = ui.allocate_rect(r, Sense::hover());
+                            screen(ui, r, Stroke::new(1.0, line_hi()));
+                            self.self_view.paint(
+                                ui,
+                                crate::video::fit(r.shrink(3.0), size.0, size.1),
+                                preview,
+                            );
+                            screen_tag(
+                                ui,
+                                r,
+                                "PRÉVIA",
+                                Color32::from_rgba_unmultiplied(10, 10, 12, 210),
+                            );
+                        }
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(live_route_badge(connected, relay_n, relay))
+                                .size(11.0)
+                                .color(badge_color),
+                        );
+                        caption(
+                            ui,
+                            &live_entrega_caption(
+                                connected,
+                                relay_n,
+                                max,
+                                snap.fps_encoded as f32,
+                                snap.target_kbps as f32 / 1000.0,
+                            ),
+                        );
                     });
             });
 
@@ -1455,9 +1480,6 @@ impl App {
         }
         if do_stop {
             self.stop();
-            ui.ctx().request_repaint();
-        } else if do_restart {
-            self.restart_current();
             ui.ctx().request_repaint();
         }
     }
@@ -1495,6 +1517,15 @@ mod copy_tests {
         assert!(live_entrega_caption(4, 1, 5, 60.0, 6.0).contains("1 via servidor, 3 direto"));
         assert!(live_privacy_head(4, 1).contains("1 via servidor"));
         assert_eq!(live_privacy_head(1, 0), "Esta transmissão · 1 amigo");
+    }
+
+    #[test]
+    fn the_upload_caption_does_not_charge_for_each_friend() {
+        // 10 Mbps, 6 Mbps video: one copy fits, and one copy is all the server needs.
+        assert!(upload_caption(10.0, 6.0, 5).starts_with("Sua internet dá conta"));
+        assert!(upload_caption(10.0, 6.0, 5).ends_with("1 amigo."));
+        assert!(upload_caption(100.0, 6.0, 5).ends_with("com folga."));
+        assert!(upload_caption(5.0, 6.0, 5).contains("lenta"));
     }
 
     #[test]
