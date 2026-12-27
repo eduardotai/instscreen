@@ -110,6 +110,11 @@
       const mainId = page.mainId();
       const mine = list.find(s => s.id === mainId);
       if (mine) { mainTile.info = mine; mainTile.gone = false; }
+      // What ended goes first, so that it does not count as open below.
+      const on = new Set(list.map(s => s.id));
+      for (const t of [...tiles.values()]) if (!on.has(t.info.id)) remove(t);
+      // The page's own player stays when it is the last one: it says why there is nothing to see.
+      if (mainTile.info && !mainTile.gone && !mine && list.length) remove(mainTile);
       for (const s of list) {
         if (s.id === mainId) continue;
         const known = tiles.get(s.id);
@@ -121,10 +126,6 @@
         head(t);
         if (all().filter(isOpen).length < OPEN_BY_ITSELF) open(t);
       }
-      const on = new Set(list.map(s => s.id));
-      for (const t of [...tiles.values()]) if (!on.has(t.info.id)) remove(t);
-      // The page's own player stays when it is the last one: it says why there is nothing to see.
-      if (mainTile.info && !on.has(mainTile.info.id) && tiles.size) remove(mainTile);
       draw();
     }
 

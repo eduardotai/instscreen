@@ -1616,6 +1616,42 @@ test("several screens in one link: the same sound plays once, and the grid makes
   assert.match(rust, /with_sound\(&\["app7", "pc", "app7"\]\), \[false, true, false\]/);
 });
 
+/** tiles.js on a page with just enough DOM. `tiles()`: each tile's label, and whether it is open. */
+function startTiles() {
+  const el = () => {
+    const kids = [], on = new Set();
+    return {
+      kids, dataset: {}, style: { setProperty() {} }, hidden: false, textContent: "", contentWindow: { postMessage() {} },
+      classList: { add: c => on.add(c), remove: (...c) => c.forEach(x => on.delete(x)), toggle: (c, v) => (v ? on.add(c) : on.delete(c)), contains: c => on.has(c) },
+      append(...x) { x.forEach(k => { k.parent = this; kids.push(k); }); }, prepend(k) { k.parent = this; kids.unshift(k); },
+      remove() { const p = this.parent?.kids; if (p?.includes(this)) p.splice(p.indexOf(this), 1); },
+      getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+    };
+  };
+  const grid = el(), main = el(), left = [];
+  grid.append(main);
+  const win = {}, doc = { createElement: el, documentElement: { toggleAttribute() {} }, addEventListener() {}, hidden: false };
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_DIR, "tiles.js"), "utf8"), { window: win, document: doc, location: { origin: "x" }, addEventListener() {}, setTimeout: () => 0, clearTimeout() {} });
+  let mainId = "";
+  const page = { grid, main, url: s => s.id, ask: async () => ({}), mainId: () => mainId, leave: () => left.push(1), join() {}, sound() {}, over() {} };
+  const t = win.instscreenTiles.create(page);
+  return {
+    left,
+    heard(...ids) { mainId ||= ids[0]; t.heard({ screens: ids.map(id => ({ id, label: id, sound: "pc" })) }, 1000); },
+    // The bar and the card hold the name; a frame is there only while it is open.
+    tiles: () => grid.kids.slice(1).map(x => x.kids.at(-1).kids[0].textContent + (x.kids.some(k => k.src) ? "" : " fechada")),
+  };
+}
+
+test("several screens in one link: whoever watched keeps watching when all of them are replaced", () => {
+  const p = startTiles();
+  p.heard("a", "b", "c", "d", "e");
+  assert.deepEqual(p.tiles(), ["b", "c", "d", "e fechada"], "past four, it asks first");
+  p.heard("f", "g", "h");
+  assert.deepEqual(p.tiles(), ["f", "g", "h"], "the ones that ended do not count");
+  assert.equal(p.left.length, 1);
+});
+
 test("every page's scripts load together, as in a real browser", async () => {
   for (const [name, html] of [["index.html", INDEX_HTML], ["transmitir.html", TRANSMITIR_HTML]]) {
     const ctx = vm.createContext({ crypto: webcrypto, TextEncoder, TextDecoder, URL, WebSocket: class {}, location: { href: "https://x/" } });
