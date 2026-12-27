@@ -12,6 +12,8 @@ mod settings;
 mod share;
 mod starting;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod watch;
 pub(crate) mod widgets;
 
@@ -215,6 +217,19 @@ pub struct App {
         Option<(String, std::sync::mpsc::SyncSender<Result<String, String>>)>,
 }
 
+/// What `App` gets from the system around it: the tray, the shortcuts and the browser bridge.
+struct Shell {
+    #[cfg(target_os = "linux")]
+    omarchy: omarchy::Follower,
+    cmd_rx: Receiver<Cmd>,
+    tray: Option<TrayIcon>,
+    toggle_item: MenuItem,
+    #[cfg(windows)]
+    hotkeys: Option<GlobalHotKeyManager>,
+    hotkey_status: [bool; 5],
+    companion: Option<crate::companion::CompanionServer>,
+}
+
 /// Pure index/selection update when stopping share `i` out of `len` shares.
 /// Returns `Some((new_cur, clear_hist))` when `i < len`, or `None` if OOB.
 pub(crate) fn stop_share_transition(len: usize, cur: usize, i: usize) -> Option<(usize, bool)> {
@@ -373,95 +388,30 @@ impl App {
         #[cfg(not(windows))]
         let hotkey_status = [false; 5];
 
-        let server_link = watch_link.as_deref().is_some_and(is_server_link);
         let cfg = AppConfig::load();
-        let net_brokers_draft = cfg.brokers.join("\n");
-        let net_stun_draft = cfg.stun_servers.join("\n");
-        let net_signal_draft = cfg.signal_url.clone();
         let companion = crate::companion::CompanionServer::start(&cfg.viewer_url, move |req| {
             let _ = t4.send(Cmd::Companion(req));
             c4.request_repaint();
         })
         .map_err(|e| eprintln!("[companion] {e:#}"))
         .ok();
-        let mut app = Self {
-            #[cfg(target_os = "linux")]
-            omarchy,
-            #[cfg(target_os = "linux")]
-            linux: None,
-            #[cfg(target_os = "linux")]
-            pending_share: None,
-            repaint_ctx: cc.egui_ctx.clone(),
-            starting: Starting::default(),
-            gpu: None,
+        let server_link = watch_link.as_deref().is_some_and(is_server_link);
+        let mut app = Self::build(
+            &cc.egui_ctx,
             cfg,
-            sessions: vec![],
-            session_sources: vec![],
-            cur: 0,
-            adding_share: false,
-            error: None,
-            monitors: vec![],
-            thumbs: vec![],
-            windows: vec![],
-            webcams: vec![],
-            apps: vec![],
-            audio_from_source: None,
-            audio_synced_window: None,
-            audio_hint: AudioHint::None,
-            discord: false,
-            cmd_rx,
-            tray,
-            tray_live: false,
-            toggle_item,
-            #[cfg(windows)]
-            _hotkeys: manager,
-            hotkey_status,
-            quitting: false,
-            measuring: None,
-            copied: None,
-            qr_open: false,
-            qr_cache: None,
-            hidden: false,
-            idle_hidden: Arc::default(),
-            tab: if watch_link.is_some() && !server_link {
-                Tab::Watch
-            } else {
-                Tab::Share
+            watch_link.as_deref().filter(|_| !server_link),
+            Shell {
+                #[cfg(target_os = "linux")]
+                omarchy,
+                cmd_rx,
+                tray,
+                toggle_item,
+                #[cfg(windows)]
+                hotkeys: manager,
+                hotkey_status,
+                companion,
             },
-            overlay: Overlay::None,
-            settings_tab: SettingsTab::Stream,
-            hist: VecDeque::with_capacity(60),
-            hist_at: Instant::now(),
-            watches: vec![],
-            focus: 0,
-            watch_layout: WatchLayout::Grid,
-            spare_views: vec![],
-            self_view: VideoView::default(),
-            adding: false,
-            adding_focus: false,
-            add_error: None,
-            watch_link: if server_link {
-                String::new()
-            } else {
-                watch_link.clone().unwrap_or_default()
-            },
-            fullscreen: false,
-            pip: false,
-            show_stats: false,
-            last_move: Instant::now(),
-            replay_msg: Arc::default(),
-            toasts: vec![],
-            devices: None,
-            net_brokers_draft,
-            net_stun_draft,
-            net_signal_draft,
-            net_dirty: false,
-            update: Arc::default(),
-            updating: None,
-            update_err: None,
-            _companion: companion,
-            companion_pair: None,
-        };
+        );
         crate::audio::set_devices("", &app.cfg.out_device);
         crate::stun::set_servers(app.cfg.stun_servers.clone());
         crate::update::cleanup();
@@ -500,6 +450,87 @@ impl App {
             app.start_watch(&cc.egui_ctx);
         }
         app
+    }
+
+    /// The app's state, with nothing started yet: the UI tests drive this one too.
+    fn build(ctx: &egui::Context, cfg: AppConfig, watch_link: Option<&str>, shell: Shell) -> Self {
+        let net_brokers_draft = cfg.brokers.join("\n");
+        let net_stun_draft = cfg.stun_servers.join("\n");
+        let net_signal_draft = cfg.signal_url.clone();
+        Self {
+            #[cfg(target_os = "linux")]
+            omarchy: shell.omarchy,
+            #[cfg(target_os = "linux")]
+            linux: None,
+            #[cfg(target_os = "linux")]
+            pending_share: None,
+            repaint_ctx: ctx.clone(),
+            starting: Starting::default(),
+            gpu: None,
+            cfg,
+            sessions: vec![],
+            session_sources: vec![],
+            cur: 0,
+            adding_share: false,
+            error: None,
+            monitors: vec![],
+            thumbs: vec![],
+            windows: vec![],
+            webcams: vec![],
+            apps: vec![],
+            audio_from_source: None,
+            audio_synced_window: None,
+            audio_hint: AudioHint::None,
+            discord: false,
+            cmd_rx: shell.cmd_rx,
+            tray: shell.tray,
+            tray_live: false,
+            toggle_item: shell.toggle_item,
+            #[cfg(windows)]
+            _hotkeys: shell.hotkeys,
+            hotkey_status: shell.hotkey_status,
+            quitting: false,
+            measuring: None,
+            copied: None,
+            qr_open: false,
+            qr_cache: None,
+            hidden: false,
+            idle_hidden: Arc::default(),
+            tab: if watch_link.is_some() {
+                Tab::Watch
+            } else {
+                Tab::Share
+            },
+            overlay: Overlay::None,
+            settings_tab: SettingsTab::Stream,
+            hist: VecDeque::with_capacity(60),
+            hist_at: Instant::now(),
+            watches: vec![],
+            focus: 0,
+            watch_layout: WatchLayout::Grid,
+            spare_views: vec![],
+            self_view: VideoView::default(),
+            adding: false,
+            adding_focus: false,
+            add_error: None,
+            watch_link: watch_link.unwrap_or_default().into(),
+            fullscreen: false,
+            pip: false,
+            show_stats: false,
+            last_move: Instant::now(),
+            replay_msg: Arc::default(),
+            toasts: vec![],
+            devices: None,
+            net_brokers_draft,
+            net_stun_draft,
+            net_signal_draft,
+            net_dirty: false,
+            update: Arc::default(),
+            updating: None,
+            update_err: None,
+            _companion: shell.companion,
+            companion_pair: None,
+        }
     }
 
     pub(super) fn open_settings(&mut self) {

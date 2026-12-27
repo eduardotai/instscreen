@@ -370,11 +370,14 @@ impl App {
         if let Some(Phase::Live) = phase {
             return; // the player takes the whole area (see ui())
         }
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
+            ui.add_space(8.0);
             if ghost(ui, "← Compartilhar", 28.0).clicked() {
                 self.tab = Tab::Share;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
                 if ui
                     .add(
                         egui::Button::new(icon(I_GEAR, 14.0, mut_()))
@@ -389,13 +392,16 @@ impl App {
             });
         });
         // An empty "monitor" in the middle; the form (or the spinner) sits inside it.
-        let area = ui.available_rect_before_wrap().shrink(24.0);
+        let narrow = ui.available_width() < 620.0;
+        let area = ui
+            .available_rect_before_wrap()
+            .shrink(if narrow { 18.0 } else { 24.0 });
         let w = area.width().min(820.0);
         let h = (w * 9.0 / 16.0).min(area.height() - 56.0).max(320.0);
         let top = area.top() + ((area.height() - 56.0 - h) / 2.0).max(0.0);
         let mon = Rect::from_min_size(pos2(area.center().x - w / 2.0, top), vec2(w, h));
         screen(ui, mon, Stroke::new(1.0, line()));
-        let form_w = (w - 64.0).min(560.0);
+        let form_w = (w - if narrow { 40.0 } else { 64.0 }).min(560.0);
         let connecting = matches!(phase, Some(Phase::Connecting(_)));
         let est = if connecting { 170.0 } else { 250.0 };
         let inner = Rect::from_min_size(
@@ -439,7 +445,10 @@ impl App {
                         });
                     ui.add_space(4.0);
                 }
-                ui.label(dt("Cole o link do seu amigo", 26.0));
+                ui.label(dt(
+                    "Cole o link do seu amigo",
+                    if narrow { 20.0 } else { 26.0 },
+                ));
                 ui.add_space(-6.0);
                 ui.label(muted("É o mesmo link que abre no navegador.", 14.0));
                 ui.add_space(4.0);
@@ -449,13 +458,18 @@ impl App {
                 } else {
                     "\u{E768}  Assistir"
                 };
-                ui.horizontal(|ui| {
+                let row = if narrow {
+                    egui::Layout::top_down(egui::Align::Min)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                };
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), row, |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.watch_link)
                             .hint_text("https://…/#s=…&k=…")
                             .font(egui::TextStyle::Monospace)
-                            .desired_width(ui.available_width() - 160.0)
+                            .desired_width(ui.available_width() - if narrow { 24.0 } else { 160.0 })
                             .margin(vec2(12.0, 13.0)),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -475,8 +489,8 @@ impl App {
                             .char_limit(24)
                             .desired_width(180.0),
                     );
-                    ui.label(muted("aparece para quem transmite", 12.5).color(dim()));
                 });
+                caption(ui, "Seu nome aparece para quem transmite.");
             },
         );
         let facts = Rect::from_min_size(pos2(mon.left(), mon.bottom() + 16.0), vec2(w, 24.0));

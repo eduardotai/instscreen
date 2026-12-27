@@ -199,6 +199,9 @@ impl AppConfig {
     }
 
     pub fn save(&self) {
+        if cfg!(test) {
+            return; // the UI tests click around: never into the settings of whoever runs them
+        }
         let Some(p) = path() else { return };
         let Ok(json) = serde_json::to_string_pretty(self) else {
             return;

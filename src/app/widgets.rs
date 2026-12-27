@@ -55,12 +55,11 @@ pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// The idle-screen circular "Compartilhar" button: scale, glow ring and press shrink.
-pub(super) fn share_button(ui: &mut egui::Ui, starting: bool) -> egui::Response {
-    let size = 200.0;
+pub(super) fn share_button(ui: &mut egui::Ui, starting: bool, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let (hover, press) = interact_anim(ui, &resp);
     let t = (hover - 0.5 * press).clamp(0.0, 1.0);
-    let scale = 1.0 + 0.055 * hover - 0.05 * press;
+    let scale = size / 200.0 * (1.0 + 0.055 * hover - 0.05 * press);
     let c = rect.center();
     let p = ui.painter();
     let glow_a = (32.0 + 78.0 * hover) as u8;
@@ -91,7 +90,7 @@ pub(super) fn share_button(ui: &mut egui::Ui, starting: bool) -> egui::Response 
         c - vec2(0.0, 14.0 * scale),
         Align2::CENTER_CENTER,
         gl(I_MONITOR),
-        FontId::new(32.0 + 4.0 * hover, icons()),
+        FontId::new(size * 0.16 + 4.0 * hover, icons()),
         ink(),
     );
     p.text(
@@ -238,9 +237,10 @@ pub(super) fn source_row(
 
 /// How many friends fit: one slot per viewer allowed, amber when the upload covers it.
 pub(super) fn slots(ui: &mut egui::Ui, fit: usize, total: usize) {
-    let (r, _) = ui.allocate_exact_size(vec2(total as f32 * 26.0 - 4.0, 8.0), Sense::hover());
+    let step = ((ui.available_width() + 4.0) / total.max(1) as f32).min(26.0);
+    let (r, _) = ui.allocate_exact_size(vec2(total as f32 * step - 4.0, 8.0), Sense::hover());
     for i in 0..total {
-        let s = Rect::from_min_size(r.min + vec2(i as f32 * 26.0, 0.0), vec2(22.0, 8.0));
+        let s = Rect::from_min_size(r.min + vec2(i as f32 * step, 0.0), vec2(step - 4.0, 8.0));
         ui.painter()
             .rect_filled(s, 2, if i < fit { acc() } else { s3() });
     }
@@ -310,6 +310,11 @@ pub(super) fn danger(ui: &mut egui::Ui, text: &str, h: f32) -> egui::Response {
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Small print under a setting. Always wraps: a long line in a row would push the panel wider.
+pub(super) fn caption(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(muted(text, 12.0)).wrap());
+}
+
 /// iOS-style switch used on Foco rows.
 pub(super) fn switch(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
@@ -335,13 +340,14 @@ pub(super) fn chip(ui: &mut egui::Ui, text: &str, fg: Color32, fill: Color32) {
         .corner_radius(24)
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(fg).strong());
+            ui.label(rich(text, 11.0, fg));
         });
 }
 
 /// Keyboard combo hint: Ctrl + Shift + L.
 pub(super) fn keys_hint(ui: &mut egui::Ui, keys: &[&str]) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
         ui.spacing_mut().item_spacing.x = 3.0;
         for (i, k) in keys.iter().enumerate() {
             if i > 0 {

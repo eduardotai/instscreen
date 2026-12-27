@@ -2343,6 +2343,35 @@ impl Hub {
         });
     }
 
+    /// Someone watching through the relay, for the UI tests.
+    pub fn test_viewer(&self, name: &str) {
+        self.relay_viewers.lock().unwrap().push(RelayViewer {
+            info: PeerInfo {
+                id: self.next_id.fetch_add(1, Relaxed),
+                name: name.into(),
+                connected: true,
+                route: RELAY_ROUTE.into(),
+                delivery: "relay".into(),
+                rtt_ms: None,
+                bwe_kbps: None,
+                loss_pct: None,
+                sent_kbps: 0,
+            },
+            cid: name.into(),
+            session: String::new(),
+            since: Instant::now(),
+            confirmed: Instant::now(),
+        });
+    }
+
+    /// Someone waiting to be let in, for the UI tests.
+    pub fn test_knock(&self, name: &str) {
+        self.pending
+            .lock()
+            .unwrap()
+            .push((name.into(), name.into(), Instant::now()));
+    }
+
     pub fn test_drop_publisher(&self) {
         self.drop_publisher();
     }
