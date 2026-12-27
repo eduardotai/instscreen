@@ -357,6 +357,17 @@ fn png(w: u32, h: u32, raw: &[u8]) -> Vec<u8> {
     out
 }
 
+fn window(i: u8, title: String) -> Source {
+    #[cfg(windows)]
+    let id = i.into();
+    #[cfg(target_os = "linux")]
+    let id = i.to_string();
+    Source::Window {
+        id: crate::media::capture::WindowId(id),
+        title,
+    }
+}
+
 type Scene = (String, Box<dyn Fn() -> Bench + Sync>);
 
 /// Every screen a person can reach, at both sizes.
@@ -421,12 +432,7 @@ fn scenes() -> Vec<Scene> {
         idle("source", |a| a.overlay = Overlay::Source);
         idle("source-window", |a| {
             a.overlay = Overlay::Source;
-            a.windows = (0..12)
-                .map(|i| Source::Window {
-                    id: crate::media::capture::WindowId(i),
-                    title: format!("{i} {LONG}"),
-                })
-                .collect();
+            a.windows = (0..12).map(|i| window(i, format!("{i} {LONG}"))).collect();
             a.cfg.source = SourceChoice::Window(a.windows[0].label());
             a.cfg.audio = AudioChoice::Apps(vec![EXE.into()]);
         });
@@ -571,10 +577,7 @@ fn the_main_button_is_in_reach_on_every_screen() {
 #[test]
 fn a_source_tab_lists_only_its_own() {
     let mut b = Bench::new(SIZES[0]);
-    b.app.windows = vec![Source::Window {
-        id: crate::media::capture::WindowId(1),
-        title: "Jogo".into(),
-    }];
+    b.app.windows = vec![window(1, "Jogo".into())];
     b.app.overlay = Overlay::Source;
     b.settle();
     assert!(b.shows("Monitor 2") && !b.shows("Jogo"));
