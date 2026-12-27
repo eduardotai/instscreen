@@ -18,6 +18,11 @@ jobs:
   build-windows:
     runs-on: windows-latest
     env:
+      # The PDB is never published, so line tables only cost build time.
+      # STRIP=none keeps the linker's debug directory in the exe: without it
+      # cargo strips when debug is 0, and the profile must not strip (Defender).
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_PROFILE_RELEASE_STRIP: none
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
     steps:
