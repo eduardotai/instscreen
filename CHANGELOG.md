@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.12.18
+
+Update the app to get these fixes. The relay server is already updated on our side.
+
+- Sharing with an upload slower than the chosen quality no longer freezes the picture for up to 8 s again and
+  again: the app settles a little below what the upload can carry (#104). On a 4 Mbps upload the picture was
+  frozen or broken 7% of the time in our tests, instead of 68%. When a slow upload gets faster, full quality
+  takes about 30 s to come back.
+- When someone is removed, everyone else on the relay is back in about 1 s even if the goodbye packet gets
+  lost. It could take 9 s before (#102, #103).
+
 ## v0.12.17
 
 Update the app to get the desktop fixes. The browser page and the relay server are updated on our side.
