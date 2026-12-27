@@ -125,7 +125,8 @@ header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .overlay{position:absolute;top:14px;left:14px;padding:10px 12px;border-radius:10px;background:rgba(20,22,25,.86);backdrop-filter:blur(8px);border:1px solid var(--line);font:12px/1.6 ui-monospace,Consolas,monospace;white-space:pre;pointer-events:none}
 .unmute{position:absolute;top:14px;right:14px;z-index:2}
 .bar{position:absolute;left:0;right:0;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:28px 16px 14px;background:linear-gradient(transparent,rgba(14,16,18,.94));transition:opacity .25s}
-.stage.idle .bar{opacity:0}
+/* Keyboard focus keeps the bar in view. */
+.stage.idle .bar:not(:has(:focus-visible)){opacity:0}
 .btn{text-decoration:none;color:var(--tx);height:42px;padding:0 15px;display:inline-flex;align-items:center;gap:8px;background:rgba(36,40,46,.92);border:1px solid var(--line);border-radius:8px;cursor:pointer;font-weight:600;font-size:14px;transition:background .15s,border-color .15s}
 .btn:hover{background:var(--s3);border-color:#464C55}
 .btn[aria-pressed=true]{background:var(--sel);color:var(--acc-hi);border-color:var(--acc)}
@@ -140,14 +141,9 @@ header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 .field small{font-weight:400;color:var(--mut);font-size:13px;margin-top:-4px}
 .field input{height:48px;padding:0 14px;background:var(--s2);border:1px solid var(--line);border-radius:10px;font-weight:400;font-size:15px}
 .field input:hover{border-color:#464C55}
-.chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;background:var(--s2);border:1px solid var(--line);font-size:12.5px;color:var(--mut)}
-.chip svg{color:var(--acc)}
-.app{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border-radius:12px;background:var(--s2);border:1px solid var(--line)}
-.app .mark{width:36px;height:36px}
-.app b{display:block;font-size:14px}
-.app span{color:var(--mut);font-size:13px}
-.app .row{margin-top:10px}
+.btn.wide{justify-content:center}
+summary{cursor:pointer}
+.card details p{margin:10px 0}
 ol.steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px}
 ol.steps li{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;background:var(--s2);border:1px solid var(--line);border-radius:10px}
 ol.steps b{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--sel);color:var(--acc-hi);font-size:12px}
@@ -657,29 +653,21 @@ if (document.documentElement.dataset.mode === "landing") {
   <section class="screen" id="join">
     <form class="card" id="joinForm">
       <h1>Seu amigo está transmitindo.</h1>
-      <p>Escreva seu nome e comece a assistir. O vídeo é criptografado: só quem tem o link consegue ver. <a href="privacidade.html" target="_blank" rel="noopener">Como funciona</a></p>
-      <div class="chips" aria-hidden="true">
-        <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Protegido</span>
-        <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Em tempo real</span>
-        <span class="chip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 6 9 17l-5-5"/></svg>Sem instalar nada</span>
-      </div>
+      <p>Só quem tem o link consegue ver, e você não precisa de conta nem instalar nada. <a href="privacidade.html" target="_blank" rel="noopener">Como funciona</a></p>
       <div class="field">
-        <label for="name">Seu nome</label>
+        <label for="name">Seu nome (opcional)</label>
         <small>Aparece para quem transmite.</small>
-        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Amigo" required>
+        <input id="name" maxlength="24" autocomplete="nickname" placeholder="Amigo" autofocus>
       </div>
-      <div class="row"><button class="btn primary" type="submit">Assistir agora</button></div>
-      <div class="app">
-        <span class="mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1C1406" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6"/></svg></span>
-        <div>
-          <b>Prefere usar o app (Windows ou Linux)?</b>
-          <span>Baixe o instScreen, abra <b style="display:inline">Assistir</b> e cole este mesmo link.</span>
-          <div class="row">
-            <a class="btn" href="https://github.com/eduardotai/instscreen/releases/latest" target="_blank" rel="noopener">Baixar o app</a>
-            <button class="btn" id="copyLink" type="button">Copiar este link</button>
-          </div>
+      <button class="btn primary wide" type="submit">Assistir agora</button>
+      <details class="muted">
+        <summary>Prefere usar o app (Windows ou Linux)?</summary>
+        <p>Baixe o instScreen, clique em <b>Assistir um link</b> e cole este mesmo link.</p>
+        <div class="row">
+          <a class="btn" href="https://github.com/eduardotai/instscreen/releases/latest" target="_blank" rel="noopener">Baixar o app</a>
+          <button class="btn" id="copyLink" type="button">Copiar este link</button>
         </div>
-      </div>
+      </details>
     </form>
   </section>
 
@@ -700,17 +688,17 @@ if (document.documentElement.dataset.mode === "landing") {
   <!-- assistindo -->
   <section class="stage" id="stage" aria-label="Transmissão" hidden>
     <video id="video" autoplay playsinline></video>
-    <div class="overlay" id="overlay" aria-live="off"></div>
+    <div class="overlay" id="overlay" aria-live="off" hidden></div>
     <button class="btn primary unmute" id="unmuteBtn" type="button" hidden>Toca pra ativar o som</button>
     <div class="bar">
       <div class="row" style="padding:0 6px">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#EEEBE4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
         <label for="vol" class="sr">Volume</label>
-        <input id="vol" type="range" min="0" max="100" value="100" style="width:130px">
+        <input id="vol" type="range" min="0" max="100" value="100" style="width:min(130px,18vw)">
       </div>
       <span style="flex:1"></span>
-      <button class="btn" id="statsBtn" aria-pressed="true" type="button">Detalhes</button>
-      <button class="btn" id="copyBtn" type="button">Copiar detalhes</button>
+      <button class="btn" id="statsBtn" aria-pressed="false" type="button">Detalhes</button>
+      <button class="btn" id="copyBtn" type="button" hidden>Copiar detalhes</button>
       <button class="btn icon" id="fsBtn" type="button" aria-label="Tela cheia">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       </button>
@@ -749,6 +737,7 @@ const ON_LAN = !ROOM && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d+)+$/.test(l
 let pc = null, statTimer = null, giveUpTimer = null, discTimer = null, waitTimer = null, retryTimer = null;
 let prev = null, last = {}, hist = [], diag = {}, retries = 0, myName = "", everConnected = false, viaRelay = false;
 let sfuWorker = null, relayWatch = null, waitMsg = "", goodbyeAt = -Infinity, restartTries = 0;
+let idle = null;
 let resends = 0, resendWait = 0, calmTicks = 0;
 const SIGNAL = SIGNAL_URL || "wss://sinal.instscreen.com.br";
 
@@ -766,6 +755,14 @@ const VIEWER_ID = (() => {
 function show(id) {
   for (const s of ["join", "connecting", "stage", "error"]) $(s).hidden = s !== id;
   $("livePill").hidden = id !== "stage";
+  if (id === "stage") wake();
+}
+
+// The controls hide after a while, and any move or touch brings them back.
+function wake() {
+  $("stage").classList.remove("idle");
+  clearTimeout(idle);
+  idle = setTimeout(() => $("stage").classList.add("idle"), 2500);
 }
 
 function fail(title, text, steps, details) {
@@ -812,8 +809,8 @@ if (!TOKEN) {
 
 $("joinForm").onsubmit = e => {
   e.preventDefault();
-  const name = $("name").value.trim();
-  try { localStorage.setItem("instscreen.name", name); } catch {}
+  const typed = $("name").value.trim(), name = typed || "Amigo";
+  try { localStorage.setItem("instscreen.name", typed); } catch {}
   $("video").muted = false;
   $("unmuteBtn").hidden = true;
   connect(name);
@@ -1252,16 +1249,32 @@ $("copyDiag").onclick = () => copy(JSON.stringify(diag, null, 2), $("copyDiag"))
 $("copyLink").onclick = () => copy(location.href, $("copyLink"));
 $("statsBtn").onclick = () => {
   const on = $("statsBtn").getAttribute("aria-pressed") !== "true";
-  $("statsBtn").setAttribute("aria-pressed", on); $("overlay").hidden = !on;
+  $("statsBtn").setAttribute("aria-pressed", on); $("overlay").hidden = $("copyBtn").hidden = !on;
 };
 $("vol").oninput = e => {
   const v = e.target.value / 100;
   $("video").volume = v;
   if (v > 0 && $("video").muted) { $("video").muted = false; $("unmuteBtn").hidden = true; }
 };
-$("fsBtn").onclick = () => document.fullscreenElement ? document.exitFullscreen() : $("stage").requestFullscreen();
+function toggleFullscreen() {
+  const stage = $("stage"), video = $("video");
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (stage.requestFullscreen) return stage.requestFullscreen().catch(() => {});
+  // iPhone: only the video itself can fill the screen.
+  if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+}
+$("fsBtn").onclick = toggleFullscreen;
 $("video").ondblclick = () => $("fsBtn").click();
-let idle; $("stage").onmousemove = () => { $("stage").classList.remove("idle"); clearTimeout(idle); idle = setTimeout(() => $("stage").classList.add("idle"), 2500); };
+$("stage").onpointermove = wake;
+// The touch that brings the controls back must not press the one that was hidden under the finger.
+let wokeByTouch = false;
+$("stage").onpointerdown = e => {
+  wokeByTouch = e.pointerType === "touch" && $("stage").classList.contains("idle");
+  wake();
+};
+$("stage").addEventListener("click", e => {
+  if (wokeByTouch && e.target.closest(".bar")) { e.stopPropagation(); e.preventDefault(); }
+}, true);
 }
 </script>
 <script>

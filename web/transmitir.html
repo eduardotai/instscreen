@@ -63,21 +63,22 @@
         <button class="btn" data-k="camera" type="button">Câmera</button>
       </div>
       <label class="field-lbl" id="browserCamWrap" hidden>Câmera<select id="browserCam" class="field"></select></label>
-      <label class="field-lbl">Qualidade<select id="browserPreset" class="field">
-        <option value="1" selected>720p · 60 fps (recomendado p/ tela)</option>
-        <option value="2">1080p · 60 fps</option>
-        <option value="0">720p · 30 fps (mais leve)</option>
-        <option value="3">480p · 30 fps (conexão lenta)</option>
-      </select></label>
       <label class="chk" id="browserAudioWrap">
         <input type="checkbox" id="browserAudio" checked> Transmitir o som também
       </label>
-      <div class="note" id="browserNote">
-        <span id="browserNoteText">Só quem tem o link consegue ver. O vídeo é criptografado antes de sair do seu PC. Vai transmitir um <b>jogo pesado</b>? Use a opção <b>Pelo app</b>.</span>
-        <details style="margin-top:8px"><summary style="cursor:pointer">Detalhes técnicos</summary>
-        Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário.</details>
-      </div>
       <button class="btn primary" id="startBrowserBtn" type="button">Compartilhar tela e gerar link</button>
+      <p class="muted" id="browserNoteText" style="margin:0;font-size:13px">O navegador pergunta o que mostrar, e aí o link fica pronto. Só quem tem o link consegue ver.</p>
+      <details class="note"><summary style="cursor:pointer">Qualidade</summary>
+        <label class="field-lbl" style="margin-top:10px">Imagem<select id="browserPreset" class="field">
+          <option value="1" selected>720p · 60 fps (recomendado p/ tela)</option>
+          <option value="2">1080p · 60 fps</option>
+          <option value="0">720p · 30 fps (mais leve)</option>
+          <option value="3">480p · 30 fps (conexão lenta)</option>
+        </select></label>
+        <p style="margin:10px 0 0">Vai transmitir um <b>jogo pesado</b>? Use a opção <b>Pelo app</b>.</p>
+      </details>
+      <details class="note" id="browserNote"><summary style="cursor:pointer">Detalhes técnicos</summary>
+        Na internet, o vídeo passa por um relé cifrado de ponta a ponta (SFrame) desde o 1º amigo: o relé encaminha mas não vê a imagem. Na LAN, vai direto. Se o relé estiver fora, o orçamento do mês estourar, ou a sessão falhar, cai no P2P. A conexão inicial tenta o Worker do instScreen e, se falhar, brokers MQTT públicos, cifrada com AES-256-GCM: eles veem só IP e horário.</details>
     </div>
 
     <div id="paneNative" style="display:flex;flex-direction:column;gap:12px" hidden>
@@ -131,13 +132,15 @@
       </div>
       <button class="btn on" id="stopBtn" type="button">Parar transmissão</button>
     </div>
-    <div class="field-lbl">Link para mandar aos amigos (abre no navegador ou no app)
+    <div class="field-lbl"><span id="linkHint" role="status">Copie o link e mande para os amigos. Ele abre no navegador ou no app.</span>
       <div class="linkrow">
-        <input id="shareLink" class="field" readonly>
+        <input id="shareLink" class="field" readonly aria-label="Link da transmissão">
         <button class="btn primary" id="copyLinkBtn" type="button" style="height:42px;padding:0 18px;font-size:14px">Copiar link</button>
+        <button class="btn" id="sendLinkBtn" type="button" hidden>Enviar…</button>
         <a class="btn" id="openLinkBtn" target="_blank" rel="noopener">Testar</a>
       </div>
     </div>
+    <p class="muted" id="keepOpen" style="margin:0;font-size:13px">Deixe esta aba aberta. Se você fechar, a transmissão para.</p>
     <video id="preview" class="preview" autoplay playsinline muted hidden></video>
     <div id="nativeLiveHint" class="note ok" hidden>
       Transmitindo pelo <b>app instScreen</b>. A prévia e o replay ficam na janela do app.
@@ -146,7 +149,7 @@
       <b>Seu PC está fazendo mais esforço que o normal.</b> O navegador não está usando a placa de vídeo, e isso pode deixar jogos lentos. Para melhorar, transmita pelo app instScreen.<span id="swImpl" hidden></span>
     </div>
     <div class="seg" style="justify-content:space-between">
-      <span class="muted" id="liveStats">0 assistindo</span>
+      <span class="muted" id="liveStats">Ninguém assistindo ainda</span>
     </div>
     <div class="viewers" id="viewerList"></div>
   </section>
@@ -271,6 +274,21 @@ async function refreshCameras() {
   }
 }
 
+function watching(n) { return n ? `${n} assistindo` : "Ninguém assistindo ainda"; }
+
+const COPY_HINT = "Copie o link e mande para os amigos. Ele abre no navegador ou no app.";
+// The browser may refuse to copy without a click, so say "copied" only when it was.
+function showCopied(copied) {
+  $("linkHint").textContent = copied ? "Link copiado! Agora é só mandar para os amigos." : COPY_HINT;
+}
+async function goLive(session) {
+  active = session;
+  renderLive();
+  showCopied(false);
+  const copied = await copyText(session.link);
+  if (active === session) showCopied(copied);
+}
+
 function renderLive() {
   if (!active) {
     $("setupCard").hidden = false;
@@ -286,6 +304,7 @@ function renderLive() {
   $("liveTitle").textContent = active.label;
   $("shareLink").value = active.link;
   $("openLinkBtn").href = active.link;
+  $("keepOpen").hidden = active.mode === "native";
 
   if (active.mode === "native") {
     $("preview").hidden = true;
@@ -293,7 +312,7 @@ function renderLive() {
     $("swWarn").hidden = true;
     $("encBadge").className = "tag hw";
     $("encBadge").textContent = "Pelo app";
-    $("liveStats").textContent = `${active.viewers || 0} assistindo` + (active.fps ? ` · ${active.fps} fps · ${(active.kbps / 1000).toFixed(1)} Mbps` : "");
+    $("liveStats").textContent = watching(active.viewers || 0) + (active.fps ? ` · ${active.fps} fps · ${(active.kbps / 1000).toFixed(1)} Mbps` : "");
     $("viewerList").replaceChildren();
   } else {
     $("preview").hidden = false;
@@ -314,7 +333,7 @@ function renderLive() {
       $("encBadge").textContent = "Navegador";
       $("swWarn").hidden = true;
     }
-    $("liveStats").textContent = `${st.viewers} assistindo` + (st.fps ? ` · ${st.w}×${st.h} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
+    $("liveStats").textContent = watching(st.viewers) + (st.fps ? ` · ${st.w}×${st.h} · ${st.fps} fps · ${(st.kbps / 1000).toFixed(1)} Mbps` : "");
     const list = $("viewerList");
     list.replaceChildren();
     for (const v of active.ctrl.viewers()) {
@@ -386,7 +405,7 @@ $("startNativeBtn").onclick = async () => {
     else if (nativeKind === "webcam") body.webcam = val;
     const sess = await window.InstCompanion.start(body);
     if (!sess.internet_link) throw new Error("Não deu para criar o link. Confira sua internet e tente de novo.");
-    active = {
+    goLive({
       mode: "native",
       label: sess.label,
       link: sess.internet_link,
@@ -394,7 +413,7 @@ $("startNativeBtn").onclick = async () => {
       viewers: sess.viewers || 0,
       fps: Math.round(sess.fps || 0),
       kbps: sess.kbps || 0,
-    };
+    });
     nativePoll = setInterval(async () => {
       if (!active || active.mode !== "native") return;
       try {
@@ -407,7 +426,6 @@ $("startNativeBtn").onclick = async () => {
         renderLive();
       } catch {}
     }, 2500);
-    renderLive();
   } catch (e) { setErr(e.message); }
   finally { $("startNativeBtn").disabled = false; $("startNativeBtn").textContent = "Compartilhar e gerar link"; }
 };
@@ -422,10 +440,13 @@ $("startBrowserBtn").onclick = async () => {
       preset: Number($("browserPreset").value),
       audio: browserKind === "screen" && $("browserAudio").checked,
       onChange: () => renderLive(),
-      onEnd: () => { active = null; renderLive(); },
+      onEnd: () => {
+        // Still active: nobody clicked "Parar" here, so say what happened.
+        if (active) setErr("A transmissão terminou. O compartilhamento parou ou a janela foi fechada.");
+        active = null; renderLive();
+      },
     });
-    active = { mode: "browser", label: ctrl.label, link: ctrl.link, ctrl };
-    renderLive();
+    goLive({ mode: "browser", label: ctrl.label, link: ctrl.link, ctrl });
   } catch (e) {
     setErr(e && e.name === "NotAllowedError" ? "Você cancelou ou bloqueou a permissão. Clique de novo e escolha o que mostrar." : (e.message || "Não deu para começar. Tente de novo."));
   } finally {
@@ -444,10 +465,19 @@ $("shareLink").onclick = () => $("shareLink").select();
 $("copyLinkBtn").onclick = async () => {
   if (!active) return;
   if (await copyText(active.link)) {
+    showCopied(true);
     $("copyLinkBtn").textContent = "Copiado";
     setTimeout(() => $("copyLinkBtn").textContent = "Copiar link", 1400);
   }
 };
+if (navigator.share) {
+  $("sendLinkBtn").hidden = false;
+  $("sendLinkBtn").onclick = () => { if (active) navigator.share({ url: active.link }).catch(() => {}); };
+}
+// Only ask here: whoever answers "stay" keeps the stream. It stops in pagehide, when the page really goes.
+function askBeforeLeaving(e) {
+  if (active && active.mode === "browser") { e.preventDefault(); e.returnValue = ""; }
+}
 function stopBrowserOnUnload() {
   if (active && active.mode === "browser" && active.ctrl) {
     try { active.ctrl.stop(); } catch {}
@@ -456,7 +486,7 @@ function stopBrowserOnUnload() {
   $("preview").srcObject = null;
 }
 window.addEventListener("pagehide", stopBrowserOnUnload);
-window.addEventListener("beforeunload", stopBrowserOnUnload);
+window.addEventListener("beforeunload", askBeforeLeaving);
 
 if (!window.isSecureContext) {
   setErr("Para compartilhar, abra esta página pelo endereço https://instscreen.com.br.");

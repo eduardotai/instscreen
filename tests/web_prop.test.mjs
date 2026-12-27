@@ -1556,3 +1556,93 @@ test("every page's scripts load together, as in a real browser", async () => {
   const viewer = INDEX_HTML.slice(INDEX_HTML.indexOf('src="sfu.js"'));
   assert.ok(viewer.indexOf('waitMsg = ""') < viewer.indexOf('connect($("name").value)'));
 });
+
+// Elements by id, made on demand, with just enough of the DOM for a handler to run.
+function fakePage(more = {}) {
+  const els = {};
+  const $ = (id) => els[id] ??= {
+    hidden: false, value: "", textContent: "",
+    classList: { set: new Set(), add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); } },
+  };
+  return { $, els, ctx: vm.createContext({ $, ...more }) };
+}
+
+test("viewer page: watching takes one click, with or without a name", () => {
+  const from = INDEX_HTML.indexOf('$("joinForm").onsubmit'), code = INDEX_HTML.slice(from, INDEX_HTML.indexOf('$("retryBtn")', from));
+  const saved = [], joined = [];
+  const { $, ctx } = fakePage({ localStorage: { setItem: (_, v) => saved.push(v) }, connect: (n) => joined.push(n) });
+  vm.runInContext(code, ctx);
+  for (const name of ["", "  Bia "]) { $("name").value = name; $("joinForm").onsubmit({ preventDefault() {} }); }
+  assert.deepEqual(joined, ["Amigo", "Bia"]);
+  assert.deepEqual(saved, ["", "Bia"], "the stand-in name is not remembered as theirs");
+  assert.equal(/<input id="name"[^>]*required/.test(INDEX_HTML), false);
+});
+
+test("viewer page: technical numbers show only when asked for", () => {
+  assert.match(INDEX_HTML, /<div class="overlay" id="overlay"[^>]* hidden>/);
+  assert.match(INDEX_HTML, /id="statsBtn" aria-pressed="false"/);
+  assert.match(INDEX_HTML, /id="copyBtn"[^>]* hidden>/);
+});
+
+test("viewer page: full screen works on an iPhone too", () => {
+  const src = extractFunction(INDEX_HTML, "toggleFullscreen"), calls = [];
+  const run = (doc, stage, video) => vm.runInNewContext(src + "; toggleFullscreen()", { document: doc, $: (id) => id === "stage" ? stage : video });
+  run({}, { requestFullscreen: async () => calls.push("stage") }, {});
+  run({}, {}, { webkitEnterFullscreen: () => calls.push("video") });
+  run({ fullscreenElement: {}, exitFullscreen: () => calls.push("exit") }, {}, {});
+  assert.doesNotThrow(() => run({}, {}, {}));
+  assert.deepEqual(calls, ["stage", "video", "exit"]);
+});
+
+test("viewer page: the first touch brings the hidden controls back without pressing one", () => {
+  const timers = [];
+  const { $, ctx } = fakePage({ idle: null, clearTimeout() {}, setTimeout: (f) => timers.push(f) });
+  const stage = $("stage"), from = INDEX_HTML.indexOf('$("stage").onpointermove');
+  stage.classList.contains = (c) => stage.classList.set.has(c);
+  stage.addEventListener = (_, f) => { stage.click = f; };
+  vm.runInContext(extractFunction(INDEX_HTML, "wake") + INDEX_HTML.slice(from, INDEX_HTML.indexOf("\n}\n</script>", from)), ctx);
+  const tap = (pointerType, inBar = true) => {
+    let blocked = false;
+    stage.onpointerdown({ pointerType });
+    stage.click({ target: { closest: () => inBar }, stopPropagation: () => { blocked = true; }, preventDefault() {} });
+    return blocked;
+  };
+  ctx.wake(); timers.pop()();
+  assert.ok(stage.classList.set.has("idle"));
+  assert.equal(tap("touch"), true);
+  assert.equal(stage.classList.set.has("idle"), false);
+  assert.equal(tap("touch"), false, "the second one counts");
+  timers.pop()();
+  assert.equal(tap("touch", false), false, "the sound button is never hidden");
+  timers.pop()();
+  assert.equal(tap("mouse"), false);
+});
+
+test("broadcaster page: the link is copied by itself, and it says so only when it was", async () => {
+  const src = TRANSMITIR_HTML.match(/^const COPY_HINT = .*$/m)[0]
+    + extractFunction(TRANSMITIR_HTML, "showCopied") + TRANSMITIR_HTML.match(/^async function goLive[\s\S]*?^\}/m)[0];
+  for (const works of [true, false]) {
+    const copied = [];
+    const { $, ctx } = fakePage({ active: null, renderLive() {}, copyText: async (t) => { copied.push(t); return works; } });
+    vm.runInContext(src, ctx);
+    await ctx.goLive({ link: "https://x/#s=a" });
+    assert.deepEqual(copied, ["https://x/#s=a"]);
+    assert.equal(/copiado/i.test($("linkHint").textContent), works);
+  }
+});
+
+test("broadcaster page: closing the tab asks first, and staying keeps the stream", () => {
+  const handlers = {}, from = TRANSMITIR_HTML.indexOf("function askBeforeLeaving"), to = TRANSMITIR_HTML.indexOf("if (!window.isSecureContext)", from);
+  let stopped = 0, asked = 0;
+  const { $, ctx } = fakePage({ active: null, window: { addEventListener: (k, f) => (handlers[k] ??= []).push(f) } });
+  $("preview").pause = () => {};
+  vm.runInContext(TRANSMITIR_HTML.slice(from, to), ctx);
+  const fire = (k) => handlers[k].forEach((f) => f({ preventDefault: () => asked++ }));
+  fire("beforeunload");
+  assert.equal(asked, 0, "nothing to lose: no question");
+  ctx.active = { mode: "browser", ctrl: { stop: () => stopped++ } };
+  fire("beforeunload");
+  assert.deepEqual([asked, stopped], [1, 0]);
+  fire("pagehide");
+  assert.equal(stopped, 1);
+});
