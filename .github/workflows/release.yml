@@ -37,6 +37,15 @@ jobs:
             "RUSTFLAGS=-C linker=lld-link.exe -C linker-flavor=msvc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
+      # Runs while cargo builds, so the scan at the end finds Defender awake and
+      # up to date. The scan still does its own update and fails on its own.
+      - name: Start Defender signature update in the background
+        shell: pwsh
+        run: |
+          try {
+            Start-Process -FilePath "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ArgumentList '-SignatureUpdate' -WindowStyle Hidden
+          } catch { Write-Host "skipped: $($_.Exception.Message)" }
+
       # No rust-cache here: SignPath origin verification treats caches from
       # earlier (possibly unsigned) builds as a reproducibility risk. CI jobs
       # in ci.yml still use Swatinem/rust-cache.
