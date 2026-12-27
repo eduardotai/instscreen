@@ -69,6 +69,9 @@ jobs:
         with:
           shared-key: ci-windows-test
           cache-on-failure: true
+          # A pull request's cache is invisible to other branches and pushes theirs out
+          # of the 10 GB limit, so only master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Test
         run: cargo test --locked
@@ -92,11 +95,20 @@ jobs:
         with:
           shared-key: ci-windows-clippy
           cache-on-failure: true
+          # A pull request's cache is invisible to other branches and pushes theirs out
+          # of the 10 GB limit, so only master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Clippy
         run: cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
+  # Clippy and the tests share no build output, so each gets a runner and half the cache.
   linux:
+    name: linux (${{ matrix.check }})
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [clippy, test]
     runs-on: ubuntu-latest
     container: archlinux:latest
     env:
@@ -110,24 +122,32 @@ jobs:
       - name: Rust toolchain
         run: |
           # Version and components come from rust-toolchain.toml.
+          rustup set profile minimal
           rustup toolchain install
           rustup show
 
       - name: Format
+        if: matrix.check == 'clippy'
         run: cargo fmt --check
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-linux-lld
+          shared-key: ci-linux-${{ matrix.check }}
           cache-on-failure: true
+          # A pull request's cache is invisible to other branches and pushes theirs out
+          # of the 10 GB limit, so only master saves.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Clippy
+        if: matrix.check == 'clippy'
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
+        if: matrix.check == 'test'
         run: cargo test --locked
 
       - name: GTK guard
+        if: matrix.check == 'clippy'
         run: |
           out=$(cargo tree --locked -e features -i gtk --target x86_64-unknown-linux-gnu 2>&1 || true)
           echo "$out"
