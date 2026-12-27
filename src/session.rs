@@ -486,6 +486,40 @@ pub(crate) fn end_share(
     drop(http);
 }
 
+#[cfg(test)]
+impl Session {
+    /// A live share with nothing behind it (no capture, no network), for the UI tests.
+    pub(crate) fn test_live(link: &str, max_peers: usize) -> Self {
+        Self {
+            hub: Hub::new(6000, 0, max_peers, Arc::new(|| {})),
+            lan_links: vec!["http://192.168.0.2:8787/#t=chave".into()],
+            internet_link: Some(link.into()),
+            started: Instant::now(),
+            encoder_name: "teste".into(),
+            #[cfg(target_os = "linux")]
+            encoder_backend: crate::encoder::Backend::OpenH264,
+            #[cfg(target_os = "linux")]
+            encoder_soft: Arc::default(),
+            out_size: (1920, 1080),
+            last: Arc::default(),
+            stopped: Arc::default(),
+            stop_signal: Arc::default(),
+            end_reason: Arc::default(),
+            control: None,
+            http: None,
+            relay: None,
+            audio: None,
+            pipeline: Arc::default(),
+            preview: Arc::default(),
+            preview_on: Arc::default(),
+            preview_kf: Arc::default(),
+            preview_tx: Arc::default(),
+            replay: None,
+            _timer: crate::prio::HighResTimer::acquire(),
+        }
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.stopped.store(true, Relaxed);

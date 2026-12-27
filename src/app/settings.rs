@@ -25,7 +25,7 @@ impl App {
                     close = true;
                 }
 
-                let w = (rect.width() * 0.88).clamp(300.0, 420.0);
+                let w = (rect.width() - 20.0).clamp(300.0, 420.0);
                 let panel = egui::Rect::from_min_max(
                     egui::pos2(rect.right() - w, rect.top()),
                     rect.right_bottom(),
@@ -46,7 +46,7 @@ impl App {
                             })
                             .inner_margin(Margin::symmetric(16, 14))
                             .show(ui, |ui| {
-                                ui.set_min_height(panel.height() - 8.0);
+                                ui.set_height(panel.height() - 30.0); // less the frame's margins and border
                                 ui.horizontal(|ui| {
                                     ui.label(dt("Configurações", 16.0));
                                     ui.with_layout(
@@ -77,7 +77,9 @@ impl App {
                                     (SettingsTab::About, "Sobre"),
                                 ];
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                    ui.spacing_mut().button_padding.x = 6.0;
+                                    ui.spacing_mut().interact_size.y = 26.0;
                                     for (tab, label) in tabs {
                                         let on = self.settings_tab == tab;
                                         if toggle(ui, on, label, 26.0).clicked() {
@@ -119,6 +121,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(muted("Máximo de amigos", 12.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().slider_width = 110.0;
                 let r =
                     ui.add(egui::Slider::new(&mut self.cfg.max_viewers, 1..=10).show_value(true));
                 if r.changed() {
@@ -126,35 +129,7 @@ impl App {
                 }
             });
         });
-        ui.label(muted(
-            "Costuma ir bem com até 5 amigos. O limite é 10 e depende da sua internet.",
-            11.5,
-        ));
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Sua internet (upload)").size(13.0));
-            let r = ui.add(
-                egui::DragValue::new(&mut self.cfg.upload_mbps)
-                    .range(0.0..=2000.0)
-                    .speed(1.0)
-                    .suffix(" Mbps"),
-            );
-            if r.drag_stopped() || r.lost_focus() {
-                self.cfg.save();
-            }
-            if self.measuring.is_some() {
-                ui.spinner();
-                ui.label(muted("medindo…", 12.5));
-            } else if ghost(ui, "Medir", 28.0).clicked() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.measuring = Some(rx);
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ =
-                        tx.send(crate::netcheck::measure_upload_mbps().map_err(|e| e.to_string()));
-                    ctx.request_repaint();
-                });
-            }
-        });
+        caption(ui, "Costuma ir bem com até 5 amigos. O limite é 10.");
         ui.separator();
         self.capture_and_replay(ui);
         ui.separator();
@@ -174,8 +149,11 @@ impl App {
     fn settings_privacy(&mut self, ui: &mut egui::Ui) {
         ui.label(sb("PRIVACIDADE", 11.0).color(dim()));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Pedir para entrar").size(13.0));
-            ui.label(muted("Você aceita cada pessoa", 11.5).color(dim()));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(sb("Pedir para entrar", 13.0));
+                ui.label(muted("Você aceita cada pessoa", 11.5));
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if switch(ui, self.cfg.private_stream).clicked() {
                     self.cfg.private_stream = !self.cfg.private_stream;
@@ -214,8 +192,11 @@ impl App {
         ];
         for (combo, desc, active) in shortcuts {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(combo).monospace().size(12.0).color(acc_hi()));
-                ui.label(muted(desc, 12.5));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(sb(desc, 13.0));
+                    ui.label(RichText::new(combo).monospace().size(12.0).color(acc_hi()));
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(if active { "Ativo" } else { "—" })

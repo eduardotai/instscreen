@@ -154,48 +154,49 @@ impl App {
         }
     }
 
-    pub(super) fn webcam_choice(&mut self, ui: &mut egui::Ui) {
-        let sel = matches!(self.cfg.source, SourceChoice::Webcam(_));
-        let sub = if self.webcams.is_empty() {
-            "Nenhuma encontrada"
-        } else {
-            "Sua câmera"
-        };
-        if source_row(ui, sel, "Webcam", sub, Thumb::Placeholder(I_WEBCAM)).clicked() && !sel {
-            self.cfg.source =
-                SourceChoice::Webcam(self.webcams.first().map(|c| c.label()).unwrap_or_default());
+    pub(super) fn share_label(&self) -> String {
+        match self.cfg.source {
+            SourceChoice::Monitor(_) => format!("Compartilhar {}", self.source_caption().0),
+            SourceChoice::Window(_) => "Compartilhar a janela".into(),
+            SourceChoice::Webcam(_) => "Compartilhar a câmera".into(),
         }
     }
 
-    /// Only shown with more than one camera to pick from.
-    pub(super) fn webcam_combo(&mut self, ui: &mut egui::Ui, id: &str) {
+    fn webcam_list(&mut self, ui: &mut egui::Ui) {
         let SourceChoice::Webcam(name) = &mut self.cfg.source else {
             return;
         };
-        if self.webcams.len() < 2 {
-            return;
+        if self.webcams.is_empty() {
+            caption(ui, "Nenhuma câmera encontrada. Ligue uma e volte aqui.");
         }
-        ui.horizontal(|ui| {
-            ui.label(muted("Webcam", 13.0));
-            egui::ComboBox::from_id_salt(id)
-                .width(ui.available_width())
-                .selected_text(name.as_str())
-                .show_ui(ui, |ui| {
-                    for c in &self.webcams {
-                        ui.selectable_value(name, c.label(), c.label());
-                    }
-                });
-        });
+        for c in &self.webcams {
+            let label = c.label();
+            if source_row(
+                ui,
+                *name == label,
+                &label,
+                "Sua câmera",
+                Thumb::Placeholder(I_WEBCAM),
+            )
+            .clicked()
+            {
+                *name = label;
+            }
+        }
     }
 
-    /// Monitors, a window, the webcam: one row each, plus the window/camera lists.
+    /// What the chosen tab offers: the monitors, the open windows or the cameras.
     #[cfg(windows)]
-    pub(super) fn source_list(&mut self, ui: &mut egui::Ui, id: &str) {
+    pub(super) fn source_list(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let screens = matches!(self.cfg.source, SourceChoice::Monitor(_));
         for (i, m) in self.monitors.clone().iter().enumerate() {
             let Source::Monitor { w: mw, h: mh, .. } = m else {
                 continue;
             };
+            if !screens {
+                break;
+            }
             let sel = self.cfg.source == SourceChoice::Monitor(i);
             let sub = format!("{mw}×{mh}{}", if i == 0 { " · principal" } else { "" });
             let thumb = match self.thumbs.get(i).and_then(|t| t.as_ref()) {
@@ -206,46 +207,43 @@ impl App {
                 self.cfg.source = SourceChoice::Monitor(i);
             }
         }
-        let is_win = matches!(self.cfg.source, SourceChoice::Window(_));
-        if source_row(
-            ui,
-            is_win,
-            "Uma janela",
-            "Só o jogo ou um app",
-            Thumb::Placeholder(I_WINDOW),
-        )
-        .clicked()
-            && !is_win
-        {
-            self.cfg.source =
-                SourceChoice::Window(self.windows.first().map(|w| w.label()).unwrap_or_default());
-        }
         if let SourceChoice::Window(title) = &mut self.cfg.source {
-            ui.add_space(4.0);
-            egui::ComboBox::from_id_salt((id, "win"))
-                .width(ui.available_width())
-                .truncate()
-                .selected_text(title.as_str())
-                .show_ui(ui, |ui| {
-                    for wnd in &self.windows {
-                        ui.selectable_value(title, wnd.label(), wnd.label());
-                    }
-                });
-            ui.add_space(4.0);
+            if self.windows.is_empty() {
+                caption(
+                    ui,
+                    "Nenhuma janela aberta. Abra o jogo ou o app e volte aqui.",
+                );
+            }
+            for w in &self.windows {
+                let label = w.label();
+                let row = source_row(
+                    ui,
+                    *title == label,
+                    &label,
+                    "Só esta janela aparece para os amigos",
+                    Thumb::Placeholder(I_WINDOW),
+                );
+                if row.clicked() {
+                    *title = label;
+                }
+            }
         }
-        self.webcam_choice(ui);
-        self.webcam_combo(ui, id);
+        self.webcam_list(ui);
         self.sync_audio_for_source();
     }
 
     /// Linux: monitors (Hyprland connectors), "one window" (system picker) and the webcam.
     #[cfg(target_os = "linux")]
-    pub(super) fn source_list(&mut self, ui: &mut egui::Ui, id: &str) {
+    pub(super) fn source_list(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let screens = matches!(self.cfg.source, SourceChoice::Monitor(_));
         for (i, m) in self.monitors.clone().iter().enumerate() {
             let Source::Monitor { name, w, h, .. } = m else {
                 continue;
             };
+            if !screens {
+                break;
+            }
             let sel = self.cfg.source == SourceChoice::Monitor(i);
             let (title, mut sub) = if *w == 0 {
                 (
@@ -266,18 +264,16 @@ impl App {
                 self.cfg.source = SourceChoice::Monitor(i);
             }
         }
-        let is_win = matches!(self.cfg.source, SourceChoice::Window(_));
-        let win = crate::capture::portal_window_source();
-        let sub = if crate::capture::has_saved_selection(&self.cfg, &win) {
-            "Só o jogo ou um app · escolha salva"
-        } else {
-            "Só o jogo ou um app · escolha ao iniciar"
-        };
-        if source_row(ui, is_win, "Uma janela", sub, Thumb::Placeholder(I_WINDOW)).clicked() {
-            self.cfg.source = SourceChoice::Window("portal".into());
+        if matches!(self.cfg.source, SourceChoice::Window(_)) {
+            let win = crate::capture::portal_window_source();
+            let sub = if crate::capture::has_saved_selection(&self.cfg, &win) {
+                "Só o jogo ou um app · escolha salva"
+            } else {
+                "Só o jogo ou um app · escolha ao iniciar"
+            };
+            source_row(ui, true, "Uma janela", sub, Thumb::Placeholder(I_WINDOW));
         }
-        self.webcam_choice(ui);
-        self.webcam_combo(ui, id);
+        self.webcam_list(ui);
         let saved =
             !self.cfg.screencast_tokens.is_empty() || self.cfg.screencast_window_token.is_some();
         if saved {
@@ -481,13 +477,11 @@ impl App {
         if self.cfg.upload_mbps > 0.0 {
             let max = self.cfg.max_viewers;
             let fits = (((self.cfg.upload_mbps * 0.7) / per).floor() as usize).min(max);
-            ui.horizontal(|ui| {
-                slots(ui, fits, max);
-                ui.label(muted(
-                    format!("Sua internet aguenta {fits} de {max} amigos nesta qualidade"),
-                    12.5,
-                ));
-            });
+            slots(ui, fits, max);
+            caption(
+                ui,
+                &format!("Sua internet aguenta {fits} de {max} amigos nesta qualidade."),
+            );
         } else {
             ui.label(muted(
                 "Clique em Medir para saber quantos amigos sua internet aguenta.",
@@ -508,8 +502,9 @@ impl App {
                 s.set_cursor(self.cfg.cursor);
             }
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Replay").size(13.0));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(muted("Replay: guardar os últimos segundos", 12.5));
             let mut rsel = match self.cfg.replay_secs {
                 0 => 0,
                 1..=45 => 1,
@@ -681,11 +676,11 @@ impl App {
                 if !live
                     && ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(format!("{I_EYE}  Assistir um link"))
-                                    .size(11.5)
-                                    .color(mut_()),
-                            )
+                            egui::Button::new(rich(
+                                &format!("{I_EYE}  Assistir um link"),
+                                12.5,
+                                mut_(),
+                            ))
                             .frame(false),
                         )
                         .clicked()
@@ -695,16 +690,11 @@ impl App {
                 if live {
                     let r = ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(format!("{I_LOCK}  Protegido"))
-                                    .size(11.0)
-                                    .color(ok())
-                                    .strong(),
-                            )
-                            .fill(Color32::from_rgba_unmultiplied(79, 214, 156, 28))
-                            .stroke(Stroke::NONE)
-                            .corner_radius(24)
-                            .min_size(vec2(0.0, 22.0)),
+                            egui::Button::new(rich(&format!("{I_LOCK}  Protegido"), 11.0, ok()))
+                                .fill(Color32::from_rgba_unmultiplied(79, 214, 156, 28))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(24)
+                                .min_size(vec2(0.0, 22.0)),
                         )
                         .on_hover_text("Quem vê o quê");
                     if r.clicked() {
@@ -747,13 +737,7 @@ impl App {
                             .corner_radius(18)
                             .inner_margin(Margin::symmetric(14, 12))
                             .show(ui, |ui| {
-                                ui.set_min_height(sheet.height() - 8.0);
-                                ui.vertical_centered(|ui| {
-                                    let (r, _) =
-                                        ui.allocate_exact_size(vec2(36.0, 4.0), Sense::hover());
-                                    ui.painter().rect_filled(r, 4, s3());
-                                });
-                                ui.add_space(8.0);
+                                ui.set_height(sheet.height() - 26.0); // less the frame's margins and border
                                 ui.label(dt("O que você quer mostrar?", 15.0));
                                 ui.add_space(6.0);
                                 let mut tab = match &self.cfg.source {
@@ -785,47 +769,41 @@ impl App {
                                     _ => {}
                                 }
                                 ui.add_space(8.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("foco-src")
-                                    .max_height(sheet.height() - 220.0)
+                                // The sound and the buttons keep their place; a long list scrolls.
+                                egui::Panel::bottom("source_actions")
+                                    .show_separator_line(false)
+                                    .frame(egui::Frame::new())
                                     .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        self.source_list(ui, "sheet");
-                                    });
-                                ui.add_space(8.0);
-                                egui::Frame::new()
-                                    .fill(s2())
-                                    .stroke(Stroke::new(1.0, line()))
-                                    .corner_radius(10)
-                                    .inner_margin(Margin::symmetric(12, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        self.audio_picker(ui);
+                                        ui.spacing_mut().item_spacing.y = 6.0;
                                         ui.separator();
+                                        ui.label(sb("Som", 13.0));
+                                        self.audio_picker(ui);
                                         if ui
                                             .checkbox(&mut self.cfg.cursor, "Mostrar o mouse")
                                             .changed()
                                         {
                                             self.cfg.save();
                                         }
+                                        ui.horizontal(|ui| {
+                                            if ghost(ui, "Cancelar", 44.0).clicked() {
+                                                close = true;
+                                            }
+                                            let label = if self.starting.pending() {
+                                                "Iniciando…".into()
+                                            } else if self.share_pending() {
+                                                "Escolha na janela do sistema…".into()
+                                            } else {
+                                                format!("{I_BROADCAST}  {}", self.share_label())
+                                            };
+                                            if primary(ui, &label).clicked() {
+                                                start = true;
+                                            }
+                                        });
                                     });
-                                ui.add_space(10.0);
-                                let (title, _) = self.source_caption();
-                                ui.horizontal(|ui| {
-                                    if ghost(ui, "Cancelar", 40.0).clicked() {
-                                        close = true;
-                                    }
-                                    let label = if self.starting.pending() {
-                                        "Iniciando…".into()
-                                    } else if self.share_pending() {
-                                        "Escolha a tela na janela do sistema…".into()
-                                    } else {
-                                        format!("{I_BROADCAST}  Compartilhar {title}")
-                                    };
-                                    if primary(ui, &label).clicked() {
-                                        start = true;
-                                    }
-                                });
+                                egui::ScrollArea::vertical()
+                                    .id_salt("foco-src")
+                                    .auto_shrink(false)
+                                    .show(ui, |ui| self.source_list(ui));
                             });
                     },
                 );
@@ -856,7 +834,7 @@ impl App {
                 {
                     close = true;
                 }
-                let w = (screen.width() * 0.84).clamp(280.0, 380.0);
+                let w = (screen.width() - 24.0).min(380.0);
                 let panel = egui::Rect::from_min_size(
                     egui::pos2(screen.right() - w - 12.0, screen.top() + 34.0),
                     vec2(w, 320.0),
@@ -872,7 +850,7 @@ impl App {
                             .corner_radius(16)
                             .inner_margin(Margin::symmetric(16, 16))
                             .show(ui, |ui| {
-                                ui.set_width(w - 8.0);
+                                ui.set_width(w - 34.0); // less the frame's margins and border
                                 ui.horizontal(|ui| {
                                     ui.label(icon(I_LOCK, 16.0, ok()));
                                     ui.vertical(|ui| {
@@ -917,13 +895,10 @@ impl App {
                                     ui.add_space(6.0);
                                 }
                                 ui.separator();
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(muted(
-                                            "Quem tem o link consegue assistir. Cuide dele como uma senha.",
-                                            10.5,
-                                        ))
-                                        .wrap(),
+                                ui.vertical(|ui| {
+                                    caption(
+                                        ui,
+                                        "Quem tem o link consegue assistir. Cuide dele como uma senha.",
                                     );
                                     if ghost(ui, "Novo link", 28.0)
                                         .on_hover_text(
@@ -948,86 +923,64 @@ impl App {
     }
 
     pub(super) fn ready(&mut self, ui: &mut egui::Ui) {
+        let height = ui.available_height() - 28.0;
+        egui::ScrollArea::vertical()
+            .id_salt("ready")
+            .auto_shrink(false)
+            .show(ui, |ui| self.ready_body(ui, height));
+    }
+
+    fn ready_body(&mut self, ui: &mut egui::Ui, height: f32) {
         let pending = self.share_pending();
         egui::Frame::new()
             .inner_margin(Margin::symmetric(18, 14))
             .show(ui, |ui| {
-                ui.set_min_height(ui.available_height());
+                let top = ui.cursor().top();
                 self.foco_topbar(ui, false);
                 ui.add_space(8.0);
-                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                    ui.add_space((ui.available_height() * 0.12).min(48.0));
+                // The cards and hints under the button need about 330 points; it takes what is left.
+                let room = height - (ui.cursor().top() - top) - 280.0;
+                let size = (room * 0.8).clamp(150.0, 200.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(((room - size) * 0.5).clamp(0.0, 48.0));
                     let starting = self.starting.pending();
-                    let btn = share_button(ui, starting)
+                    let btn = share_button(ui, starting, size)
                         .on_hover_text("Ctrl + Shift + L inicia, copia o link e para");
                     if btn.clicked() {
                         self.begin_share_ui(ui.ctx());
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     let (title, sub) = self.source_caption();
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(icon(I_MONITOR, 13.0, acc_hi()));
-                        ui.label(sb(&title, 12.0));
-                        ui.label(muted(&sub, 11.0));
-                        let trocar_id = ui.next_auto_id();
-                        let trocar_h = ui.ctx().animate_bool_with_time(
-                            trocar_id.with("hov"),
-                            ui.ctx()
-                                .read_response(trocar_id)
-                                .is_some_and(|r| r.hovered()),
-                            0.12,
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Trocar").size(10.5).color(mix(
-                                    acc_hi(),
-                                    ink(),
-                                    0.2 * trocar_h,
-                                )))
-                                .fill(Color32::from_rgba_unmultiplied(
-                                    245,
-                                    178,
-                                    61,
-                                    28 + (40.0 * trocar_h) as u8,
-                                ))
-                                .stroke(Stroke::NONE)
-                                .corner_radius(24)
-                                .min_size(vec2(0.0, 22.0)),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            let ctx = ui.ctx().clone();
-                            self.refresh_sources(&ctx);
-                            self.overlay = super::Overlay::Source;
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        keys_hint(ui, &["Ctrl", "Shift", "L"]);
-                        ui.label(muted(
-                            if starting {
-                                "cancela"
-                            } else if pending {
-                                "escolha a tela na janela do sistema…"
-                            } else {
-                                "inicia e copia o link"
-                            },
-                            10.5,
-                        ));
-                    });
+                    let glyph = match self.cfg.source {
+                        SourceChoice::Monitor(_) => I_MONITOR,
+                        SourceChoice::Window(_) => I_WINDOW,
+                        SourceChoice::Webcam(_) => I_WEBCAM,
+                    };
+                    let source = format!("{glyph}  {title} · {sub}");
+                    ui.add(egui::Label::new(rich(&source, 13.0, tx())).truncate());
+                    if ghost(ui, "Trocar", 28.0)
+                        .on_hover_text("Escolher outra tela, janela ou câmera, e o som")
+                        .clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.refresh_sources(&ctx);
+                        self.overlay = super::Overlay::Source;
+                    }
                     if starting {
-                        ui.add_space(6.0);
                         if ghost(ui, "Cancelar", 32.0).clicked() {
                             self.cancel_start();
                         }
+                    } else if pending {
+                        caption(ui, "Escolha a tela na janela do sistema…");
+                    } else {
+                        caption(ui, "Começa a transmitir e já copia o link");
                     }
                 });
-                ui.add_space(16.0);
+                ui.add_space(8.0);
                 let audio = self.audio_summary();
                 let quality = self.quality_summary();
                 let access = self.access_summary().to_string();
+                ui.spacing_mut().item_spacing.y = 8.0;
                 for (glyph, label, value, settings) in [
                     ("\u{E767}", "Som", audio.as_str(), false),
                     (I_BOLT, "Qualidade", quality.as_str(), true),
@@ -1052,7 +1005,7 @@ impl App {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(icon("\u{E70D}", 12.0, dim()));
-                                        ui.label(sb(value, 12.0));
+                                        ui.add(egui::Label::new(sb(value, 12.0)).truncate());
                                     },
                                 );
                             });
@@ -1074,7 +1027,6 @@ impl App {
                             self.overlay = super::Overlay::Source;
                         }
                     }
-                    ui.add_space(6.0);
                 }
             });
     }
@@ -1278,15 +1230,6 @@ impl App {
                                 .inner_margin(Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(redact(link))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(mut_()),
-                                            )
-                                            .truncate(),
-                                        );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
@@ -1301,6 +1244,20 @@ impl App {
                                                 {
                                                     self.qr_open = !self.qr_open;
                                                 }
+                                                ui.with_layout(
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(redact(link))
+                                                                    .monospace()
+                                                                    .size(11.5)
+                                                                    .color(mut_()),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
                                             },
                                         );
                                     });
