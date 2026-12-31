@@ -642,6 +642,74 @@ test("viewer waits for packets the relay sends again when they take longer than 
   assert.match(extractFunction(INDEX_HTML, "startStats"), /waitForResends\(v, rtt\);/);
 });
 
+test("viewer leaves the video buffer to a relay that sets it, and keeps its own otherwise", async () => {
+  const ext = "a=extmap:5 http://www.webrtc.org/experiments/rtp-hdrext/playout-delay\r\n";
+  const join = async (offer, answer) => {
+    const video = { track: { kind: "video" }, jitterBufferTarget: 200 };
+    const audio = { track: { kind: "audio" }, jitterBufferTarget: 200 };
+    const ctx = vm.createContext({
+      $: () => ({}), show: () => {}, supportsSframe: () => true, relayFail: e => { throw e; },
+      SCREEN: "", report: () => {}, play: () => {},
+      ROOM: "r", TOKEN: "t", VIEWER_ID: "v", CUSTOM_BROKER: "", SIGNAL_URL: "", SIGNAL: "", diag: {},
+      MediaStream: class { addTrack() {} }, waitGathering: async () => {},
+      startStats: () => ctx.pc.getReceivers().forEach(ctx.tuneReceiverLatency),
+      setTimeout: () => 1, clearTimeout: () => {}, restarting: () => false,
+      RTCPeerConnection: class {
+        connectionState = "connected"; localDescription = { type: "answer", sdp: "m=video 9 UDP/TLS/RTP/SAVPF 102\r\n" + answer };
+        getReceivers() { return [video, audio]; }
+        async setRemoteDescription() { for (const r of [video, audio]) this.ontrack({ receiver: r, track: r.track }); }
+        async createAnswer() {} async setLocalDescription() {}
+      },
+    });
+    ctx.window = { instscreenSfu: {}, instscreenE2ee: { sframeRtcConfig: () => ({}), e2eeWorker: () => ({}), attachReceiverE2ee() {} },
+      relaySignal: async () => ({ ok: true }) };
+    vm.runInContext("var pc, viaRelay, sfuWorker, relayWatch, giveUpTimer, discTimer, statTimer, resendWait = 0;"
+      + extractFunction(INDEX_HTML, "tuneReceiverLatency") + extractFunction(INDEX_HTML, "attachRemoteTrack")
+      + "\nasync " + extractFunction(INDEX_HTML, "connectSfu"), ctx);
+    await ctx.connectSfu("Ana", { sessionId: "s", sessionDescription: { type: "offer", sdp: offer } });
+    assert.equal(ctx.diag.playout, ctx.relayWatch.playout);
+    const tune = () => { ctx.startStats(); return [video.jitterBufferTarget, audio.jitterBufferTarget]; };
+    return { ctx, now: [video.jitterBufferTarget, audio.jitterBufferTarget], tune };
+  };
+
+  const paced = await join(ext, ext);
+  assert.deepEqual(paced.now, [0, 40]);
+  paced.ctx.resendWait = 210;
+  assert.deepEqual(paced.tune(), [0, 210], "the relay raises the video buffer itself; audio follows");
+  paced.ctx.viaRelay = false;
+  assert.deepEqual(paced.tune(), [30, 40], "a direct connection afterwards is untouched");
+
+  assert.deepEqual((await join("", "")).now, [50, 50], "relay without the extension");
+  assert.deepEqual((await join(ext, "")).now, [50, 50], "browser that refused the extension");
+  assert.deepEqual((await join(ext, ext.replace("\r\n", "-other\r\n"))).now, [50, 50]);
+});
+
+test("viewer stats show the buffer of the last second", async () => {
+  let tick, stats;
+  const ctx = vm.createContext({
+    $: () => ({}), performance: { now: () => 1000 }, setInterval: f => { tick = f; return 1; },
+    pc: { getReceivers: () => [], getStats: async () => new Map(stats.map((s, i) => [i, s])) },
+    viaRelay: false, relayWatch: null, diag: {},
+  });
+  vm.runInContext("var prev, last = {}, hist = [], statTimer;" + INDEX_HTML.match(/^let resends = .*$/m)[0]
+    + ["tuneReceiverLatency", "waitForResends", "startStats", "summary"].map(f => extractFunction(INDEX_HTML, f)).join("\n"), ctx);
+  const second = async (n, held, aimed) => {
+    stats = [{ type: "inbound-rtp", kind: "video", bytesReceived: 0, packetsLost: 0, packetsReceived: 1, nackCount: 3, pliCount: 1,
+      jitterBufferEmittedCount: n, jitterBufferDelay: held, jitterBufferTargetDelay: aimed },
+    { type: "candidate-pair", nominated: true, state: "succeeded", currentRoundTripTime: 0.02 }];
+    await tick();
+    return [ctx.last.buffer_ms, ctx.last.buffer_target_ms, ctx.last.latency_est_ms];
+  };
+  ctx.startStats();
+  assert.deepEqual(await second(0, 0, 0), [0, 0, 10]);
+  assert.deepEqual(await second(100, 20, 20), [200, 200, 210]);
+  assert.deepEqual(await second(200, 21, 22), [10, 20, 20], "not the average since the start");
+  assert.deepEqual(await second(200, 21, 22), [105, 110, 115], "no new frames");
+  assert.equal(ctx.last.resends, 3);
+  assert.equal(ctx.last.keyframe_asks, 1);
+  assert.equal(ctx.summary().avg_buffer_ms, 78.8);
+});
+
 // =============================================================================
 // 6. web/servidor.html: sunset page (Servidor feature removed)
 // =============================================================================

@@ -51,6 +51,7 @@ func main() {
 		"app", cfg.AppID,
 		"public_ip", cfg.PublicIP,
 		"ice_lite", cfg.ICELite,
+		"playout_delay", cfg.PlayoutDelay,
 		"version", version,
 	)
 

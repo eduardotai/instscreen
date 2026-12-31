@@ -147,6 +147,7 @@ func (s *Session) onTrack(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiv
 
 func (s *Session) readPublisherRTP(pub *Publication, remote *webrtc.TrackRemote) {
 	buf := make([]byte, 1600)
+	watchLoss := s.engine.playout != nil && remote.Kind() == webrtc.RTPCodecTypeVideo
 	for {
 		if s.ctx.Err() != nil {
 			return
@@ -154,6 +155,9 @@ func (s *Session) readPublisherRTP(pub *Publication, remote *webrtc.TrackRemote)
 		n, _, err := remote.Read(buf)
 		if err != nil {
 			return
+		}
+		if watchLoss {
+			pub.loss.observe(buf[:n], time.Now)
 		}
 		// TrackLocalStaticRTP.Write unmarshals synchronously, and pion's NACK responder
 		// (PacketFactoryCopy) and SRTP writers copy before Write returns, so buf[:n] can
@@ -328,7 +332,19 @@ func (s *Session) addRemote(tracks []TrackObject) (TracksResponse, error) {
 			out = append(out, item)
 			continue
 		}
-		go s.readSubscriberRTCP(pub, sender)
+		var linked uint32
+		if hub := s.engine.playout; hub != nil && local.Kind() == webrtc.RTPCodecTypeVideo {
+			if enc := sender.GetParameters().Encodings; len(enc) > 0 {
+				linked = uint32(enc[0].SSRC)
+				hub.link(linked, &pub.loss)
+			}
+		}
+		go func() {
+			s.readSubscriberRTCP(pub, sender)
+			if linked != 0 {
+				s.engine.playout.unlink(linked)
+			}
+		}()
 		pub.requestKeyframe()
 		added++
 		out = append(out, item)
