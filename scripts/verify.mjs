@@ -68,7 +68,7 @@ const steps = {
     ...(fs.existsSync(path.join(ROOT, "worker/node_modules")) ? [] : [["worker install", () => run(WIN ? "npm.cmd" : "npm", ["--prefix", "worker", "ci", "--no-audit", "--no-fund"])]]),
     ["worker tests", () => run(WIN ? "npm.cmd" : "npm", ["--prefix", "worker", "test"])],
   ],
-  sfu: [["sfu tests", () => run("go", ["test", "-count=1", "-timeout", "120s", "-C", "sfu", "./..."])]],
+  sfu: [["sfu tests", () => run("go", ["test", "-C", "sfu", "-count=1", "-timeout", "120s", "./..."])]],
   rust: [
     ["Windows/Linux twins", async () => twins()],
     ["cargo fmt", () => cargo("fmt", "--check")],
