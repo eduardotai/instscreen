@@ -961,11 +961,15 @@ function mintedFromRelay(res) {
 // and forces video render_immediately (freezes on minor jitter or NACK/RTX). Direct P2P uses
 // 40 ms audio / 30 ms video; the 2-hop SFU relay uses 50 ms so single-packet NACK/RTX recovers
 // cleanly inside the buffer without adding latency past A/V sync.
+// A relay that sets the video buffer itself (playout delay, see connectSfu) needs no floor here: any
+// minimum above 0 keeps Chromium from showing frames at once. Audio keeps its cushion.
 function tuneReceiverLatency(receiver) {
   if (!receiver) return;
   const isAudio = receiver.track && receiver.track.kind === "audio";
   const relay = typeof viaRelay !== "undefined" && viaRelay;
-  const targetMs = relay ? Math.max(50, resendWait) : (isAudio ? 40 : 30);
+  const paced = relay && typeof relayWatch !== "undefined" && relayWatch && relayWatch.playout;
+  const targetMs = paced ? (isAudio ? Math.max(40, resendWait) : 0)
+    : relay ? Math.max(50, resendWait) : (isAudio ? 40 : 30);
   const hintSec = targetMs / 1000;
   try {
     if ("jitterBufferTarget" in receiver) {
@@ -979,6 +983,7 @@ function tuneReceiverLatency(receiver) {
 // A lost packet that the relay sends again arrives a round trip later. When that is longer than the
 // buffer waits, every loss freezes the picture: then wait long enough, until 20 s pass without a resend.
 // Single readings of the round trip can be far too high, so the lowest of the last seconds counts.
+// When the relay sets the video buffer it applies this same rule there, and this one is left for audio.
 function waitForResends(v, rtt) {
   const n = (v && v.nackCount) || 0, far = Math.min(rtt, ...hist.slice(-6).map(x => x.rtt_ms));
   if (n > resends && far > 100 && hist.length >= 6) {
@@ -1141,6 +1146,9 @@ async function connectSfu(name, mintedFromHost) {
     await pc.setRemoteDescription(minted.sessionDescription);
     const ans = await pc.createAnswer();
     await pc.setLocalDescription(ans);
+    // The answer keeps the extension only if the relay offered it and this browser knows it.
+    if (pc === cur) relayWatch.playout = diag.playout = /^a=extmap:\d+\S* http:\/\/www\.webrtc\.org\/experiments\/rtp-hdrext\/playout-delay\s*$/m
+      .test((pc.localDescription && pc.localDescription.sdp) || "");
     // The relay says goodbye when the stream restarts (someone was removed). Chrome only shows it here.
     const dtls = pc.getReceivers()[0]?.transport;
     dtls?.addEventListener("statechange", () => {
@@ -1317,7 +1325,11 @@ function startStats() {
     const kbps = prev && v ? (v.bytesReceived - prev.bytes) * 8 / (now - prev.t) : 0;
     const rtt = pair && pair.currentRoundTripTime != null ? pair.currentRoundTripTime * 1000 : null;
     waitForResends(v, rtt);
-    const jb = v && v.jitterBufferEmittedCount ? v.jitterBufferDelay / v.jitterBufferEmittedCount * 1000 : 0;
+    // Over the last second: an average since the start hides that the buffer changed.
+    const emitted = v ? v.jitterBufferEmittedCount || 0 : 0, held = v ? v.jitterBufferDelay || 0 : 0;
+    const aimed = v ? v.jitterBufferTargetDelay || 0 : 0, fresh = prev && emitted > prev.emitted ? emitted - prev.emitted : 0;
+    const jb = fresh ? (held - prev.held) / fresh * 1000 : emitted ? held / emitted * 1000 : 0;
+    const jbTarget = fresh ? (aimed - prev.aimed) / fresh * 1000 : emitted ? aimed / emitted * 1000 : 0;
     const dec = v && v.framesDecoded ? v.totalDecodeTime / v.framesDecoded * 1000 : 0;
     const lost = v ? v.packetsLost / Math.max(1, v.packetsLost + v.packetsReceived) * 100 : 0;
     const conceal = a && a.totalSamplesReceived ? a.concealedSamples / a.totalSamplesReceived * 100 : null;
@@ -1333,10 +1345,12 @@ function startStats() {
       t: new Date().toISOString(), w: v && v.frameWidth, h: v && v.frameHeight, fps: v && v.framesPerSecond,
       kbps: Math.round(kbps), codec: codec && codec.mimeType, rtt_ms: rtt && Math.round(rtt),
       latency_est_ms: rtt != null ? Math.round(rtt / 2 + jb + dec) : null,
+      buffer_ms: Math.round(jb), buffer_target_ms: Math.round(jbTarget),
+      resends: v ? v.nackCount || 0 : 0, keyframe_asks: v ? v.pliCount || 0 : 0,
       loss_pct: +lost.toFixed(2), freezes: v ? v.freezeCount || 0 : 0, audio_concealed_pct: conceal != null ? +conceal.toFixed(2) : null,
     };
     hist.push(last); if (hist.length > 3600) hist.shift();
-    prev = { bytes: v ? v.bytesReceived : 0, t: now };
+    prev = { bytes: v ? v.bytesReceived : 0, t: now, emitted, held, aimed };
     if (viaRelay && relayWatch) {
       const verdict = relayTick(relayWatch, prev.bytes, v ? v.framesDecoded || 0 : 0);
       // Connected to the relay is not enough: it counts once a picture we can read arrives.
@@ -1356,7 +1370,7 @@ function summary() {
   const n = hist.length || 1, avg = k => +(hist.reduce((s, x) => s + (x[k] || 0), 0) / n).toFixed(1);
   const mins = n / 60;
   return { app: "instscreen-viewer", diag, seconds: hist.length, avg_fps: avg("fps"), avg_kbps: avg("kbps"),
-           avg_latency_est_ms: avg("latency_est_ms"), avg_rtt_ms: avg("rtt_ms"),
+           avg_latency_est_ms: avg("latency_est_ms"), avg_buffer_ms: avg("buffer_ms"), avg_rtt_ms: avg("rtt_ms"),
            freezes_per_min: +((last.freezes || 0) / Math.max(mins, 1 / 60)).toFixed(2), last };
 }
 

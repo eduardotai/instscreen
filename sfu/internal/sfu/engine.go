@@ -31,6 +31,8 @@ type Engine struct {
 	mux ice.UDPMux
 	// One API per session: the ICE settings hold state of that session.
 	newAPI func() *webrtc.API
+	// nil when PLAYOUT_DELAY is off.
+	playout *playoutHub
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -57,7 +59,11 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 		return nil, fmt.Errorf("codecs: %w", err)
 	}
 	ir := &interceptor.Registry{}
-	if err := registerInterceptors(media, ir); err != nil {
+	var playout *playoutHub
+	if cfg.PlayoutDelay {
+		playout = newPlayoutHub()
+	}
+	if err := registerInterceptors(media, ir, playout); err != nil {
 		return nil, fmt.Errorf("interceptors: %w", err)
 	}
 
@@ -77,6 +83,7 @@ func New(cfg config.Config, log *slog.Logger) (*Engine, error) {
 	e := &Engine{
 		cfg:      cfg,
 		log:      log,
+		playout:  playout,
 		sessions: make(map[string]*Session),
 		pubs:     make(map[pubKey]*Publication),
 		final:    make(map[string]uint64),
@@ -309,7 +316,7 @@ func newID() string {
 // registerInterceptors is webrtc.RegisterDefaultInterceptors with a fast 10 ms NACK tick (vs
 // pion's 100 ms default) and 2048-packet history buffers so single-packet losses on the host->SFU
 // leg recover inside the viewer's jitter buffer instead of stalling into a PLI freeze.
-func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry) error {
+func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry, playout *playoutHub) error {
 	generator, err := nack.NewGeneratorInterceptor(
 		nack.GeneratorInterval(10*time.Millisecond),
 		nack.GeneratorMaxNacksPerPacket(30),
@@ -332,7 +339,16 @@ func registerInterceptors(m *webrtc.MediaEngine, ir *interceptor.Registry) error
 	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
 		return err
 	}
-	return webrtc.ConfigureTWCCSender(m, ir)
+	if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
+		return err
+	}
+	if playout == nil {
+		return nil
+	}
+	ir.Add(playout) // after the NACK responder, so resent packets carry it too
+	// Only towards viewers: the SFU writes the value itself.
+	return m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI},
+		webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionSendonly)
 }
 
 func registerCodecs(m *webrtc.MediaEngine) error {

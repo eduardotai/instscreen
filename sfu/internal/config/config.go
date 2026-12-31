@@ -33,6 +33,8 @@ type Config struct {
 
 	ICELite         bool
 	IncludeLoopback bool
+	// PlayoutDelay lets the SFU set each browser viewer's video buffer.
+	PlayoutDelay bool
 	IdleTimeout     time.Duration
 	SessionTTL      time.Duration
 	// ConnectTimeout closes a session whose ICE never connected (0 = off).
@@ -50,6 +52,7 @@ type Config struct {
 //	UDP_PORT_MIN/MAX     default 50000–50999
 //	UDP_MUX_PORT         if set, multiplex all ICE on this UDP port
 //	ICE_LITE             default true
+//	PLAYOUT_DELAY        default true (adaptive video buffer per browser viewer)
 //	IDLE_TIMEOUT         default 60s (ICE disconnected → close)
 //	SESSION_TTL          default 12h (hard cap)
 //	CONNECT_TIMEOUT      default 60s (ICE never connected → close)
@@ -63,6 +66,7 @@ func FromEnv() (Config, error) {
 		UDPPortMax:      DefaultUDPMax,
 		ICELite:         envBool("ICE_LITE", true),
 		IncludeLoopback: envBool("INCLUDE_LOOPBACK", false),
+		PlayoutDelay:    envBool("PLAYOUT_DELAY", true),
 		IdleTimeout:     envDuration("IDLE_TIMEOUT", DefaultIdle),
 		SessionTTL:      envDuration("SESSION_TTL", DefaultTTL),
 		ConnectTimeout:  envDuration("CONNECT_TIMEOUT", DefaultConnect),

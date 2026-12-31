@@ -22,12 +22,18 @@ const (
 
 func testEngine(t *testing.T) (*sfu.Engine, *httptest.Server) {
 	t.Helper()
+	return testEngineWith(t, true)
+}
+
+func testEngineWith(t *testing.T, playoutDelay bool) (*sfu.Engine, *httptest.Server) {
+	t.Helper()
 	cfg := config.Config{
 		AppID:           testApp,
 		AppSecret:       testSecret,
 		ListenAddr:      "127.0.0.1:0",
 		ICELite:         true,
 		IncludeLoopback: true,
+		PlayoutDelay:    playoutDelay,
 		IdleTimeout:     3 * time.Second,
 		SessionTTL:      time.Minute,
 		GatherTimeout:   3 * time.Second,

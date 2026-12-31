@@ -48,6 +48,21 @@ func TestFromEnvDefaultsAndAliases(t *testing.T) {
 	}
 }
 
+func TestPlayoutDelaySwitch(t *testing.T) {
+	t.Setenv("SFU_APP_ID", "a")
+	t.Setenv("SFU_APP_SECRET", "s")
+	for v, want := range map[string]bool{"": true, "true": true, "false": false, "0": false} {
+		t.Setenv("PLAYOUT_DELAY", v)
+		cfg, err := FromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.PlayoutDelay != want {
+			t.Fatalf("PLAYOUT_DELAY=%q: %v, want %v", v, cfg.PlayoutDelay, want)
+		}
+	}
+}
+
 func TestUDPMuxAndPortOrder(t *testing.T) {
 	t.Setenv("SFU_APP_ID", "a")
 	t.Setenv("SFU_APP_SECRET", "s")

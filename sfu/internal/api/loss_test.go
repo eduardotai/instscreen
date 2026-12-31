@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -166,5 +167,37 @@ func TestLostPublisherPacketsAreRecovered(t *testing.T) {
 	}
 	if missing > 0 {
 		t.Fatalf("%d of %d packets never reached the viewer", missing, last-first+1)
+	}
+}
+
+func TestPlayoutDelayGrowsForTheViewerThatLost(t *testing.T) {
+	_, srv := testEngine(t)
+	h := newPlayoutHost(t, srv.URL)
+	lossy, clean := h.watch(true), h.watch(true)
+	p := lossy.packet()
+	if err := lossy.pc.WriteRTCP([]rtcp.Packet{&rtcp.TransportLayerNack{
+		SenderSSRC: 1, MediaSSRC: p.SSRC, Nacks: rtcp.NackPairsFromSequenceNumbers([]uint16{p.SequenceNumber}),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	h.until("a longer buffer", func() bool { lo, _ := lossy.limits(); return lo >= 50 })
+	if lo, hi := lossy.limits(); hi != lo+100 {
+		t.Fatalf("recovering: %d-%d", lo, hi)
+	}
+	for range 5 {
+		h.send()
+	}
+	if lo, hi := clean.limits(); lo != 0 || hi != 20 {
+		t.Fatalf("the other viewer got %d-%d", lo, hi)
+	}
+}
+
+func TestPlayoutDelayGrowsForAllWhenThePublisherLoses(t *testing.T) {
+	_, srv := testEngine(t)
+	h := newPlayoutHost(t, srv.URL)
+	a, b := h.watch(true), h.watch(true)
+	h.seq++ // never sent
+	for _, v := range []*playoutViewer{a, b} {
+		h.until("a longer buffer", func() bool { lo, hi := v.limits(); return lo == 50 && hi == 150 })
 	}
 }

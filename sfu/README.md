@@ -95,6 +95,7 @@ Health (no auth): `GET https://rele.instscreen.com.br/health` → `{"ok":true,"s
 | `UDP_PORT_MIN` / `UDP_PORT_MAX` | `50000` / `50999` | Ephemeral ICE UDP range |
 | `UDP_MUX_PORT` | unset | If set, all ICE shares this one UDP port |
 | `ICE_LITE` | `true` | ICE-Lite (clients do full ICE) |
+| `PLAYOUT_DELAY` | `true` | Set each browser viewer's video buffer (see below). `false` turns it off |
 | `INCLUDE_LOOPBACK` | `false` | Advertise `127.0.0.1` (tests only) |
 | `IDLE_TIMEOUT` | `60s` | Close after ICE disconnected |
 | `CONNECT_TIMEOUT` | `60s` | Close if ICE never connects |
@@ -102,6 +103,19 @@ Health (no auth): `GET https://rele.instscreen.com.br/health` → `{"ok":true,"s
 | `GATHER_TIMEOUT` | `5s` | ICE gather wait before returning SDP |
 
 `REALTIME_*` aliases exist so the same names as the Worker can be copied into the env file.
+
+## Adaptive video buffer
+
+With `PLAYOUT_DELAY` on, the SFU writes the `playout-delay` RTP header extension on the video it sends to each viewer that negotiated it (`internal/sfu/playout.go`). The payload is not touched.
+
+| Viewer state | Buffer (min–max) | Leaves when |
+|---|---|---|
+| Clean | 0–20 ms | The viewer sends a NACK, or a packet from the publisher is missing |
+| Recovering | min = RTT + 20 ms, at least 50 ms (RTT + 60 ms past 100 ms of RTT), at most 400 ms; max = min + 100 ms | 20 s without loss, then it shrinks 10 ms every 250 ms |
+
+The RTT to the viewer comes from its RTCP receiver reports. For loss on the publisher's side, the time missing packets took to arrive is used. The page (`web/index.html`) drops its own video buffer floor only when this extension was negotiated. Viewers that do not negotiate it, such as the desktop app, get packets unchanged.
+
+To turn it off, set `PLAYOUT_DELAY=false` in `/etc/instscreen-sfu.env` and restart the service.
 
 ## HTTP API (Cloudflare-compatible)
 

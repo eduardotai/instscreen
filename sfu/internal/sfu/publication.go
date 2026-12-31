@@ -34,6 +34,7 @@ type Publication struct {
 	pliCount   atomic.Uint64
 	bytesIn    atomic.Uint64
 	bytesOut   atomic.Uint64
+	loss       upstreamLoss
 }
 
 func newPublication(sessionID, trackName string, kind webrtc.RTPCodecType) *Publication {
