@@ -474,6 +474,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn media_key_is_sha256_of_the_sframe_label() {
+        // Must stay in lock-step with web/e2ee.js (`instscreen-sframe-v1:` + token).
+        let mut expected = [0u8; 32];
+        expected.copy_from_slice(&Sha256::digest(b"instscreen-sframe-v1:tok"));
+        assert_eq!(
+            media_key("tok"),
+            expected,
+            "browser and app derive the same AES-256 key from the link fragment"
+        );
+        let hex: String = media_key("tok")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "325ec67c70eb4d92f0a8f4ceb7ef4aa21babae2a37b2ad380873aa8900e3657c"
+        );
+        assert_ne!(media_key("tok"), media_key("other"));
+        assert_eq!(media_key("tok"), media_key("tok"));
+    }
+
+    #[test]
     fn refuses_what_it_cannot_protect() {
         let c = FrameCryptor::new("tok");
         // Auxiliary slice (type 19) would otherwise pass in the clear.

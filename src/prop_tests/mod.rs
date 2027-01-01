@@ -5,4 +5,5 @@
 
 mod content_security_ui;
 mod crypto_net;
+mod layout;
 mod media_gpu;
