@@ -45,19 +45,28 @@ const cargo = (...args) => WIN
   ? run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/cargo-agent.ps1", ...args])
   : run("bash", ["scripts/cargo-agent.sh", ...args]);
 
-/** Cargo only compiles this system's half of a Windows/Linux pair, so compare the names a change adds. */
+/** Cargo only compiles this system's half of a Windows/Linux pair. Allow-list stays in sync with `src/prop_tests/layout.rs`. */
 function twins() {
+  const LINUX_ONLY = new Set(["ctl.rs", "gst.rs", "portal.rs", "pw.rs"]);
+  const linuxExtra = {
+    "capture.rs": ["CaptureTarget", "HyprMonitor", "HyprWindow", "parse_hypr_activewindow", "parse_hypr_clients", "parse_hypr_monitors", "portal_window_source"],
+    "encoder.rs": ["backend", "display_name"],
+    "webcam.rs": ["set_fps"],
+  };
+  const windowsExtra = { "gpu.rs": ["Converter"] };
   const names = (src) => new Set([...src.split(/\n#\[cfg\(test\)\]\s*\nmod /)[0].matchAll(/^\s*pub (?:(?:unsafe|const|async) )*(?:fn|struct|enum|const|static|type|trait) (\w+)/gm)].map((m) => m[1]));
   const now = (f) => (fs.existsSync(path.join(ROOT, f)) ? names(fs.readFileSync(path.join(ROOT, f), "utf8")) : new Set());
-  const before = (f) => names(git("show", `${base}:${f}`) ?? "");
   const problems = [];
   for (const linux of lines(git("ls-files", "src/platform/linux"))) {
-    const windows = `src/${path.basename(linux)}`;
-    if (!fs.existsSync(path.join(ROOT, windows)) || !(changed.includes(linux) || changed.includes(windows))) continue;
-    for (const [a, b] of [[windows, linux], [linux, windows]]) {
-      const [had, other] = [before(a), now(b)];
-      for (const n of now(a)) if (!had.has(n) && !other.has(n)) problems.push(`${a} adds pub \`${n}\`, but its twin ${b} does not have it`);
-    }
+    const baseName = path.basename(linux);
+    const windows = `src/${baseName}`;
+    if (LINUX_ONLY.has(baseName)) continue;
+    const win = now(windows);
+    const lin = now(linux);
+    const skipLin = new Set(linuxExtra[baseName] ?? []);
+    const skipWin = new Set(windowsExtra[baseName] ?? []);
+    for (const n of win) if (!lin.has(n) && !skipWin.has(n)) problems.push(`${windows} has pub \`${n}\`, but ${linux} does not`);
+    for (const n of lin) if (!win.has(n) && !skipLin.has(n)) problems.push(`${linux} has pub \`${n}\`, but ${windows} does not`);
   }
   return { ok: problems.length === 0, out: problems.join("\n") };
 }

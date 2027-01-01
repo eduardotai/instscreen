@@ -1826,6 +1826,47 @@ test("broadcaster page: the link is copied by itself, and it says so only when i
   }
 });
 
+test("SFrame media key label matches Rust and the published SHA-256 vector", () => {
+  const rust = fs.readFileSync(path.join(ROOT, "src/media/e2ee.rs"), "utf8");
+  const js = fs.readFileSync(path.join(WEB_DIR, "e2ee.js"), "utf8");
+  assert.match(rust, /format!\("instscreen-sframe-v1:\{token\}"\)/);
+  assert.match(js, /"instscreen-sframe-v1:" \+ token/);
+  assert.equal(
+    createHash("sha256").update("instscreen-sframe-v1:tok").digest("hex"),
+    "325ec67c70eb4d92f0a8f4ceb7ef4aa21babae2a37b2ad380873aa8900e3657c",
+  );
+});
+
+test("viewer fragment prefers #k= over legacy #t=", () => {
+  assert.match(INDEX_HTML, /const TOKEN = P\.get\("k"\) \|\| P\.get\("t"\)/);
+  const token = (hash) => vm.runInNewContext('P.get("k") || P.get("t")', { P: new URLSearchParams(hash) });
+  assert.equal(token("s=room&k=novo&t=velho"), "novo");
+  assert.equal(token("s=room&t=velho"), "velho");
+  assert.equal(token("s=room&k=novo"), "novo");
+});
+
+test("viewer P2P offer receives both audio and video and attachRemoteTrack keeps the track", () => {
+  const connectSrc = extractFunction(INDEX_HTML, "connect");
+  assert.match(connectSrc, /addTransceiver\("video", \{ direction: "recvonly" \}\)/);
+  assert.match(connectSrc, /addTransceiver\("audio", \{ direction: "recvonly" \}\)/);
+  const tuneSrc = extractFunction(INDEX_HTML, "tuneReceiverLatency");
+  const attachSrc = extractFunction(INDEX_HTML, "attachRemoteTrack");
+  assert.match(attachSrc, /ms\.addTrack\(e\.track\)/);
+  const added = [];
+  const track = { kind: "audio", id: "a1" };
+  const ctx = vm.createContext({
+    ms: { addTrack(t) { added.push(t); } },
+    e: { track, receiver: { track, jitterBufferTarget: 200 } },
+    worker: null,
+    window: { instscreenE2ee: { attachReceiverE2ee() { throw new Error("P2P has no worker"); } } },
+    viaRelay: false,
+    resendWait: 0,
+  });
+  vm.runInContext(`${tuneSrc}\n${attachSrc}\nattachRemoteTrack(ms, e, null);`, ctx);
+  assert.equal(added[0], track);
+  assert.equal(ctx.e.receiver.jitterBufferTarget, 40, "audio P2P jitter buffer");
+});
+
 test("broadcaster page: closing the tab asks first, and staying keeps the stream", () => {
   const handlers = {}, from = TRANSMITIR_HTML.indexOf("function askBeforeLeaving"), to = TRANSMITIR_HTML.indexOf("if (!window.isSecureContext)", from);
   let stopped = 0, asked = 0;

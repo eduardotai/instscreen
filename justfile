@@ -46,7 +46,8 @@ relay-e2e:
     go build -C sfu -o ../target/instscreen-sfu-e2e.exe ./cmd/instscreen-sfu
     node worker/test/support/local-stack.mjs target/instscreen-sfu-e2e.exe cargo test --locked relay_end_to_end -- --ignored --nocapture
 
-# tray-icon must never pull GTK/libappindicator on Linux (ksni backend only)
+# tray-icon must never pull GTK/libappindicator on Linux (ksni backend only).
+# Cargo.toml shape is also checked by `src/prop_tests/layout.rs`.
 gtk-guard:
     #!/usr/bin/env bash
     set -u

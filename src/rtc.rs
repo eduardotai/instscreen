@@ -222,6 +222,22 @@ fn clean_cid(cid: &str) -> &str {
     }
 }
 
+/// A direct reconnect with the same viewer id replaces their previous direct peer so they
+/// never occupy two active slots at once. The SFU publisher (`sframe`) is left alone.
+fn drop_replaced_direct(peers: &mut Vec<Peer>, cid: &str) {
+    if cid.is_empty() {
+        return;
+    }
+    peers.retain(|p| {
+        if !p.sframe && p.cid == cid {
+            let _ = p.tx.send(Msg::Close);
+            false
+        } else {
+            true
+        }
+    });
+}
+
 #[derive(Default)]
 struct SfuCtl {
     signal_url: String,
@@ -1234,18 +1250,7 @@ impl Hub {
             if self.is_viewer_banned(&clean, cid) {
                 bail!("Quem transmite removeu você ou não liberou sua entrada nesta transmissão.");
             }
-            // A direct reconnect with the same viewer id replaces their previous direct peer so
-            // they never occupy two active slots at once.
-            if !cid.is_empty() {
-                peers.retain(|p| {
-                    if !p.sframe && p.cid == cid {
-                        let _ = p.tx.send(Msg::Close);
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
+            drop_replaced_direct(&mut peers, cid);
             peers.push(Peer {
                 tx,
                 info: info.clone(),
@@ -3196,6 +3201,43 @@ mod tests {
         assert_eq!(clock.instant(t0), clock.instant(t0));
         let later = t0 + 200_000; // 20 ms in 100 ns units
         assert!(clock.instant(later) > clock.instant(t0));
+    }
+
+    #[test]
+    fn direct_reconnect_with_same_cid_replaces_previous_peer() {
+        let (mut a, rx_a) = test_peer(0);
+        a.cid = "cidana001".into();
+        let (mut b, rx_b) = test_peer(0);
+        b.cid = "cidbia001".into();
+        let (mut sfu, rx_sfu) = test_peer(0);
+        sfu.sframe = true;
+        sfu.cid = "cidana001".into();
+        let mut peers = vec![a, b, sfu];
+        drop_replaced_direct(&mut peers, "cidana001");
+        assert_eq!(
+            peers.len(),
+            2,
+            "direct reconnect must not take a second seat"
+        );
+        assert_eq!(peers[0].cid, "cidbia001");
+        assert!(peers[1].sframe, "SFU publisher is not a viewer seat");
+        assert!(
+            matches!(rx_a.try_recv(), Ok(Msg::Close)),
+            "replaced peer is told to hang up"
+        );
+        assert!(rx_b.try_recv().is_err(), "other viewers stay");
+        assert!(rx_sfu.try_recv().is_err(), "publisher stays");
+        drop_replaced_direct(&mut peers, "");
+        assert_eq!(peers.len(), 2, "empty cid must not match anyone");
+        // Peer leave: kicking bans the id so a reconnect is refused.
+        let hub = Hub::new(6000, 0, 5, Arc::new(|| {}));
+        hub.note_relay_viewer("Ana", "cidana001", "s1");
+        hub.kick(hub.peers()[0].id);
+        assert!(
+            hub.admit("Ana", "cidana001", true).is_err(),
+            "kicked viewer must not walk back in"
+        );
+        assert!(hub.admit("Bia", "cidbia001", true).is_ok());
     }
 
     fn test_peer(queued_audio: usize) -> (Peer, Receiver<Msg>) {

@@ -3,8 +3,8 @@
 `instscreen` is a Rust (Edition 2024) desktop screen-sharing app (`eframe`, `str0m` WebRTC, `rusty-opus`) with a browser viewer in `web/` (GitHub Pages), a signaling Worker in `worker/` (Cloudflare) and a relay in `sfu/` (Go, on a VPS). Its owner works on Windows 11. Linux (Omarchy / Arch) is a native target too.
 
 ## Where things are
-- `src/app/` is all UI, one file per screen (`share.rs`, `watch.rs`, `companion.rs`, ...). `src/media/` is pure code shared by both systems. `src/prop_tests/` holds the property tests.
-- **Twins:** `src/x.rs` is the Windows version and `src/platform/linux/x.rs` the Linux one, selected in `main.rs` with `#[path]`. Cargo compiles only the half for the system you are on, so a change to the public API of one goes into both, in the same edit.
+- `src/app/` is all UI, one file per screen (`share.rs`, `watch.rs`, `companion.rs`, ...). `src/media/` is shared (small `cfg` OS helpers allowed). `src/prop_tests/` holds the property tests.
+- **Twins:** `src/x.rs` (Windows) and `src/platform/linux/x.rs` (Linux), selected in `main.rs` with `#[path]`. Cargo compiles only this system's half. Matching public APIs: `src/prop_tests/layout.rs` (also `scripts/verify.mjs`).
 - Paths here are easy to guess wrong. List them with `git ls-files` or search with `git grep` before opening a file you have not seen.
 
 ## Checking your work
@@ -31,6 +31,6 @@
 - This PC can reach the relay VPS over SSH. Use the `relay-server` skill (`.agents/skills/relay-server/SKILL.md` / `.claude/skills/relay-server/SKILL.md`) for anything on the server or any deploy, and before saying you have no access.
 
 ## Linux only
-- `wincrypto` never compiles on Linux. tray-icon must not pull in `libappindicator`/GTK (`just gtk-guard` checks it).
-- Needs GStreamer >= 1.28 (`gstreamer`, `gst-plugins-base-libs`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad-libs`) and `libpipewire`. The toolchain is pinned in `rust-toolchain.toml`.
+- Platform crypto, tray, GStreamer: `src/prop_tests/layout.rs` (`wincrypto` Windows-only; tray-icon `ksni` / no GTK; GStreamer crate `v1_28`). `just gtk-guard` checks the resolved Linux graph.
+- Needs GStreamer packages and `libpipewire` on the machine (`just doctor`). Toolchain is `rust-toolchain.toml`.
 - Look at `web/` changes with `omarchy agent look page`.
