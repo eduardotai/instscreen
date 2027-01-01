@@ -861,6 +861,155 @@ test("viewer, landing and broadcaster copy never shows networking jargon outside
 });
 
 // =============================================================================
+// 8c. Public copy: honest about servers, Discord stays out of product text
+// Video can go through the SFU and signaling through the Worker, so "no server"
+// claims would be false. Scan shipped pages (HTML + broadcast.js UI strings);
+// skip comments, URLs, protocol JS, and this test file.
+// =============================================================================
+test("public web copy never claims no server and never mentions Discord", () => {
+  const RULES = [
+    ["server-honesty", /nada passa por (um |o |nenhum )?servidor/i],
+    ["server-honesty", /nothing passes through a server/i],
+    ["server-honesty", /\bsem (nenhum )?servidor(es)?\b/i],
+    ["server-honesty", /\bno servers?\b/i],
+    ["server-honesty", /\bserverless\b/i],
+    ["server-honesty", /100%\s*p2p/i],
+    ["server-honesty", /não usa servidor/i],
+    ["server-honesty", /não passa por (um |o |nenhum )?servidor/i],
+    ["discord", /\bdiscord\b/i],
+  ];
+  const stripUrls = (s) => s.replace(/https?:\/\/[^\s"'`<>]+/gi, " ");
+  const check = (file, line, text, hits) => {
+    if (!text || !/\S/.test(text)) return;
+    for (const [rule, re] of RULES) {
+      const m = text.match(re);
+      if (m) hits.push(`${file}:${line} ${rule} ${JSON.stringify(m[0])}`);
+    }
+  };
+  const checkJs = (file, line, raw, hits) => {
+    if (/^\s*(\/\/|\*|console\.)/.test(raw)) return;
+    check(file, line, stripUrls(raw.replace(/\/\/.*$/, "")), hits);
+  };
+  function scanHtml(file, src, hits) {
+    let mode = "html";
+    for (const [i, orig] of src.replaceAll("\r\n", "\n").split("\n").entries()) {
+      const n = i + 1;
+      let line = orig;
+      if (mode === "comment") {
+        const end = line.indexOf("-->");
+        if (end < 0) continue;
+        line = line.slice(end + 3);
+        mode = "html";
+      }
+      if (mode === "style") {
+        if (/<\/style>/i.test(line)) mode = "html";
+        continue;
+      }
+      if (mode === "ext") {
+        if (/<\/script>/i.test(line)) mode = "html";
+        continue;
+      }
+      if (mode === "script" || mode === "jsonld") {
+        if (/<\/script>/i.test(line)) {
+          const inner = line.replace(/<\/script>[\s\S]*$/i, "");
+          if (mode === "jsonld") check(file, n, stripUrls(inner), hits);
+          else checkJs(file, n, inner, hits);
+          mode = "html";
+        } else if (mode === "jsonld") {
+          check(file, n, stripUrls(line), hits);
+        } else {
+          checkJs(file, n, line, hits);
+        }
+        continue;
+      }
+      if (line.includes("<!--") && !line.includes("-->")) {
+        check(file, n, stripUrls(line.replace(/<!--[\s\S]*$/, " ")), hits);
+        mode = "comment";
+        continue;
+      }
+      line = line.replace(/<!--[\s\S]*?-->/g, " ");
+      if (/<style[\s>]/i.test(line) && !/<\/style>/i.test(line)) {
+        mode = "style";
+        continue;
+      }
+      const open = line.match(/<script\b([^>]*)>/i);
+      if (open) {
+        const attrs = open[1] || "";
+        const jsonld = /type\s*=\s*["']application\/ld\+json["']/i.test(attrs);
+        const ext = /\bsrc\s*=/i.test(attrs);
+        if (/<\/script>/i.test(line)) {
+          if (!ext) {
+            const inner = line.replace(/^[\s\S]*<script\b[^>]*>/i, "").replace(/<\/script>[\s\S]*$/i, "");
+            if (jsonld) check(file, n, stripUrls(inner), hits);
+            else checkJs(file, n, inner, hits);
+          }
+          continue;
+        }
+        mode = ext ? "ext" : jsonld ? "jsonld" : "script";
+        continue;
+      }
+      check(file, n, stripUrls(line), hits);
+    }
+  }
+  function scanJsFile(file, src, hits) {
+    let block = false;
+    for (const [i, orig] of src.replaceAll("\r\n", "\n").split("\n").entries()) {
+      let line = orig;
+      if (block) {
+        const end = line.indexOf("*/");
+        if (end < 0) continue;
+        line = line.slice(end + 2);
+        block = false;
+      }
+      const start = line.indexOf("/*");
+      if (start >= 0 && !line.slice(0, start).includes("//")) {
+        const end = line.indexOf("*/", start + 2);
+        if (end < 0) {
+          line = line.slice(0, start);
+          block = true;
+        } else {
+          line = `${line.slice(0, start)} ${line.slice(end + 2)}`;
+        }
+      }
+      checkJs(file, i + 1, line, hits);
+    }
+  }
+
+  const fixtureHits = [];
+  scanHtml(
+    "fixture.html",
+    [
+      "<p>Nada passa por servidor</p>",
+      "<p>Nothing passes through a server</p>",
+      "<p>sem servidor</p>",
+      "<p>no server</p>",
+      "<p>serverless</p>",
+      "<p>100% P2P</p>",
+      "<p>Join Discord</p>",
+      "<!-- discord in a comment -->",
+      "<p>Quem tem o link assiste. Via servidor · protegido.</p>",
+    ].join("\n"),
+    fixtureHits,
+  );
+  assert.deepEqual(fixtureHits, [
+    'fixture.html:1 server-honesty "Nada passa por servidor"',
+    'fixture.html:2 server-honesty "Nothing passes through a server"',
+    'fixture.html:3 server-honesty "sem servidor"',
+    'fixture.html:4 server-honesty "no server"',
+    'fixture.html:5 server-honesty "serverless"',
+    'fixture.html:6 server-honesty "100% P2P"',
+    'fixture.html:7 discord "Discord"',
+  ]);
+
+  const hits = [];
+  for (const f of fs.readdirSync(WEB_DIR).filter((n) => n.endsWith(".html")).sort()) {
+    scanHtml(f, fs.readFileSync(path.join(WEB_DIR, f), "utf8"), hits);
+  }
+  scanJsFile("broadcast.js", fs.readFileSync(path.join(WEB_DIR, "broadcast.js"), "utf8"), hits);
+  assert.equal(hits.length, 0, hits.join("\n"));
+});
+
+// =============================================================================
 // 9. Public site SEO: crawlable title/meta, JSON-LD claims, OG image, robots/sitemap
 // =============================================================================
 test("seo: landing tags, JSON-LD, og.png, robots/sitemap, dual-mode and noindex for fragment pages", () => {
