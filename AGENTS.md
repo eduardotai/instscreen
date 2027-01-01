@@ -13,6 +13,7 @@
 - Other Cargo commands go through `scripts/cargo-agent.ps1` (Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cargo-agent.ps1 <cargo args>`) or `scripts/cargo-agent.sh`. It picks the bundled linker, allows two builds at a time and, with `-SharedTarget`, saves 2 GB per worktree. Do not install MinGW or MSVC.
 - Local benchmarks use `--profile release-fast`; `--release` is for releases.
 - A bug fix comes with a test that fails without the fix. Take the fix out once and watch it fail.
+- Public copy in `web/*.html`: no Discord, no "nothing passes through a server" claims (`tests/web_prop.test.mjs`).
 - On Linux, `just verify` runs everything and `just relay-e2e` tests the relay end to end. CI runs both systems on every PR.
 
 ## Shell on Windows
